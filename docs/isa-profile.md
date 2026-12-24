@@ -10,7 +10,7 @@ source code can observe, and on nothing else. This profile is in two parts:
   never runs Linux, so nothing here constrains it.
 
 Items marked **[provisional]** bind jf4j's hardware too. They have a default so
-that work can go on, and they are Amy's to decide.
+that work can go on, and are still open.
 
 **Pinned specification**: `riscv/riscv-cheri` at
 `ff61206b1ad8d24b156fd961f1ec1096b06e3bd4` (2026-12-24, working towards
@@ -159,7 +159,7 @@ the other. The CSR exists only when the core is built with `pte_caps`.
 3. `sc.y` to an address with no RAM faults even when the reservation is already
    lost, as `sc.w` does.
 
-## Open questions for Amy
+## Open questions
 
 1. **Capability format on jf4j**: RV32LYA, as here, or a CHERIoT format? This is
    the one choice that is hard to change later.
@@ -169,4 +169,5 @@ the other. The CSR exists only when the core is built with `pte_caps`.
 Read, not built: the CHERI-Alliance LLVM branch `wip-codasip-cheri-riscv-21` has
 RV32Y code generation tests that use `il32pc64f` and `+y,+zyhybrid,+cap-mode`.
 It gives the extension version 0.910, which reads as draft v0.9.10, so its
-encodings need comparing with the pinned revision before use. The guest programs here use `.insn` with stock clang.
+encodings need comparing with the pinned revision before use. The guest programs
+here use `.insn` with stock clang.

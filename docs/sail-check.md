@@ -41,9 +41,9 @@ steps. The generator leans towards states that get past the first check. About
 interrupt. Tests vary between running with the hart's TLB and without.
 
 **Would it notice a bug?** `scripts/mutants.py` plants 21 bugs in the hart, one
-at a time. The random tests catch all 21 within 20,000 tests. An earlier
-generator missed 6 of them in 6,000 tests, which is why it is now shaped the way
-it is. These are bugs someone thought of; it says little about the others.
+at a time. The random tests catch all 21 within 20,000 tests. Earlier
+versions of the generator missed several, which is why it is shaped the way it is.
+That run used the stock build only. These are bugs someone thought of; it says little about the others.
 
 ## What was not checked against Sail
 
