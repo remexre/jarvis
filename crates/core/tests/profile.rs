@@ -1,5 +1,5 @@
-//! Where the jarvis profile parts from the pinned Sail model, `sail_compat`
-//! has to be off, so lockstep runs never see that behaviour. These do.
+//! Behaviour that the published Sail model does not have. Lockstep only sees it
+//! against patched builds of the model, so these check it directly as well.
 
 use jarvis_core::bus::RAM_BASE;
 use jarvis_core::{Board, Cap, CapExt, Config, Cpu};

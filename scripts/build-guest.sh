@@ -10,3 +10,7 @@ clang $flags guest/bench.c -o target/guest/bench.elf
 # Capability code must not be assembled into integer-mode compressed forms.
 # shellcheck disable=SC2086
 clang ${flags//imac/ima} guest/purecap.S -o target/guest/purecap.elf
+# The same for a hart without Zyhybrid. Run it with `jarvis-run --purecap`.
+mkdir -p target/guest/purecap-only
+# shellcheck disable=SC2086
+clang ${flags//imac/ima} -DPURECAP_ONLY guest/purecap.S -o target/guest/purecap-only/purecap.elf

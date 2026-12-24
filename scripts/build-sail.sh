@@ -2,9 +2,11 @@
 # Builds the Sail RISC-V CHERI model as shared libraries for crates/cosim:
 #
 #   target/sail/stock.so    the pinned upstream model, unmodified
-#   target/sail/profile.so  the same with crates/cosim/sail/no-zylg.patch,
-#                           which makes Zylg optional so that the model can
-#                           match docs/isa-profile.md exactly
+#   target/sail/profile.so  patched to match docs/isa-profile.md: no-zylg.patch
+#                           removes Zylg, and follow-draft.patch changes the
+#                           three places where the profile parts from the model
+#   target/sail/purecap.so  the same with no-zyhybrid.patch on top: a hart that
+#                           only has capability mode
 #
 # Needs: git, curl, cmake, ninja, g++, GMP headers, z3, device-tree-compiler.
 # Set SAIL_RISCV to reuse a checkout, and SAIL to reuse a Sail 0.19.1 install.
@@ -35,12 +37,13 @@ fi
 git -C "$SAIL_RISCV" cat-file -e "$rev^{commit}"
 
 build() {
-  local name=$1 patch=$2
+  local name=$1
+  shift
   local tree=$work/$name-src out=$work/$name-build
   if [ ! -d "$tree" ]; then
     git clone --quiet --shared --no-checkout "$SAIL_RISCV" "$tree"
     git -C "$tree" checkout --quiet "$rev"
-    if [ -n "$patch" ]; then git -C "$tree" apply "$patch"; fi
+    for patch in "$@"; do git -C "$tree" apply "$src/$patch"; done
   fi
   cmake -S "$tree" -B "$out" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
     -DDOWNLOAD_GMP=FALSE >"$work/$name-cmake.log"
@@ -64,4 +67,9 @@ build() {
   g++ -shared -o "$work/$name.so" "$obj"/*.o -lgmp -lz -lm
 }
 
-build "${1:-stock}" "$([ "${1:-stock}" = profile ] && echo "$src/no-zylg.patch" || true)"
+case "${1:-stock}" in
+  stock) build stock ;;
+  profile) build profile no-zylg.patch follow-draft.patch ;;
+  purecap) build purecap no-zylg.patch follow-draft.patch no-zyhybrid.patch ;;
+  *) echo "usage: $0 stock|profile|purecap" >&2; exit 2 ;;
+esac

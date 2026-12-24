@@ -44,7 +44,9 @@
 .section .text.start, "ax"
 .globl _start
 _start:
+#ifndef PURECAP_ONLY                     // such a hart resets into capability mode
   .insn r 0x7b, 0, 0x2b, x0, x0, x0      # ymodeswy: enter capability mode
+#endif
   auipc s0, 0                            # s0: code and data, everything
   la t0, stack                           # an integer address
   yaddrw sp, s0, t0

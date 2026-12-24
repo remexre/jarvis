@@ -33,7 +33,7 @@ core was checked, and against what.
 | C (Zca and its RVY forms) | yes | nice to have | code density only; recompiling hides it |
 | F, D, V, B | no | — | nothing needs them yet; adding one later breaks nothing |
 | Zylg (local/global) | no | — | the draft warns that its encoding will change |
-| Zyhybrid (integer mode) | not used by shared code | — | jarvis has it, jf4j need not |
+| Zyhybrid (integer mode) | not used by shared code | — | jarvis has it, jf4j need not; the core runs both ways |
 
 ### Why RV32LYA
 

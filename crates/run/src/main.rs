@@ -1,19 +1,20 @@
 //! Runs ELF images on the core, natively:
 //!
-//!   jarvis-run [--ram MIB] [--max-steps N] FILE...
+//!   jarvis-run [--ram MIB] [--max-steps N] [--purecap] FILE...
 //!
+//! `--purecap` runs a hart without Zyhybrid, which only has capability mode.
 //! A program ends by writing the power-off port, or the riscv-tests `tohost`
 //! word. Exits nonzero unless every program reports success.
 
 use jarvis_core::bus::RAM_BASE;
-use jarvis_core::{elf, Board, Config, Cpu};
+use jarvis_core::{elf, Board, CapExt, Config, Cpu};
 use std::io::Write;
 use std::time::Instant;
 
 /// Instructions between looks at the host clock and `tohost`.
 const SLICE: u32 = 20_000;
 
-fn run(file: &str, ram: u32, max: u64) -> Result<String, String> {
+fn run(file: &str, ram: u32, max: u64, cfg: Config) -> Result<String, String> {
     let bytes = std::fs::read(file).map_err(|e| e.to_string())?;
     let image = elf::parse(&bytes).ok_or("not an ELF32 image")?;
     let mut board = Board::new(ram);
@@ -21,7 +22,7 @@ fn run(file: &str, ram: u32, max: u64) -> Result<String, String> {
         board.ram.write(*pa, data).ok_or("a segment lies outside RAM")?;
     }
     let tohost = image.tohost.and_then(|a| board.ram.offset(a, 4));
-    let mut cpu = Cpu::new(board, Config::default(), image.entry);
+    let mut cpu = Cpu::new(board, cfg, image.entry);
     let start = Instant::now();
     let mut steps = 0u64;
     while steps < max {
@@ -48,17 +49,19 @@ fn run(file: &str, ram: u32, max: u64) -> Result<String, String> {
 
 fn main() {
     let (mut ram, mut max, mut files) = (16, 200_000_000, vec![]);
+    let mut cfg = Config::default();
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
             "--ram" => ram = it.next().and_then(|v| v.parse().ok()).expect("--ram MIB"),
             "--max-steps" => max = it.next().and_then(|v| v.parse().ok()).expect("--max-steps N"),
+            "--purecap" => cfg.ext = CapExt { hybrid: false, ..cfg.ext },
             _ => files.push(a),
         }
     }
     let mut failed = 0;
     for f in &files {
-        match run(f, ram << 20, max) {
+        match run(f, ram << 20, max, cfg) {
             Ok(r) => println!("ok   {f} ({r})"),
             Err(e) => {
                 failed += 1;

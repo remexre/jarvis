@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Checks that the lockstep tests notice bugs: plants one at a time in a copy
-of the core, and expects `jarvis-cosim ... random` to report a mismatch.
+of the core, and expects `jarvis-cosim ... reset` or `random` to report a mismatch.
+A mutant with a fifth field only applies to those models.
 
     scripts/mutants.py ORACLE.so [--part I/N] [cosim options]
 """
@@ -29,6 +30,18 @@ MUTANTS = [
     ("csr.rs", "s & !(SIE | SPP | MPRV) | SPIE | sie", "s & !(SIE | SPP) | SPIE | sie", "SRET leaves MPRV set"),
     ("cpu.rs", "self.next_pcc = Some(epc.unsealed());", "self.next_pcc = Some(epc);", "xRET does not unseal"),
     ("cpu.rs", "[11, 3, 7, 9, 1, 5]", "[11, 7, 3, 9, 1, 5]", "timer beats software interrupt"),
+    ("rvc.rs", "(false, _) => NOP,", "(false, true) => 0,\n        (false, false) => plain,", "zero-effect hints as the model has them", "profile purecap"),
+    ("rvc.rs", "(false, _) => NOP,", "(false, true) => plain,\n        (false, false) => NOP,", "zero-effect hints strip metadata in capability mode", "profile purecap"),
+    ("rvc.rs", "(false, _) => NOP,", "(false, true) => NOP,\n        (false, false) => plain,", "zero-effect hints strip metadata in integer mode", "profile"),
+    ("exec.rs", "&& (ok || !self.cfg.sail_compat)", "&& ok", "SC.Y without a reservation skips the address check", "profile purecap"),
+    ("csr.rs", "        if self.cfg.sail_compat {\n            m |= FS | VS;", "        if true {\n            m |= FS | VS;", "FS and VS writable", "profile purecap"),
+    ("cap.rs", "        if ext.hybrid {\n            for i", "        if true {\n            for i", "integer-mode encodings valid without Zyhybrid", "purecap"),
+    ("cap.rs", "let ap = if self.ext.hybrid { 0o11 } else { 0o10 };", "let ap = 0o11;", "infinite capability in integer mode without Zyhybrid", "purecap"),
+    ("exec.rs", "6 if hybrid =>", "6 =>", "YMODER exists without Zyhybrid", "purecap"),
+    ("exec.rs", "0b0101011 if hybrid && rd != 0 =>", "0b0101011 if rd != 0 =>", "YMODEW exists without Zyhybrid", "purecap"),
+    ("exec.rs", "0b0101011 if hybrid && rs1 == 0", "0b0101011 if rs1 == 0", "YMODESW exists without Zyhybrid", "purecap"),
+    ("csr.rs", "0x03f => self.cfg.ext.hybrid && self.cheri_on,", "0x03f => self.cheri_on,", "ddc exists without Zyhybrid", "purecap"),
+    ("csr.rs", "v & ENVCFG_FIOM | ENVCFG_Y", "v & (ENVCFG_FIOM | ENVCFG_Y)", "envcfg.Y writable without Zyhybrid", "purecap"),
 ]
 
 args = sys.argv[1:]
@@ -39,10 +52,12 @@ if "--part" in args:
     del args[i : i + 2]
 lib, opts = str(pathlib.Path(args[0]).resolve()), args[1:]
 
-work = ROOT / "target" / f"mutants-{part}"
+model = pathlib.Path(args[0]).stem
+MUTANTS = [m for m in MUTANTS if len(m) == 4 or model in m[4].split()]
+work = ROOT / "target" / f"mutants-{model}-{part}"
 work.mkdir(parents=True, exist_ok=True)
 survivors = 0
-for n, (file, old, new, what) in enumerate(m for i, m in enumerate(MUTANTS) if i % parts == part):
+for file, old, new, what, *_ in (m for i, m in enumerate(MUTANTS) if i % parts == part):
     for c in ("core", "cosim"):
         shutil.copytree(ROOT / "crates" / c, work / "crates" / c, dirs_exist_ok=True)
     (work / "Cargo.toml").write_text(
@@ -58,12 +73,14 @@ for n, (file, old, new, what) in enumerate(m for i, m in enumerate(MUTANTS) if i
         continue
     path.write_text(text.replace(old, new))
     subprocess.run(["cargo", "build", "--release", "-q"], cwd=work, check=True, stderr=subprocess.DEVNULL)
-    r = subprocess.run(
-        [work / "target/release/jarvis-cosim", lib, "random", *opts], capture_output=True, text=True
-    )
+    cosim = work / "target/release/jarvis-cosim"
+    r = subprocess.run([cosim, lib, "reset"], capture_output=True, text=True)
+    at_reset = "differ" in r.stdout
+    if not at_reset:
+        r = subprocess.run([cosim, lib, "random", *opts], capture_output=True, text=True)
     # A mutant may also trip one of the core's own assertions.
-    caught = "seed " in r.stdout or r.returncode == 101
+    caught = at_reset or "seed " in r.stdout or r.returncode == 101
     survivors += not caught
-    at = r.stdout.split(":")[0] if "seed " in r.stdout else "panicked" if caught else ""
+    at = "at reset" if at_reset else r.stdout.split(":")[0] if "seed " in r.stdout else "panicked" if caught else ""
     print(f"{'caught' if caught else 'SURVIVED'}  {file}: {what}  {at}", flush=True)
 sys.exit(survivors > 0)

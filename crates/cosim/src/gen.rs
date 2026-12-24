@@ -249,6 +249,9 @@ pub fn insn(r: &mut Rng, style: Style) -> (u32, u32) {
         return (insn32(r, which), 4);
     }
     if r.pct(25) {
+        if r.pct(3) {
+            return (nop_hint(r), 2);
+        }
         // Any 16-bit parcel, usually one that is legal in some mode.
         loop {
             let h = r.u32() & 0xffff;
@@ -260,6 +263,12 @@ pub fn insn(r: &mut Rng, style: Style) -> (u32, u32) {
     }
     let which = r.below(100);
     (insn32(r, which), 4)
+}
+
+/// C.ADDI, C.SLLI, C.SRLI or C.SRAI that leaves the value of rd alone.
+fn nop_hint(r: &mut Rng) -> u32 {
+    let (rd, rdc) = (1 + r.below(31), r.below(8));
+    r.pick(&[1 | rd << 7, 2 | rd << 7, 0x8001 | rdc << 7, 0x8401 | rdc << 7])
 }
 
 /// Set or clear SUM, MXR or MPRV, whose masks fill() leaves in x24 to x26.

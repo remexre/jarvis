@@ -1,0 +1,63 @@
+diff --git a/model/cheri/cheri_decode_ext.sail b/model/cheri/cheri_decode_ext.sail
+index af26994..69ab1ae 100644
+--- a/model/cheri/cheri_decode_ext.sail
++++ b/model/cheri/cheri_decode_ext.sail
+@@ -6,7 +6,17 @@
+ /*  SPDX-License-Identifier: BSD-2-Clause                                                */
+ /*=======================================================================================*/
+ 
++// The Zca HINTs that would overwrite rd with its own address: C.ADDI with a zero
++// immediate, and C.SLLI, C.SRLI and C.SRAI by zero. RVY makes them NOPs in both
++// pointer modes.
++function is_rvy_nop_hint(bv : bits(16)) -> bool =
++  bv[6 .. 2] == 0b00000 & (
++    (bv[15 .. 12] == 0b0000 & (bv[1 .. 0] == 0b01 | bv[1 .. 0] == 0b10) & bv[11 .. 7] != 0b00000) |
++    (bv[15 .. 11] == 0b10000 & bv[1 .. 0] == 0b01)
++  )
++
+ function ext_decode_compressed(bv : bits(16)) -> instruction = {
++  if is_rvy_nop_hint(bv) then return C_NOP(zeros());
+   match effective_cheri_mode() {
+     CapPtrMode => {
+       match(encdec_compressed_capmode(bv)) {
+diff --git a/model/cheri/cheri_insts.sail b/model/cheri/cheri_insts.sail
+index 73ae6f9..8be6b6b 100644
+--- a/model/cheri/cheri_insts.sail
++++ b/model/cheri/cheri_insts.sail
+@@ -949,10 +949,15 @@ function clause execute StoreCondCap(rd, rs2, rs1, aq, rl) = {
+         Err(e, ext_ptw)   => Translate_Exception(vaddr, e, ext_ptw),
+         Ok(addr, pbmt, _) => {
+           if not(match_reservation(bits_of_physaddr(addr))) then {
+-            /* cannot happen in rmem */
+-            X(rd) = zero_extend(0b1);
+-            cancel_reservation();
+-            RETIRE_SUCCESS
++            // Check the PMA before reporting the lost reservation, as SC.W does.
++            match phys_access_check(typ, effectivePrivilege(typ, mstatus, cur_privilege()), pbmt, addr, cap_size, true) {
++              Some(e) => Memory_Exception(vaddr, e),
++              None()  => {
++                X(rd) = zero_extend(0b1);
++                cancel_reservation();
++                RETIRE_SUCCESS
++              },
++            }
+           } else {
+             match mem_write_ea_cap(addr, aq & rl, rl, true) {
+               Err(e) => Memory_Exception(vaddr, e),
+diff --git a/model/riscv_sys_regs.sail b/model/riscv_sys_regs.sail
+index 9cee8ea..7af0720 100644
+--- a/model/riscv_sys_regs.sail
++++ b/model/riscv_sys_regs.sail
+@@ -263,10 +263,10 @@ function legalize_mstatus(o : Mstatus, v : bits(64)) -> Mstatus = {
+    * but only if Zfinx isn't enabled.
+    * FIXME: This should be made a platform parameter.
+    */
+-    FS = if hartSupports(Ext_Zfinx) then extStatus_to_bits(Off) else v[FS],
++    FS = extStatus_to_bits(Off), // No F.
+     MPP = legalize_mpp(v[MPP]),
+     SPP = legalize_spp(v[SPP]),
+-    VS = v[VS],
++    VS = extStatus_to_bits(Off), // No V.
+     MPIE = v[MPIE],
+     SPIE = if currentlyEnabled(Ext_S) then v[SPIE] else 0b0,
+     MIE = v[MIE],

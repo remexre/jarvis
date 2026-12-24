@@ -1,0 +1,109 @@
+diff --git a/model/cheri/cheri_csr_ext.sail b/model/cheri/cheri_csr_ext.sail
+index 6c38a03..907062b 100644
+--- a/model/cheri/cheri_csr_ext.sail
++++ b/model/cheri/cheri_csr_ext.sail
+@@ -5,7 +5,7 @@
+ // functions are for XLEN reads/writes which will never go through the non-CHERI
+ // handle_csr_op().
+ 
+-function clause is_CSR_defined(0x03f) = cheri_registers_enabled() // ddc
++function clause is_CSR_defined(0x03f) = false // ddc, which Zyhybrid adds
+ // TODO: Once https://github.com/riscv/sail-riscv/pull/1140
+ // (is_CSR_accessible(csr, p, isWrite)) is merged, check
+ // `not(isWrite) | pcc_access_system_regs()` here for mtid/stid/utid.
+diff --git a/model/cheri/cheri_insts.sail b/model/cheri/cheri_insts.sail
+index 8be6b6b..ba30138 100644
+--- a/model/cheri/cheri_insts.sail
++++ b/model/cheri/cheri_insts.sail
+@@ -1062,8 +1062,8 @@ mapping pointer_mode_funct5 : PointerMode <-> bits(5) = {
+   IntPtrMode <-> 0b00001,
+ }
+ 
+-mapping clause encdec = YMODESW(mode)                                               if cheri_registers_enabled()
+-  <-> 0b0101011 @ pointer_mode_funct5(mode) @ 0b00000 @ 0b000 @ 0b00000 @ 0b1111011 if cheri_registers_enabled()
++mapping clause encdec = YMODESW(mode)                                               if false /* no Zyhybrid */
++  <-> 0b0101011 @ pointer_mode_funct5(mode) @ 0b00000 @ 0b000 @ 0b00000 @ 0b1111011 if false /* no Zyhybrid */
+ 
+ mapping pointer_mode_mnemonic : PointerMode <-> string = {
+   CapPtrMode <-> "y",
+@@ -1074,8 +1074,8 @@ mapping clause assembly = YMODESW(mode) <-> "ymodesw." ^ pointer_mode_mnemonic(m
+ 
+ /* Two arg */
+ 
+-mapping clause encdec = YMODER(rd, rs1)                                          if cheri_registers_enabled()
+-  <-> 0b1111010 @ 0b00110 @ encdec_reg(rs1) @ 0b000 @ encdec_reg(rd) @ 0b1111011 if cheri_registers_enabled()
++mapping clause encdec = YMODER(rd, rs1)                                          if false /* no Zyhybrid */
++  <-> 0b1111010 @ 0b00110 @ encdec_reg(rs1) @ 0b000 @ encdec_reg(rd) @ 0b1111011 if false /* no Zyhybrid */
+ mapping clause encdec = YTYPER(rd, rs1)                                          if cheri_registers_enabled()
+   <-> 0b1111010 @ 0b00101 @ encdec_reg(rs1) @ 0b000 @ encdec_reg(rd) @ 0b1111011 if cheri_registers_enabled()
+ mapping clause encdec = YPERMR(rd, rs1)                                          if cheri_registers_enabled()
+@@ -1117,8 +1117,8 @@ mapping clause assembly = YAMASK(rd, rs1)  <-> "yamask"  ^ spc() ^ reg_name(rd)
+ 
+ mapping clause encdec = YPERMC(rd, rs1, rs2)                                             if cheri_registers_enabled()
+   <-> 0b0010011 @ encdec_reg(rs2) @ encdec_reg(rs1) @ 0b000 @ encdec_reg(rd) @ 0b1111011 if cheri_registers_enabled()
+-mapping clause encdec = YMODEW(rd, rs1, rs2)                                             if cheri_registers_enabled() & (rd != zreg)
+-  <-> 0b0101011 @ encdec_reg(rs2) @ encdec_reg(rs1) @ 0b000 @ encdec_reg(rd) @ 0b1111011 if cheri_registers_enabled() & (rd != zreg)
++mapping clause encdec = YMODEW(rd, rs1, rs2)                                             if false /* no Zyhybrid */ & (rd != zreg)
++  <-> 0b0101011 @ encdec_reg(rs2) @ encdec_reg(rs1) @ 0b000 @ encdec_reg(rd) @ 0b1111011 if false /* no Zyhybrid */ & (rd != zreg)
+ mapping clause encdec = YADDRW(rd, rs1, rs2)                                             if cheri_registers_enabled()
+   <-> 0b0001011 @ encdec_reg(rs2) @ encdec_reg(rs1) @ 0b000 @ encdec_reg(rd) @ 0b1111011 if cheri_registers_enabled()
+ mapping clause encdec = YHIW(rd, rs1, rs2)                                               if cheri_registers_enabled()
+diff --git a/model/cheri/cheri_prelude_64.sail b/model/cheri/cheri_prelude_64.sail
+index c3c5946..06cabdf 100644
+--- a/model/cheri/cheri_prelude_64.sail
++++ b/model/cheri/cheri_prelude_64.sail
+@@ -95,7 +95,7 @@ mapping ap_p_encdec_32 : bits(cap_AP_P_width_32) <-> (ArchPerms, PointerMode) =
+ 
+ // Ideally ap_p_encdec(({null,root}_perms, IntPtrMode)), but spurious incomplete match side-effect at toplevel
+ let null_ap_p_32 = 0b00000
+-let root_ap_p_32 = 0b01001
++let root_ap_p_32 = 0b01000
+ 
+ // Perform the XLEN-specific YPERMC legalization.
+ function legalizePermsAndMode_32(perms : ArchPerms, mode : PointerMode) -> (ArchPerms, PointerMode) = {
+diff --git a/model/cheri/cheri_prelude_xlen.sail b/model/cheri/cheri_prelude_xlen.sail
+index 489c205..0482a33 100644
+--- a/model/cheri/cheri_prelude_xlen.sail
++++ b/model/cheri/cheri_prelude_xlen.sail
+@@ -146,7 +146,9 @@ function ap_p_valid_bits(ap_p) = {
+     let ap_p5 : bits(5) = ap_p;
+     // The rows that differ only in LG or SL are reserved without Zylg.
+     ap_p_encdec_32_forwards_matches(ap_p5) &
+-    not(ap_p5 == 0b10110 | ap_p5 == 0b10111 | ap_p5 == 0b11110)
++    not(ap_p5 == 0b10110 | ap_p5 == 0b10111 | ap_p5 == 0b11110) &
++    // So are the integer-mode rows without Zyhybrid.
++    not(ap_p5[4 .. 3] == 0b01 & ap_p5[0] == bitone)
+   } else {
+     let ap_p9 : bits(9) = ap_p;
+     ap_p_encdec_64_forwards_matches(ap_p9)
+@@ -154,7 +156,7 @@ function ap_p_valid_bits(ap_p) = {
+ }
+ 
+ let null_ap_p : bits(cap_AP_P_width) = if xlen == 32 then 0b00000 else 0b000000000
+-let root_ap_p : bits(cap_AP_P_width) = if xlen == 32 then 0b01001 else 0b111111111
++let root_ap_p : bits(cap_AP_P_width) = if xlen == 32 then 0b01000 else 0b111111111
+ 
+ // Perform the XLEN-specific ACPERMS legalization.
+ function legalizePermsAndMode(perms : ArchPerms, mode : PointerMode) -> (ArchPerms, PointerMode) = {
+diff --git a/model/cheri/cheri_sys_regs_envcfg.sail b/model/cheri/cheri_sys_regs_envcfg.sail
+index 07138a3..e6ba99b 100644
+--- a/model/cheri/cheri_sys_regs_envcfg.sail
++++ b/model/cheri/cheri_sys_regs_envcfg.sail
+@@ -14,7 +14,7 @@ function legalize_menvcfg(o : MEnvcfg, v : bits(64)) -> MEnvcfg = {
+     PBMTE = if sys_enable_pbmt() then v[PBMTE] else 0b0,
+     // Read-only 0 if RVY is not implemented, which includes misa.Y being
+     // cleared ([[norm:misa_extensions_disabling]] in the privileged spec).
+-    Y = if currentlyEnabled(Ext_Y) then v[Y] else 0b0,
++    Y = 0b1, // Read-only one without Zyhybrid.
+     // Other extensions are not implemented yet so all other fields are read only zero.
+   ]
+ }
+@@ -29,7 +29,7 @@ function legalize_senvcfg(o : SEnvcfg, v : xlenbits) -> SEnvcfg = {
+     // Read-only 0 if RVY is not implemented, which includes misa.Y being
+     // cleared ([[norm:misa_extensions_disabling]] in the privileged spec).
+     // This does not depend on menvcfg.Y.
+-    Y = if currentlyEnabled(Ext_Y) then v[Y] else 0b0,
++    Y = 0b1, // Read-only one without Zyhybrid.
+     // Other extensions are not implemented yet so all other fields are read only zero.
+   ]
+ }

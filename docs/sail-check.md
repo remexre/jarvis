@@ -10,58 +10,69 @@ LR/SC reservation. Memory and its tags are compared at the end of each test.
 by `crates/cosim/sail/rv32y.json`. This is the model behind the draft, but not
 the same thing as the draft: see the differences below.
 
-Two builds are used:
+Three builds are used:
 
-- **stock**: the model as published. It always includes Zylg, which the profile
-  leaves out, so the hart runs with Zylg on.
-- **profile**: the model with `no-zylg.patch`, which removes Zylg. The hart then
-  uses the profile's own capability encoding. The patch is this project's
-  reading of the draft, so agreement here is weaker evidence than with stock.
+- **stock**: the model as published. It always includes Zylg and Zyhybrid. The
+  hart runs with both on, and with its `sail_compat` switch set so that it
+  follows the model where the two differ on purpose.
+- **profile**: the model patched to match `docs/isa-profile.md`. Zylg is gone
+  (`no-zylg.patch`), and the three deliberate differences are changed to follow
+  the draft (`follow-draft.patch`). The hart runs exactly as jarvis ships it.
+- **purecap**: the same without Zyhybrid (`no-zyhybrid.patch`): no integer mode,
+  no `ddc`, no mode instructions. This is what a purecap-only jf4j would be.
 
-Both runs set the hart's `sail_compat` switch, described below.
+**How far to trust the patched builds.** The patches are this project's reading
+of the draft, by the same author as the hart. They show that the hart does what
+that reading says, and that nothing else changed along the way. They can't show
+that the reading is right. Only stock is independent. The three patches come to
+about 80 changed lines, so checking them against the draft by eye is
+practical.
 
 ## Results, 2026-12-24
 
 | Run | Result |
 |---|---|
-| Random, stock | 4,595,455 steps over 80,000 tests, no mismatch (seeds from 100000000 and 200000000) |
-| Random, profile | 4,638,728 steps over 80,000 tests, no mismatch (seeds from 150000000 and 250000000) |
-| Reset state, both builds | agrees, setting aside the pc and `mtimecmp` |
+| Random, stock | 2,299,929 steps over 40,000 tests, no mismatch (seeds from 1000000000) |
+| Random, profile | 2,324,683 steps over 40,000 tests, no mismatch (seeds from 2000000000) |
+| Random, purecap | 4,576,182 steps over 80,000 tests, no mismatch (seeds from 3000000000 and 4000000000) |
+| Reset state, all three | agrees, setting aside the pc and `mtimecmp` |
 | riscv-tests rv32 `ui um ua uc mi si`, `p` variants, stock | 72 of 73 pass in lockstep |
 | riscv-tests rv32 `ui um ua uc`, `v` variants, profile | 58 of 58 pass in lockstep |
 | `guest/purecap.S`, profile | agrees for 300,000 steps |
+| `guest/purecap.S` without the mode switch, purecap | agrees for 300,000 steps |
 
 The odd one out is `rv32mi-p-breakpoint`. It needs the debug trigger CSRs, which
 the profile does not have. It also fails outside lockstep, natively and in wasm,
-where the other 130 programs pass.
+where the other 130 programs pass. riscv-tests are integer-mode programs, so they
+can't run on the purecap build. It has the random tests and one program.
 
 A random test is a random starting state, 64 KiB of random memory and up to 100
 steps. The generator leans towards states that get past the first check. About
-66% of all steps retired an instruction; the rest trapped or took an
+64% of all steps retired an instruction; the rest trapped or took an
 interrupt. Tests vary between running with the hart's TLB and without.
 
-**Would it notice a bug?** `scripts/mutants.py` plants 21 bugs in the hart, one
-at a time. The random tests catch all 21 within 20,000 tests. Earlier
-versions of the generator missed several, which is why it is shaped the way it is.
-That run used the stock build only. These are bugs someone thought of; it says little about the others.
+**Would it notice a bug?** `scripts/mutants.py` plants bugs in the hart, one at a
+time, and runs the random tests on each. All are caught:
+21 of 21 on stock, 26 of 26 on profile and 32 of 32 on purecap. The extra ones
+undo the three deliberate differences or put parts of Zyhybrid back. One of
+those only shows up in the reset state. Earlier versions of the
+generator missed several, which is why it is shaped the way it is. These are
+bugs someone thought of; it says little about the others.
 
 ## What was not checked against Sail
 
-- **The profile's exact configuration.** `sail_compat` was on. With it off, the
-  hart differs in the three ways listed below, and only unit tests cover those.
 - **The PTE capability bits.** They are not in the draft. Unit tests only.
-- **A hart without Zyhybrid**, which is what a purecap-only jf4j would be. The
-  model always has it. One unit test.
 - **Devices**: the CLINT's registers, the console and power-off. Timer and
   software interrupts themselves were checked.
 - **The wasm build** in lockstep. It runs the same programs as the native one
   with the same results.
 - **More than one hart, or RAM shared with other threads.** There is one hart.
-- **The jf4j side of the profile.** Nothing here has seen its hardware.
+- **The jf4j side of the profile.** Nothing here has seen its hardware. The
+  purecap build still has S-mode, paging and jarvis's CSRs.
 
 ## Where the model and the profile differ on purpose
 
-`sail_compat` makes the hart follow the model on these:
+Stock differs from the draft or the profile in three places:
 
 1. **Compressed hints that leave a register's value alone** (`c.addi rd, 0` and
    the zero shifts). The draft made them NOPs on 2026-11-24. The model still
@@ -74,4 +85,4 @@ That run used the stock build only. These are bugs someone thought of; it says l
 
 The model also accepts byte and halfword `lr` and `sc`, which Zalrsc does not
 define, and has the debug CSR `tselect`. The hart treats all of these as illegal.
-The comparison stops a test that reaches one; 6 of the 160,000 did.
+The comparison stops a test that reaches one; 7 of the 160,000 did.

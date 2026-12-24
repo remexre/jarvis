@@ -29,6 +29,7 @@ cargo test --release
 
 scripts/build-guest.sh            # needs clang and lld
 target/release/jarvis-run target/guest/*.elf
+target/release/jarvis-run --purecap target/guest/purecap-only/*.elf
 node web/run.mjs target/guest/*.elf
 ```
 
@@ -36,11 +37,12 @@ Against the Sail model (the first build takes about ten minutes):
 
 ```sh
 scripts/build-sail.sh stock       # upstream, unmodified
-scripts/build-sail.sh profile     # patched to leave out Zylg
-target/release/jarvis-cosim target/sail/stock.so random --zylg --tests 5000
+scripts/build-sail.sh profile     # patched to match the ISA profile
+scripts/build-sail.sh purecap     # the same with no integer mode
+target/release/jarvis-cosim target/sail/stock.so random --tests 5000
 target/release/jarvis-cosim target/sail/profile.so random --tests 5000
 target/release/jarvis-cosim target/sail/profile.so elf FILE.elf...
-scripts/mutants.py target/sail/stock.so --zylg --tests 20000
+scripts/mutants.py target/sail/stock.so --tests 20000
 ```
 
 A mismatch prints the seed. `--seed N --tests 1 --trace` replays it with Sail's

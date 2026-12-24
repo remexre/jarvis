@@ -1,8 +1,11 @@
 //! Lockstep comparison of the jarvis core with the Sail RISC-V CHERI model.
 //!
-//!   jarvis-cosim ORACLE.so random [--zylg] [--seed N] [--tests N] [--steps N]
+//!   jarvis-cosim ORACLE.so random [--seed N] [--tests N] [--steps N]
 //!   jarvis-cosim ORACLE.so elf FILE...
 //!   jarvis-cosim ORACLE.so reset
+//!
+//! ORACLE.so is stock.so, profile.so or purecap.so, as scripts/build-sail.sh
+//! makes them. Its name decides how the core is configured.
 //!
 //! After every step the whole architectural state is compared: registers with
 //! their metadata and tags, PCC, privilege and every CSR. Memory and memory
@@ -21,7 +24,6 @@ struct Args {
     lib: String,
     mode: String,
     files: Vec<String>,
-    zylg: bool,
     seed: u64,
     tests: u64,
     steps: u32,
@@ -36,7 +38,6 @@ fn args() -> Args {
         lib: it.next().expect(usage),
         mode: it.next().expect(usage),
         files: vec![],
-        zylg: false,
         seed: 0,
         tests: 1000,
         steps: 100,
@@ -46,7 +47,6 @@ fn args() -> Args {
     while let Some(x) = it.next() {
         let mut num = || it.next().and_then(|v| v.parse::<u64>().ok()).expect("a number");
         match x.as_str() {
-            "--zylg" => a.zylg = true,
             "--trace" => a.trace = true,
             "--seed" => a.seed = num(),
             "--tests" => a.tests = num(),
@@ -172,17 +172,23 @@ fn known(insn: u32) -> Option<&'static str> {
     None
 }
 
-fn config(zylg: bool) -> Config {
-    Config {
-        ext: CapExt { hybrid: true, levels: zylg },
-        pte_caps: false,
-        sail_compat: true,
-        tlb: false,
-    }
+/// The core's configuration to match a model.
+fn config(lib: &str) -> Config {
+    let model = std::path::Path::new(lib).file_stem().and_then(|s| s.to_str());
+    let (hybrid, levels, sail_compat) = match model {
+        // Unmodified: Zylg is always there, and the draft's latest changes not.
+        Some("stock") => (true, true, true),
+        // The jarvis profile, exactly.
+        Some("profile") => (true, false, false),
+        // The same without Zyhybrid, as a purecap-only machine would be.
+        Some("purecap") => (false, false, false),
+        _ => panic!("{lib}: expected stock.so, profile.so or purecap.so"),
+    };
+    Config { ext: CapExt { hybrid, levels }, pte_caps: false, sail_compat, tlb: false }
 }
 
 fn random(a: &Args) -> bool {
-    let cfg = config(a.zylg);
+    let cfg = config(&a.lib);
     let mut p = Pair::new(&a.lib, gen::RAM_SIZE, cfg);
     let (mut steps, mut failures, mut threw) = (0u64, 0, 0u64);
     let mut known: BTreeMap<&str, u64> = BTreeMap::new();
@@ -275,7 +281,7 @@ fn op_name(i: u32) -> String {
 
 fn elfs(a: &Args) -> bool {
     const RAM: u32 = 4 << 20;
-    let mut p = Pair::new(&a.lib, RAM, config(a.zylg));
+    let mut p = Pair::new(&a.lib, RAM, config(&a.lib));
     let (mut ok, mut bad, mut steps) = (0, 0, 0u64);
     for f in &a.files {
         let bytes = std::fs::read(f).unwrap_or_default();
@@ -291,7 +297,7 @@ fn elfs(a: &Args) -> bool {
         for (pa, data) in &image.segments {
             bus.ram.write(*pa, data).expect("segment outside RAM");
         }
-        p.cpu = Cpu::new(bus, config(a.zylg), image.entry);
+        p.cpu = Cpu::new(bus, config(&a.lib), image.entry);
         // Match the timer comparator that both sides reset to.
         p.push();
         // Programs without the riscv-tests exit word just have to agree.
@@ -340,7 +346,7 @@ fn elfs(a: &Args) -> bool {
 /// Compare the two reset states. The pc and `mtimecmp` are the platform's
 /// choice, so they are set aside.
 fn reset(a: &Args) -> bool {
-    let mut p = Pair::new(&a.lib, gen::RAM_SIZE, config(a.zylg));
+    let mut p = Pair::new(&a.lib, gen::RAM_SIZE, config(&a.lib));
     p.cpu.pcc.addr = 0;
     p.cpu.bus.clint.mtimecmp = 0;
     match p.state_diff() {
