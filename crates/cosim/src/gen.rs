@@ -243,9 +243,7 @@ pub fn insn(r: &mut Rng, style: Style) -> (u32, u32) {
     }
     if style == Style::Paging && r.pct(60) {
         if r.pct(35) {
-            // Set or clear SUM, MXR or MPRV, whose masks fill() leaves here.
-            let (csr, op) = (r.pick(&[0x100, 0x100, 0x300]), r.pick(&[2, 3]));
-            return (csr << 20 | r.pick(&[24, 25, 26]) << 15 | op << 12 | 0x73, 4);
+            return (flip_status(r), 4);
         }
         let which = r.pick(&[25, 26, 32, 33, 37, 42, 49, 54, 97]);
         return (insn32(r, which), 4);
@@ -262,6 +260,12 @@ pub fn insn(r: &mut Rng, style: Style) -> (u32, u32) {
     }
     let which = r.below(100);
     (insn32(r, which), 4)
+}
+
+/// Set or clear SUM, MXR or MPRV, whose masks fill() leaves in x24 to x26.
+fn flip_status(r: &mut Rng) -> u32 {
+    let (csr, op) = (r.pick(&[0x100, 0x100, 0x300]), r.pick(&[2, 3]));
+    csr << 20 | r.pick(&[24, 25, 26]) << 15 | op << 12 | 0x73
 }
 
 fn insn32(r: &mut Rng, which: u32) -> u32 {
@@ -375,6 +379,16 @@ pub fn fill(cpu: &mut Cpu<TestBus>, r: &mut Rng, cfg: Config) {
     let code_end = (CODE_PAGES << 12) as usize;
     let mut at = 0;
     while at < code_end {
+        if style == Style::Paging && at % 4 == 0 && code_end - at >= 12 && r.pct(25) {
+            // The same access on both sides of a change to its permissions.
+            let which = r.pick(&[25, 32, 42, 49]);
+            let w = insn32(r, which) & !(31 << 15) | (8 + r.below(7)) << 15;
+            for w in [w, flip_status(r), w] {
+                ram.store(at, 4, w);
+                at += 4;
+            }
+            continue;
+        }
         let (w, n) = insn(r, style);
         let n = n.min((code_end - at) as u32);
         ram.store(at, n, w);
@@ -410,7 +424,9 @@ pub fn fill(cpu: &mut Cpu<TestBus>, r: &mut Rng, cfg: Config) {
             let v = if t == 1 && i >= 17 {
                 0
             } else if code {
-                ((RAM_BASE >> 12) + page) << 10 | 0xcf | (r.pct(50) as u32) << 4
+                // Supervisor code has to be off user pages to run at all.
+                let user = style != Style::Paging && r.pct(50);
+                ((RAM_BASE >> 12) + page) << 10 | 0xcf | (user as u32) << 4
             } else {
                 let to = if r.pct(80) { page } else { r.below(18) };
                 pte(r, (RAM_BASE >> 12) + to, tame)
@@ -430,7 +446,9 @@ pub fn fill(cpu: &mut Cpu<TestBus>, r: &mut Rng, cfg: Config) {
         for i in [2, 8, 9, 10, 11, 12, 13, 14] {
             if r.pct(70) {
                 let mut c = f.root();
-                c.addr = RAM_BASE + (CODE_PAGES << 12) + (r.below((PT_PAGE - CODE_PAGES) << 12) & !7);
+                // Few pages when testing paging, so that translations repeat.
+                let pages = if style == Style::Paging { 2 } else { PT_PAGE - CODE_PAGES };
+                c.addr = RAM_BASE + (CODE_PAGES << 12) + (r.below(pages << 12) & !7);
                 let mask = match r.below(10) {
                     0..=2 => perm_mask(r),
                     3 => perm::LM,
@@ -525,6 +543,15 @@ pub fn fill(cpu: &mut Cpu<TestBus>, r: &mut Rng, cfg: Config) {
     if style == Style::Paging {
         cpu.prv = r.pick(&[Priv::S, Priv::S, Priv::M]);
         cpu.csr.satp |= 1 << 31;
+        if cpu.prv == Priv::S {
+            // MPRV cannot be set below M. Handle most traps in S too, or the
+            // rest of the test would run untranslated.
+            cpu.csr.mstatus &= !(1 << 17);
+            if r.pct(80) {
+                cpu.csr.medeleg = 0x1f_0000_b3ff;
+                cpu.csr.mstatus |= 1 << 18;
+            }
+        }
         for (i, bit) in [(24, 18), (25, 19), (26, 17)] {
             cpu.x[i] = Cap::int(1 << bit);
         }

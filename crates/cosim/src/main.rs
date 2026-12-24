@@ -2,6 +2,7 @@
 //!
 //!   jarvis-cosim ORACLE.so random [--zylg] [--seed N] [--tests N] [--steps N]
 //!   jarvis-cosim ORACLE.so elf FILE...
+//!   jarvis-cosim ORACLE.so reset
 //!
 //! After every step the whole architectural state is compared: registers with
 //! their metadata and tags, PCC, privilege and every CSR. Memory and memory
@@ -293,7 +294,8 @@ fn elfs(a: &Args) -> bool {
         p.cpu = Cpu::new(bus, config(a.zylg), image.entry);
         // Match the timer comparator that both sides reset to.
         p.push();
-        let tohost = image.tohost.expect("no tohost symbol") - RAM_BASE;
+        // Programs without the riscv-tests exit word just have to agree.
+        let tohost = image.tohost.map(|a| (a - RAM_BASE) as usize);
         let mut result = "timed out".to_string();
         for n in 0..400_000 {
             let insn = p.peek();
@@ -311,7 +313,10 @@ fn elfs(a: &Args) -> bool {
             if result != "timed out" {
                 break;
             }
-            let v = p.cpu.bus.ram.load(tohost as usize, 4);
+            let v = match tohost {
+                Some(o) => p.cpu.bus.ram.load(o, 4),
+                None => (n == 299_999) as u32,
+            };
             if v != 0 {
                 result = match p.memory_diff() {
                     Some(d) => format!("memory differs\n{d}"),
@@ -332,11 +337,28 @@ fn elfs(a: &Args) -> bool {
     bad == 0
 }
 
+/// Compare the two reset states. The pc and `mtimecmp` are the platform's
+/// choice, so they are set aside.
+fn reset(a: &Args) -> bool {
+    let mut p = Pair::new(&a.lib, gen::RAM_SIZE, config(a.zylg));
+    p.cpu.pcc.addr = 0;
+    p.cpu.bus.clint.mtimecmp = 0;
+    match p.state_diff() {
+        None => println!("reset states agree"),
+        Some(d) => {
+            println!("reset states differ:\n{d}");
+            return false;
+        }
+    }
+    true
+}
+
 fn main() {
     let a = args();
     let ok = match a.mode.as_str() {
         "random" => random(&a),
         "elf" => elfs(&a),
+        "reset" => reset(&a),
         m => panic!("unknown mode {m}"),
     };
     std::process::exit(!ok as i32);
