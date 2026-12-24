@@ -16,8 +16,9 @@ Three builds are used:
   hart runs with both on, and with its `sail_compat` switch set so that it
   follows the model where the two differ on purpose.
 - **profile**: the model patched to match `docs/isa-profile.md`. Zylg is gone
-  (`no-zylg.patch`), and the three deliberate differences are changed to follow
-  the draft (`follow-draft.patch`). The hart runs exactly as jarvis ships it.
+  (`no-zylg.patch`), and the three deliberate differences are changed to what
+  the profile says (`follow-draft.patch`): two from the draft, and FS and VS by
+  choice. The hart runs exactly as jarvis ships it.
 - **purecap**: the same without Zyhybrid (`no-zyhybrid.patch`): no integer mode,
   no `ddc`, no mode instructions. This is what a purecap-only jf4j would be.
 
