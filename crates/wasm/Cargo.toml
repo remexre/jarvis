@@ -1,0 +1,12 @@
+[package]
+name = "jarvis-wasm"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "WebAssembly interface to the jarvis core"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+jarvis-core = { path = "../core" }

@@ -1,0 +1,18 @@
+//! RV32Y hart for jarvis: the profile in docs/isa-profile.md, in software.
+//!
+//! The crate has no dependencies and no unsafe code, and builds for native
+//! targets and `wasm32-unknown-unknown` alike.
+#![forbid(unsafe_code)]
+
+pub mod bus;
+pub mod cap;
+pub mod cpu;
+pub mod csr;
+pub mod elf;
+mod exec;
+pub mod mmu;
+pub mod rvc;
+
+pub use bus::{Board, Bus, Clint, Ram};
+pub use cap::{Cap, CapExt, CapFmt};
+pub use cpu::{Config, Cpu, Priv};

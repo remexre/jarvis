@@ -1,0 +1,8 @@
+[package]
+name = "jarvis-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "RV32LYA (CHERI RV32Y) hart model"
+
+[dependencies]

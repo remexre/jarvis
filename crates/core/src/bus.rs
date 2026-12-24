@@ -1,0 +1,244 @@
+//! Physical memory. The hart only sees this trait; `None` is an access fault.
+
+/// Everything the hart needs from the platform.
+pub trait Bus {
+    /// Instruction fetch of one 16-bit parcel (2-byte aligned).
+    fn fetch16(&mut self, pa: u32) -> Option<u16>;
+    /// Naturally aligned load of 1, 2 or 4 bytes, zero-extended.
+    fn load(&mut self, pa: u32, size: u32) -> Option<u32>;
+    /// Naturally aligned store of 1, 2 or 4 bytes. Clears the tag it touches.
+    /// Returns true if a device was written, so interrupts need another look.
+    fn store(&mut self, pa: u32, size: u32, val: u32) -> Option<bool>;
+    /// 8-byte aligned capability load.
+    fn load_cap(&mut self, pa: u32) -> Option<(u64, bool)>;
+    /// 8-byte aligned capability store.
+    fn store_cap(&mut self, pa: u32, bits: u64, tag: bool) -> Option<()>;
+    /// Whether atomics and page tables may live at this address.
+    fn is_ram(&self, pa: u32) -> bool;
+    /// Current `mtime`.
+    fn time(&self) -> u64;
+    /// Machine timer and software interrupt levels: (MTIP, MSIP).
+    fn timer_irqs(&self) -> (bool, bool) {
+        (false, false)
+    }
+}
+
+/// Tagged RAM: bytes plus one tag bit per 8-byte granule.
+#[derive(Clone)]
+pub struct Ram {
+    pub base: u32,
+    pub bytes: Vec<u8>,
+    pub tags: Vec<u8>,
+}
+
+impl Ram {
+    pub fn new(base: u32, size: u32) -> Self {
+        assert!(base % 4096 == 0 && size % 4096 == 0 && size > 0);
+        assert!(base as u64 + size as u64 <= 1 << 32);
+        Ram { base, bytes: vec![0; size as usize], tags: vec![0; size as usize / 64] }
+    }
+
+    /// Offset of an access, if all of it is inside.
+    #[inline(always)]
+    pub fn offset(&self, pa: u32, size: u32) -> Option<usize> {
+        let off = pa.wrapping_sub(self.base) as usize;
+        if off < self.bytes.len() && self.bytes.len() - off >= size as usize { Some(off) } else { None }
+    }
+
+    #[inline(always)]
+    pub fn load(&self, off: usize, size: u32) -> u32 {
+        let b = &self.bytes;
+        match size {
+            1 => b[off] as u32,
+            2 => u16::from_le_bytes(b[off..off + 2].try_into().unwrap()) as u32,
+            _ => u32::from_le_bytes(b[off..off + 4].try_into().unwrap()),
+        }
+    }
+
+    #[inline(always)]
+    pub fn store(&mut self, off: usize, size: u32, val: u32) {
+        match size {
+            1 => self.bytes[off] = val as u8,
+            2 => self.bytes[off..off + 2].copy_from_slice(&(val as u16).to_le_bytes()),
+            _ => self.bytes[off..off + 4].copy_from_slice(&val.to_le_bytes()),
+        }
+        self.tags[off >> 6] &= !(1 << ((off >> 3) & 7));
+    }
+
+    #[inline(always)]
+    pub fn tag(&self, off: usize) -> bool {
+        self.tags[off >> 6] >> ((off >> 3) & 7) & 1 != 0
+    }
+
+    #[inline(always)]
+    pub fn load_cap(&self, off: usize) -> (u64, bool) {
+        (u64::from_le_bytes(self.bytes[off..off + 8].try_into().unwrap()), self.tag(off))
+    }
+
+    #[inline(always)]
+    pub fn store_cap(&mut self, off: usize, bits: u64, tag: bool) {
+        self.bytes[off..off + 8].copy_from_slice(&bits.to_le_bytes());
+        let bit = 1 << ((off >> 3) & 7);
+        if tag {
+            self.tags[off >> 6] |= bit;
+        } else {
+            self.tags[off >> 6] &= !bit;
+        }
+    }
+
+    /// Host-side write (image loading). Clears every tag it touches.
+    pub fn write(&mut self, pa: u32, data: &[u8]) -> Option<()> {
+        if data.is_empty() {
+            return Some(());
+        }
+        let off = self.offset(pa, u32::try_from(data.len()).ok()?)?;
+        self.bytes[off..off + data.len()].copy_from_slice(data);
+        for g in off >> 3..=(off + data.len() - 1) >> 3 {
+            self.tags[g >> 3] &= !(1 << (g & 7));
+        }
+        Some(())
+    }
+}
+
+/// CLINT-compatible timer and software interrupt block, relative offsets.
+#[derive(Clone, Debug)]
+pub struct Clint {
+    pub mtime: u64,
+    pub mtimecmp: u64,
+    pub msip: bool,
+}
+
+impl Default for Clint {
+    fn default() -> Self {
+        Clint { mtime: 0, mtimecmp: u64::MAX, msip: false }
+    }
+}
+
+impl Clint {
+    pub const SIZE: u32 = 0xc000;
+
+    pub fn load(&self, off: u32) -> Option<u32> {
+        Some(match off {
+            0x0000 => self.msip as u32,
+            0x4000 => self.mtimecmp as u32,
+            0x4004 => (self.mtimecmp >> 32) as u32,
+            0xbff8 => self.mtime as u32,
+            0xbffc => (self.mtime >> 32) as u32,
+            _ => return None,
+        })
+    }
+
+    pub fn store(&mut self, off: u32, v: u32) -> Option<()> {
+        let lo = |r: &mut u64| *r = *r & !0xffff_ffff | v as u64;
+        let hi = |r: &mut u64| *r = *r & 0xffff_ffff | (v as u64) << 32;
+        match off {
+            0x0000 => self.msip = v & 1 != 0,
+            0x4000 => lo(&mut self.mtimecmp),
+            0x4004 => hi(&mut self.mtimecmp),
+            0xbff8 => lo(&mut self.mtime),
+            0xbffc => hi(&mut self.mtime),
+            _ => return None,
+        }
+        Some(())
+    }
+}
+
+/// The jarvis v0 board: RAM, a CLINT, a byte-wide console, a power-off port.
+pub struct Board {
+    pub ram: Ram,
+    pub clint: Clint,
+    /// Bytes the guest wrote to the console.
+    pub console_out: Vec<u8>,
+    /// Bytes waiting for the guest to read.
+    pub console_in: std::collections::VecDeque<u8>,
+    /// Set when the guest writes the power-off port.
+    pub exit: Option<u32>,
+}
+
+pub const CLINT_BASE: u32 = 0x0200_0000;
+pub const CONSOLE_BASE: u32 = 0x1000_0000;
+pub const POWEROFF_BASE: u32 = 0x1001_0000;
+pub const RAM_BASE: u32 = 0x8000_0000;
+
+impl Board {
+    pub fn new(ram_size: u32) -> Self {
+        Board {
+            ram: Ram::new(RAM_BASE, ram_size),
+            clint: Clint::default(),
+            console_out: Vec::new(),
+            console_in: Default::default(),
+            exit: None,
+        }
+    }
+
+    #[cold]
+    fn mmio_load(&mut self, pa: u32, size: u32) -> Option<u32> {
+        if pa.wrapping_sub(CLINT_BASE) < Clint::SIZE && size == 4 {
+            return self.clint.load(pa - CLINT_BASE);
+        }
+        match pa {
+            // Data: next input byte, or all-ones when there is none.
+            CONSOLE_BASE => Some(self.console_in.pop_front().map_or(u32::MAX, |b| b as u32)),
+            _ => None,
+        }
+    }
+
+    #[cold]
+    fn mmio_store(&mut self, pa: u32, size: u32, val: u32) -> Option<bool> {
+        if pa.wrapping_sub(CLINT_BASE) < Clint::SIZE && size == 4 {
+            return self.clint.store(pa - CLINT_BASE, val).map(|()| true);
+        }
+        match (pa, size) {
+            (CONSOLE_BASE, _) => self.console_out.push(val as u8),
+            (POWEROFF_BASE, 4) => self.exit = Some(val),
+            _ => return None,
+        }
+        Some(true)
+    }
+}
+
+impl Bus for Board {
+    #[inline(always)]
+    fn fetch16(&mut self, pa: u32) -> Option<u16> {
+        let off = self.ram.offset(pa, 2)?;
+        Some(self.ram.load(off, 2) as u16)
+    }
+    #[inline(always)]
+    fn load(&mut self, pa: u32, size: u32) -> Option<u32> {
+        match self.ram.offset(pa, size) {
+            Some(off) => Some(self.ram.load(off, size)),
+            None => self.mmio_load(pa, size),
+        }
+    }
+    #[inline(always)]
+    fn store(&mut self, pa: u32, size: u32, val: u32) -> Option<bool> {
+        match self.ram.offset(pa, size) {
+            Some(off) => {
+                self.ram.store(off, size, val);
+                Some(false)
+            }
+            None => self.mmio_store(pa, size, val),
+        }
+    }
+    #[inline(always)]
+    fn load_cap(&mut self, pa: u32) -> Option<(u64, bool)> {
+        let off = self.ram.offset(pa, 8)?;
+        Some(self.ram.load_cap(off))
+    }
+    #[inline(always)]
+    fn store_cap(&mut self, pa: u32, bits: u64, tag: bool) -> Option<()> {
+        let off = self.ram.offset(pa, 8)?;
+        self.ram.store_cap(off, bits, tag);
+        Some(())
+    }
+    #[inline(always)]
+    fn is_ram(&self, pa: u32) -> bool {
+        self.ram.offset(pa, 1).is_some()
+    }
+    fn time(&self) -> u64 {
+        self.clint.mtime
+    }
+    fn timer_irqs(&self) -> (bool, bool) {
+        (self.clint.mtime >= self.clint.mtimecmp, self.clint.msip)
+    }
+}

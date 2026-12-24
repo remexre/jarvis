@@ -1,0 +1,9 @@
+[package]
+name = "jarvis-cosim"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Runs the jarvis core in lockstep with the Sail RISC-V CHERI model"
+
+[dependencies]
+jarvis-core = { path = "../core" }
