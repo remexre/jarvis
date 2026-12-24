@@ -9,8 +9,9 @@ source code can observe, and on nothing else. This profile is in two parts:
 - **Part 2, jarvis only**: privilege modes, paging, CSRs. jf4j has no paging and
   never runs Linux, so nothing here constrains it.
 
-Items marked **[provisional]** bind jf4j's hardware too. They have a default so
-that work can go on, and are still open.
+The capability format is decided: RV32LYA on both machines (2026-12-24). The one
+item still marked **[provisional]** is a default that jf4j's toolchain has yet to
+confirm.
 
 **Pinned specification**: `riscv/riscv-cheri` at
 `ff61206b1ad8d24b156fd961f1ec1096b06e3bd4` (2026-12-24, working towards
@@ -23,7 +24,7 @@ core was checked, and against what.
 | Item | Choice | Level | Why |
 |---|---|---|---|
 | Base | RV32Y, little-endian, 32 registers | required | the point of both machines |
-| Capability format | RV32LYA: 64 bits plus tag, 10-bit mantissa **[provisional]** | required | see below |
+| Capability format | RV32LYA: 64 bits plus tag, 10-bit mantissa | required | see below |
 | Pointer size | `void *` and `uintptr_t` are 8 bytes, 8-byte aligned; `size_t`, `long` and `ptraddr_t` are 4 | required | follows from the format |
 | C ABI | purecap `il32pc64`, soft float **[provisional]** | required | the RV32 purecap ABI that CHERI LLVM already names |
 | M | yes | nice to have | the compiler can call helpers instead |
@@ -158,11 +159,6 @@ the other. The CSR exists only when the core is built with `pte_caps`.
    both pointer modes.
 3. `sc.y` to an address with no RAM faults even when the reservation is already
    lost, as `sc.w` does.
-
-## Open questions
-
-1. **Capability format on jf4j**: RV32LYA, as here, or a CHERIoT format? This is
-   the one choice that is hard to change later.
 
 ## Toolchain status
 
