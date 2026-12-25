@@ -165,7 +165,7 @@ let
       dontFixup = true;
     };
     jarvis-web = callPackage ./web.nix {
-      inherit jarvis-wasm;
+      inherit jarvis-run jarvis-wasm;
       inherit (cheri) cheri-images;
     };
     # The bare-metal test programs in guest/.

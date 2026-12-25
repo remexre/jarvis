@@ -33,6 +33,7 @@ let
     ../../web/run-linux.mjs
   ];
   js = [ ../../scripts/check-js.sh ../../web ];
+  files = [ ../../scripts/check-files.sh ../../web ];
 in
 {
   # cargo test, for all of the workspace.
@@ -69,8 +70,19 @@ in
   '';
 
   # Directories of the host.
-  files = check "files" { files = [ ../../scripts/check-files.sh ]; dir = "cheri"; images = cheri-images; } ''
+  files = check "files" { inherit files; dir = "cheri"; images = cheri-images; } ''
     bash scripts/check-files.sh
+    bash scripts/check-files.sh node
+    cp target/cheri/files-*.txt $out/
+  '';
+  files-firefox = check "files-firefox" {
+    inherit files;
+    dir = "cheri";
+    images = cheri-images;
+    inputs = [ geckodriver ];
+  } ''
+    export HOME=$PWD FIREFOX=${lib.getExe firefox-unwrapped} TIMEOUT=1800
+    bash scripts/check-files.sh firefox
     cp target/cheri/files-*.txt $out/
   '';
 
