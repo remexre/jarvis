@@ -15,7 +15,8 @@ await boot({ terminal: term });
 The terminal fills the element, which has to have a size of its own, and follows it.
 `create()` also takes `fontFamily`, `scrollback` in lines, and a `theme` with the color
 names of xterm.js. `term.ghostty` is ghostty-web's own object, whose API is mostly
-xterm.js's, for everything else. `web/term.mjs` knows nothing of the machine, and the
+xterm.js's, for everything else. The colors are xterm's, with other blues: `THEME` in
+`web/term.mjs`. `web/term.mjs` knows nothing of the machine, and the
 machine nothing of it: [embedding.md](embedding.md) has the few methods they share.
 
 ## The pieces
@@ -90,7 +91,8 @@ As in Ghostty, which encodes them. Some that differ from habit:
 on Linux: it types, edits with the arrows, presses ^C, ^W and Alt-b, pastes two lines,
 selects with the mouse, scrolls back, resizes the page under a program that waits for
 that and under `vi`, and looks at what the terminal shows, what the clipboard holds and
-which pieces of the font were fetched.
+which pieces of the font were fetched. It also reads the canvas's pixels for each of the
+256 colors, bold text, the cursor and a selection.
 
 By hand, once: colors, bold, italic, underlines, wide characters, combining marks,
 Braille, Powerline symbols and emoji, by looking at them, and the bytes that 28 keys
