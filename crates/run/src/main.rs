@@ -1,18 +1,40 @@
-//! Runs ELF images on the core, natively:
+//! Runs programs on the core, natively:
 //!
 //!   jarvis-run [--ram MIB] [--max-steps N] [--purecap] FILE...
+//!   jarvis-run linux [--ram MIB] [--max-steps N] [--counted] [--type FILE]
+//!                    [--append ARGS] [--dir DIR]
 //!
-//! `--purecap` runs a hart without Zyhybrid, which only has capability mode.
-//! A program ends by writing the power-off port, or the riscv-tests `tohost`
-//! word. Exits nonzero unless every program reports success.
+//! The first form runs ELF images. A program ends by writing the power-off
+//! port, or the riscv-tests `tohost` word, and the exit status is nonzero
+//! unless every program reports success. `--purecap` runs a hart without
+//! Zyhybrid, which only has capability mode.
+//!
+//! The second is in linux.rs.
 
-use jarvis_core::bus::RAM_BASE;
+mod linux;
+
+use jarvis_core::bus::{RAM_BASE, TIMEBASE_HZ};
 use jarvis_core::{elf, Board, CapExt, Config, Cpu};
 use std::io::Write;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Instructions between looks at the host clock and `tohost`.
 const SLICE: u32 = 20_000;
+
+/// The host clock in `mtime` ticks.
+fn ticks(t: Duration) -> u64 {
+    t.as_nanos() as u64 / (1_000_000_000 / TIMEBASE_HZ as u64)
+}
+
+/// Pass on what the guest printed, and return it.
+fn flush_console(cpu: &mut Cpu<Board>) -> Vec<u8> {
+    let out = std::mem::take(&mut cpu.bus.uart.tx);
+    if !out.is_empty() {
+        let mut o = std::io::stdout();
+        let _ = o.write_all(&out).and_then(|()| o.flush());
+    }
+    out
+}
 
 fn run(file: &str, ram: u32, max: u64, cfg: Config) -> Result<String, String> {
     let bytes = std::fs::read(file).map_err(|e| e.to_string())?;
@@ -27,12 +49,9 @@ fn run(file: &str, ram: u32, max: u64, cfg: Config) -> Result<String, String> {
     let mut steps = 0u64;
     while steps < max {
         steps += cpu.run(SLICE) as u64;
-        cpu.bus.clint.mtime = start.elapsed().as_micros() as u64;
-        cpu.update_timer();
-        let out = std::mem::take(&mut cpu.bus.console_out);
-        if !out.is_empty() {
-            let _ = std::io::stdout().write_all(&out);
-        }
+        cpu.bus.clint.mtime = ticks(start.elapsed());
+        cpu.update_irqs();
+        flush_console(&mut cpu);
         let code = match (cpu.bus.exit, tohost.map(|o| cpu.bus.ram.load(o, 4))) {
             (Some(c), _) => Some(c),
             (_, Some(v)) if v != 0 => Some(v >> 1),
@@ -48,6 +67,9 @@ fn run(file: &str, ram: u32, max: u64, cfg: Config) -> Result<String, String> {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("linux") {
+        std::process::exit(linux::main(std::env::args().skip(2)));
+    }
     let (mut ram, mut max, mut files) = (16, 200_000_000, vec![]);
     let mut cfg = Config::default();
     let mut it = std::env::args().skip(1);

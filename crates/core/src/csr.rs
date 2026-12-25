@@ -248,6 +248,10 @@ impl<B: Bus> Cpu<B> {
             match op {
                 CsrOp::ReadOnly => return Ok(Cap::int(old)),
                 CsrOp::Write(v) => self.csr_write(csr, v.addr),
+                // The external line shows in SEIP but is not written back to it.
+                CsrOp::Modify { and, or } if csr == 0x344 => {
+                    self.csr_write(csr, self.csr.mip & and | or)
+                }
                 CsrOp::Modify { and, or } => self.csr_write(csr, old & and | or),
             }
             self.refresh();
@@ -331,7 +335,7 @@ impl<B: Bus> Cpu<B> {
             0x10a => c.senvcfg,
             0x142 => c.scause,
             0x143 => c.stval,
-            0x144 => c.mip & c.mideleg,
+            0x144 => self.mip() & c.mideleg,
             0x14d => c.stimecmp as u32,
             0x15d => hi(c.stimecmp),
             0x180 => c.satp,
@@ -347,7 +351,7 @@ impl<B: Bus> Cpu<B> {
             0x320 => c.mcountinhibit,
             0x342 => c.mcause,
             0x343 => c.mtval,
-            0x344 => c.mip,
+            0x344 => self.mip(),
             0x5c0 => c.ypte,
             0xb00 | 0xc00 => c.mcycle as u32,
             0xb80 | 0xc80 => hi(c.mcycle),
@@ -402,11 +406,11 @@ impl<B: Bus> Cpu<B> {
             }
             0x14d => {
                 lo(&mut c.stimecmp);
-                self.poll_timer = true;
+                self.poll_irqs = true;
             }
             0x15d => {
                 hi(&mut c.stimecmp);
-                self.poll_timer = true;
+                self.poll_irqs = true;
             }
             0x180 => {
                 // 9-bit ASID, 32-bit physical addresses.
@@ -422,7 +426,7 @@ impl<B: Bus> Cpu<B> {
             0x312 => c.medeleg = c.medeleg & 0xffff_ffff | ((v & MEDELEGH) as u64) << 32,
             0x31a => {
                 c.menvcfgh = v & STCE_H;
-                self.poll_timer = true;
+                self.poll_irqs = true;
             }
             0x320 => c.mcountinhibit = v & 5,
             0x342 => c.mcause = v & XCAUSE,

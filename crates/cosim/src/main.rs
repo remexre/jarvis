@@ -142,7 +142,7 @@ impl Pair {
         let insn = self.peek();
         self.cpu.step();
         self.cpu.bus.clint.mtime = self.cpu.bus.clint.mtime.wrapping_add(1);
-        self.cpu.update_timer();
+        self.cpu.update_irqs();
         if std::mem::take(&mut self.cpu.bus.pt_written) {
             // Sail's side never caches translations.
             self.cpu.flush_tlb();

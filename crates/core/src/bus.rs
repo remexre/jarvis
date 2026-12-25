@@ -1,10 +1,14 @@
 //! Physical memory. The hart only sees this trait; `None` is an access fault.
 
+use crate::plic::Plic;
+use crate::uart::Uart;
+
 /// Everything the hart needs from the platform.
 pub trait Bus {
     /// Instruction fetch of one 16-bit parcel (2-byte aligned).
     fn fetch16(&mut self, pa: u32) -> Option<u16>;
-    /// Naturally aligned load of 1, 2 or 4 bytes, zero-extended.
+    /// Naturally aligned load of 1, 2 or 4 bytes, zero-extended. Interrupts
+    /// get another look after any load outside RAM.
     fn load(&mut self, pa: u32, size: u32) -> Option<u32>;
     /// Naturally aligned store of 1, 2 or 4 bytes. Clears the tag it touches.
     /// Returns true if a device was written, so interrupts need another look.
@@ -13,13 +17,26 @@ pub trait Bus {
     fn load_cap(&mut self, pa: u32) -> Option<(u64, bool)>;
     /// 8-byte aligned capability store.
     fn store_cap(&mut self, pa: u32, bits: u64, tag: bool) -> Option<()>;
-    /// Whether atomics and page tables may live at this address.
+    /// Whether this is RAM: free of side effects, and home to atomics and
+    /// page tables.
     fn is_ram(&self, pa: u32) -> bool;
     /// Current `mtime`.
     fn time(&self) -> u64;
     /// Machine timer and software interrupt levels: (MTIP, MSIP).
     fn timer_irqs(&self) -> (bool, bool) {
         (false, false)
+    }
+    /// When the machine timer next raises MTIP.
+    fn mtimecmp(&self) -> u64 {
+        u64::MAX
+    }
+    /// External interrupt levels: (MEIP, SEIP).
+    fn external_irqs(&self) -> (bool, bool) {
+        (false, false)
+    }
+    /// The machine has powered off, so running on is pointless.
+    fn halted(&self) -> bool {
+        false
     }
 }
 
@@ -143,55 +160,82 @@ impl Clint {
     }
 }
 
-/// The jarvis v0 board: RAM, a CLINT, a byte-wide console, a power-off port.
+/// The jarvis v1 board: RAM, a CLINT, a PLIC, a serial port and a power-off
+/// port. [`crate::fdt::board`] describes it to Linux.
 pub struct Board {
     pub ram: Ram,
     pub clint: Clint,
-    /// Bytes the guest wrote to the console.
-    pub console_out: Vec<u8>,
-    /// Bytes waiting for the guest to read.
-    pub console_in: std::collections::VecDeque<u8>,
+    pub plic: Plic,
+    /// The console. `tx` is what the guest wrote. After the host adds to `rx`
+    /// it must call [`crate::Cpu::update_irqs`].
+    pub uart: Uart,
     /// Set when the guest writes the power-off port.
     pub exit: Option<u32>,
 }
 
 pub const CLINT_BASE: u32 = 0x0200_0000;
-pub const CONSOLE_BASE: u32 = 0x1000_0000;
+pub const PLIC_BASE: u32 = 0x0c00_0000;
+pub const UART_BASE: u32 = 0x1000_0000;
+/// The serial port's PLIC source.
+pub const UART_IRQ: u32 = 10;
 pub const POWEROFF_BASE: u32 = 0x1001_0000;
 pub const RAM_BASE: u32 = 0x8000_0000;
+/// Rate of `mtime`, as the device tree gives it.
+pub const TIMEBASE_HZ: u32 = 10_000_000;
 
 impl Board {
     pub fn new(ram_size: u32) -> Self {
         Board {
             ram: Ram::new(RAM_BASE, ram_size),
             clint: Clint::default(),
-            console_out: Vec::new(),
-            console_in: Default::default(),
+            plic: Plic::default(),
+            uart: Uart::default(),
             exit: None,
         }
     }
 
+    fn update_lines(&mut self) {
+        self.plic.lines = (self.uart.irq() as u32) << UART_IRQ;
+    }
+
+    /// Queue console input.
+    pub fn type_in(&mut self, bytes: &[u8]) {
+        self.uart.rx.extend(bytes);
+        self.update_lines();
+    }
+
     #[cold]
     fn mmio_load(&mut self, pa: u32, size: u32) -> Option<u32> {
-        if pa.wrapping_sub(CLINT_BASE) < Clint::SIZE && size == 4 {
+        let word = size == 4;
+        if word && pa.wrapping_sub(CLINT_BASE) < Clint::SIZE {
             return self.clint.load(pa - CLINT_BASE);
         }
-        match pa {
-            // Data: next input byte, or all-ones when there is none.
-            CONSOLE_BASE => Some(self.console_in.pop_front().map_or(u32::MAX, |b| b as u32)),
-            _ => None,
+        if word && pa.wrapping_sub(PLIC_BASE) < Plic::SIZE {
+            return Some(self.plic.load(pa - PLIC_BASE));
         }
+        if size == 1 && pa.wrapping_sub(UART_BASE) < Uart::SIZE {
+            let v = self.uart.load(pa - UART_BASE);
+            self.update_lines();
+            return Some(v as u32);
+        }
+        // The power-off port. Drivers may read it before they write it.
+        (word && pa == POWEROFF_BASE).then_some(0)
     }
 
     #[cold]
     fn mmio_store(&mut self, pa: u32, size: u32, val: u32) -> Option<bool> {
-        if pa.wrapping_sub(CLINT_BASE) < Clint::SIZE && size == 4 {
-            return self.clint.store(pa - CLINT_BASE, val).map(|()| true);
-        }
-        match (pa, size) {
-            (CONSOLE_BASE, _) => self.console_out.push(val as u8),
-            (POWEROFF_BASE, 4) => self.exit = Some(val),
-            _ => return None,
+        let word = size == 4;
+        if word && pa.wrapping_sub(CLINT_BASE) < Clint::SIZE {
+            self.clint.store(pa - CLINT_BASE, val)?;
+        } else if word && pa.wrapping_sub(PLIC_BASE) < Plic::SIZE {
+            self.plic.store(pa - PLIC_BASE, val);
+        } else if size == 1 && pa.wrapping_sub(UART_BASE) < Uart::SIZE {
+            self.uart.store(pa - UART_BASE, val as u8);
+            self.update_lines();
+        } else if word && pa == POWEROFF_BASE {
+            self.exit = Some(val);
+        } else {
+            return None;
         }
         Some(true)
     }
@@ -240,5 +284,14 @@ impl Bus for Board {
     }
     fn timer_irqs(&self) -> (bool, bool) {
         (self.clint.mtime >= self.clint.mtimecmp, self.clint.msip)
+    }
+    fn mtimecmp(&self) -> u64 {
+        self.clint.mtimecmp
+    }
+    fn external_irqs(&self) -> (bool, bool) {
+        (self.plic.irq(0), self.plic.irq(1))
+    }
+    fn halted(&self) -> bool {
+        self.exit.is_some()
     }
 }

@@ -89,6 +89,9 @@ pub struct Cpu<B: Bus> {
     pub reservation: Option<u32>,
     /// Set by WFI. The hart does not stall; the host may sleep and clear it.
     pub wfi: bool,
+    /// External interrupt lines, in their `mip` positions. They are kept apart
+    /// from `csr.mip`, whose SEIP bit is software's own.
+    ext_irq: u32,
 
     // --- derived from pcc / prv / csr, refreshed when those change ---
     pub(crate) pcc_ok: bool,
@@ -105,7 +108,7 @@ pub struct Cpu<B: Bus> {
     /// Replacement PCC, when the instruction installs one.
     pub(crate) next_pcc: Option<Cap>,
     pub(crate) inc_instret: bool,
-    pub(crate) poll_timer: bool,
+    pub(crate) poll_irqs: bool,
     prv_changed: bool,
 
     pub(crate) tlb: Tlb,
@@ -126,6 +129,7 @@ impl<B: Bus> Cpu<B> {
             csr: Csrs::reset(root, cfg),
             reservation: None,
             wfi: false,
+            ext_irq: 0,
             pcc_ok: false,
             pcc_bounds: (0, 0),
             asr: false,
@@ -135,14 +139,14 @@ impl<B: Bus> Cpu<B> {
             next_pc: reset_pc,
             next_pcc: None,
             inc_instret: false,
-            poll_timer: false,
+            poll_irqs: false,
             prv_changed: false,
             tlb: Tlb::new(),
             rvc_table: rvc::Table::new(cfg.sail_compat),
             fmt,
         };
         cpu.refresh();
-        cpu.update_timer();
+        cpu.update_irqs();
         cpu
     }
 
@@ -184,7 +188,7 @@ impl<B: Bus> Cpu<B> {
     /// Work out which interrupt, if any, is taken before the next instruction.
     pub(crate) fn refresh_irq(&mut self) {
         let c = &self.csr;
-        let pending = c.mip & c.mie;
+        let pending = self.mip() & c.mie;
         self.irq = None;
         if pending == 0 {
             return;
@@ -205,9 +209,19 @@ impl<B: Bus> Cpu<B> {
         self.irq = [11, 3, 7, 9, 1, 5].into_iter().find(|i| set >> i & 1 != 0).map(|i| (i, to));
     }
 
-    /// Re-sample the timer and software interrupt lines. Call after the host
-    /// advances time.
-    pub fn update_timer(&mut self) {
+    /// `mip` as software reads it, with the external lines.
+    #[inline(always)]
+    pub(crate) fn mip(&self) -> u32 {
+        self.csr.mip | self.ext_irq
+    }
+
+    /// Re-sample the interrupt lines. Call after the host advances time or
+    /// gives a device input.
+    pub fn update_irqs(&mut self) {
+        let (meip, seip) = self.bus.external_irqs();
+        self.ext_irq = (meip as u32) << 11 | (seip as u32) << 9;
+        // Leave `run` promptly.
+        self.wfi |= self.bus.halted();
         let (mtip, msip) = self.bus.timer_irqs();
         let mut mip = self.csr.mip & !(1 << 7 | 1 << 3);
         mip |= (mtip as u32) << 7 | (msip as u32) << 3;
@@ -280,21 +294,29 @@ impl<B: Bus> Cpu<B> {
         if self.csr.mcountinhibit & 1 == 0 {
             self.csr.mcycle = self.csr.mcycle.wrapping_add(1);
         }
-        if self.poll_timer {
-            self.poll_timer = false;
-            self.update_timer();
+        if self.poll_irqs {
+            self.poll_irqs = false;
+            self.update_irqs();
         }
     }
 
-    /// Run up to `n` steps, stopping early on WFI with nothing pending.
-    /// Returns the number of steps taken.
+    /// The `mtime` at which the next enabled timer interrupt is due.
+    pub fn next_timer(&self) -> Option<u64> {
+        let c = &self.csr;
+        let s = (c.stce() && c.mie >> 5 & 1 != 0).then_some(c.stimecmp);
+        let m = (c.mie >> 7 & 1 != 0).then(|| self.bus.mtimecmp());
+        s.into_iter().chain(m).min().filter(|&t| t != u64::MAX)
+    }
+
+    /// Run up to `n` steps, stopping early on WFI with nothing pending, or
+    /// when the machine powers off. Returns the number of steps taken.
     pub fn run(&mut self, n: u32) -> u32 {
         self.wfi = false;
         for i in 0..n {
             self.step();
             if self.wfi {
                 self.wfi = false;
-                if self.csr.mip & self.csr.mie == 0 {
+                if self.mip() & self.csr.mie == 0 || self.bus.halted() {
                     self.wfi = true;
                     return i + 1;
                 }

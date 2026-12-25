@@ -1,0 +1,17 @@
+#!/bin/busybox sh
+# Runs as pid 1 from the initramfs, then hands the console to a shell.
+/bin/busybox mkdir -p /proc /sys /dev /tmp /bin /sbin /usr/bin /usr/sbin
+/bin/busybox --install -s
+mount -t devtmpfs dev /dev
+mkdir -p /dev/pts /dev/shm
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devpts pts /dev/pts
+mount -t tmpfs tmp /tmp
+hostname jarvis
+export HOME=/ PATH=/bin:/sbin:/usr/bin:/usr/sbin TERM=${TERM:-vt100}
+echo "$(uname -srm), up $(cut -d' ' -f1 /proc/uptime)s"
+# setsid gives the shell a controlling terminal, so ^C works. Leaving the shell
+# powers off.
+setsid -c sh -i
+poweroff -f

@@ -13,6 +13,27 @@ export class Jarvis {
     return j;
   }
 
+  /**
+   * A machine about to boot Linux. All but `args` are bytes; `initrd` may be
+   * left out.
+   * @param {BufferSource | WebAssembly.Module} wasm
+   */
+  static async createLinux(wasm, { firmware, kernel, initrd = new Uint8Array(), args = "", ramMiB = 128 }) {
+    const j = await Jarvis.create(wasm, { ramMiB: 1 });
+    const x = j.#x;
+    x.jarvis_destroy(j.#h);
+    const parts = [firmware, kernel, initrd, new TextEncoder().encode(args)];
+    const refs = parts.map((p) => {
+      const at = x.jarvis_alloc(p.length);
+      j.#bytes(at, p.length).set(p);
+      return [at, p.length];
+    });
+    j.#h = x.jarvis_create_linux(ramMiB, ...refs.flat());
+    for (const r of refs) x.jarvis_free(...r);
+    if (j.#h === 0) throw new Error("the kernel is not a RISC-V Image, or RAM is too small");
+    return j;
+  }
+
   // Linear memory moves when it grows, so views are made fresh each time.
   #bytes(ptr, len) {
     return new Uint8Array(this.#x.memory.buffer, ptr >>> 0, len);
@@ -35,7 +56,20 @@ export class Jarvis {
   run(steps) {
     return this.#x.jarvis_run(this.#h, steps) >>> 0;
   }
-  /** Sets mtime, in ticks, from a Number or BigInt. */
+  /** The same, clocked by steps, so that every host runs it identically. */
+  runCounted(steps) {
+    return this.#x.jarvis_run_counted(this.#h, steps) >>> 0;
+  }
+  /** Ticks of 100 ns until the next timer interrupt, for when the hart is idle. */
+  get idleTicks() {
+    return this.#x.jarvis_idle_ticks(this.#h) >>> 0;
+  }
+  /** A 64-bit hash of guest RAM. */
+  get ramHash() {
+    const half = (i) => BigInt(this.#x.jarvis_ram_hash(this.#h, i) >>> 0);
+    return (half(1) << 32n) | half(0);
+  }
+  /** Sets mtime, in ticks of 100 ns, from a Number or BigInt. */
   setTime(t) {
     const v = BigInt(t);
     this.#x.jarvis_set_time(this.#h, Number(v & 0xffffffffn), Number(v >> 32n));

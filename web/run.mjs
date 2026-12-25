@@ -20,7 +20,7 @@ for (const file of files) {
   let steps = 0;
   while (j.exitCode === undefined && steps < max) {
     steps += j.run(1_000_000);
-    j.setTime(Math.floor((performance.now() - start) * 1000));
+    j.setTime(Math.floor((performance.now() - start) * 10_000));
     process.stdout.write(j.readConsole());
   }
   const rate = steps / (performance.now() - start) / 1000;

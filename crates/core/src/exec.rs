@@ -230,7 +230,10 @@ impl<B: Bus> Cpu<B> {
     #[inline(always)]
     fn load_piece(&mut self, va: u32, size: u32) -> Result<u32, Trap> {
         let pa = self.translate(va, Acc::Load)?;
-        self.bus.load(pa, size).ok_or(Trap { cause: cause::LOAD_ACCESS, tval: va })
+        let v = self.bus.load(pa, size).ok_or(Trap { cause: cause::LOAD_ACCESS, tval: va })?;
+        // Reading a device can change its interrupt line.
+        self.poll_irqs |= !self.bus.is_ram(pa);
+        Ok(v)
     }
 
     #[inline(always)]
@@ -261,7 +264,7 @@ impl<B: Bus> Cpu<B> {
     fn store_pa(&mut self, pa: u32, va: u32, size: u32, v: u32) -> Result<(), Trap> {
         match self.bus.store(pa, size, v) {
             Some(device) => {
-                self.poll_timer |= device;
+                self.poll_irqs |= device;
                 Ok(())
             }
             None => trap(cause::STORE_ACCESS, va),

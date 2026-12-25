@@ -1,0 +1,97 @@
+// Boots target/linux on the wasm build under Node, with the terminal as its
+// console. The options are those of `jarvis-run linux`:
+//   node web/run-linux.mjs [--ram MIB] [--max-steps N] [--counted]
+//                          [--type FILE] [--append ARGS] [--dir DIR]
+// Ctrl-] stops the machine.
+import { readFile } from "node:fs/promises";
+import { parseArgs } from "node:util";
+import { Jarvis } from "./jarvis.mjs";
+
+// crates/run/src/linux.rs has the same two.
+const BOOTARGS = "console=ttyS0 earlycon=sbi panic=-1";
+const COUNTED_SLICE = 80_000;
+const SLICE = 100_000;
+
+const { values: o } = parseArgs({
+  options: {
+    ram: { type: "string", default: "128" },
+    "max-steps": { type: "string", default: "Infinity" },
+    counted: { type: "boolean", default: false },
+    type: { type: "string" },
+    append: { type: "string", default: "" },
+    dir: { type: "string", default: "target/linux" },
+  },
+});
+const wasm = new URL("../target/wasm32-unknown-unknown/release/jarvis_wasm.wasm", import.meta.url);
+const [module, firmware, kernel, initrd] = await Promise.all([
+  readFile(wasm).then((b) => WebAssembly.compile(b)),
+  ...["fw_dynamic.bin", "Image", "rootfs.cpio"].map((f) => readFile(`${o.dir}/${f}`)),
+]);
+const args = `${BOOTARGS} ${o.append}`.trim();
+const j = await Jarvis.createLinux(module, { firmware, kernel, initrd, args, ramMiB: Number(o.ram) });
+
+// Lines to type, each once the output ends in a shell prompt.
+const lines = o.type === undefined ? undefined : (await readFile(o.type, "utf8")).split("\n");
+if (lines?.at(-1) === "") lines.pop();
+let tail = "";
+
+let why;
+let wake = () => {};
+if (!lines) {
+  if (process.stdin.isTTY) process.stdin.setRawMode(true);
+  process.stdin.on("data", (k) => {
+    if (process.stdin.isTTY && k.includes(0x1d)) why = "stopped from the keyboard";
+    else j.writeConsole(k);
+    wake();
+  });
+}
+const sleep = (ms) =>
+  new Promise((done) => {
+    const t = ms > 0 ? setTimeout(done, ms) : setImmediate(done);
+    wake = () => {
+      clearTimeout(t);
+      done();
+    };
+  });
+
+const start = performance.now();
+let steps = 0;
+let busy = 0;
+while (!why) {
+  const t = performance.now();
+  const slice = o.counted ? COUNTED_SLICE : SLICE;
+  const ran = o.counted ? j.runCounted(slice) : j.run(slice);
+  steps += ran;
+  busy += performance.now() - t;
+  const out = j.readConsole();
+  if (out.length) process.stdout.write(out);
+  if (j.exitCode !== undefined) {
+    why = j.exitCode === 0 ? "powered off" : `stopped with code ${j.exitCode}`;
+    break;
+  }
+  if (steps >= Number(o["max-steps"])) why = "still running";
+  if (lines) {
+    tail = (tail + Buffer.from(out).toString("latin1")).slice(-16);
+    if ((tail.endsWith("# ") || tail.endsWith("# \x1b[6n")) && lines.length) {
+      tail = "";
+      j.writeConsole(new TextEncoder().encode(lines.shift() + "\r"));
+    }
+  }
+  if (!o.counted) j.setTime(Math.floor((performance.now() - start) * 10_000));
+  // Idle: sleep until the next timer or a key.
+  if (ran < slice && !o.counted) await sleep(Math.min(j.idleTicks / 10_000, 100));
+  else if (ran < slice && !lines) await sleep(100);
+  // Let keys in now and then, while the guest is busy.
+  else if (!lines && steps % 1_000_000 < slice) await sleep(0);
+}
+if (!lines) {
+  if (process.stdin.isTTY) process.stdin.setRawMode(false);
+  process.stdin.pause();
+}
+const secs = (performance.now() - start) / 1000;
+console.log(
+  `\njarvis: ${why} after ${steps} steps in ${secs.toFixed(2)}s, ` +
+    `${(steps / busy / 1000).toFixed(0)} million/s while running; ` +
+    `RAM hash ${j.ramHash.toString(16).padStart(16, "0")}`,
+);
+process.exitCode = j.exitCode === 0 ? 0 : 1;

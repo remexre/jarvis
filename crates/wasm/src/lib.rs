@@ -5,6 +5,7 @@
 //! offsets into this module's linear memory.
 #![allow(clippy::missing_safety_doc)]
 
+use jarvis_core::boot::{self, Linux};
 use jarvis_core::{elf, Board, Config, Cpu};
 
 pub struct Machine {
@@ -35,6 +36,36 @@ pub extern "C" fn jarvis_create(ram_mib: u32) -> *mut Machine {
     let ram = ram_mib.clamp(1, 2047) << 20;
     let cpu = Cpu::new(Board::new(ram), Config::default(), jarvis_core::bus::RAM_BASE);
     Box::into_raw(Box::new(Machine { cpu, tohost: None }))
+}
+/// A machine about to boot Linux: OpenSBI's fw_dynamic.bin, a RISC-V Image, a
+/// cpio archive (or nothing), and UTF-8 boot arguments. Null if they do not
+/// fit in RAM or the kernel is not an Image.
+#[no_mangle]
+pub unsafe extern "C" fn jarvis_create_linux(
+    ram_mib: u32,
+    firmware: *const u8,
+    firmware_len: usize,
+    kernel: *const u8,
+    kernel_len: usize,
+    initrd: *const u8,
+    initrd_len: usize,
+    args: *const u8,
+    args_len: usize,
+) -> *mut Machine {
+    let bytes = |p, n| std::slice::from_raw_parts(p, n);
+    let Ok(bootargs) = std::str::from_utf8(bytes(args, args_len)) else {
+        return std::ptr::null_mut();
+    };
+    let image = Linux {
+        firmware: bytes(firmware, firmware_len),
+        kernel: bytes(kernel, kernel_len),
+        initrd: bytes(initrd, initrd_len),
+        bootargs,
+    };
+    match boot::linux(ram_mib.clamp(1, 2047) << 20, Config::default(), &image) {
+        Ok(cpu) => Box::into_raw(Box::new(Machine { cpu, tohost: None })),
+        Err(_) => std::ptr::null_mut(),
+    }
 }
 #[no_mangle]
 pub unsafe extern "C" fn jarvis_destroy(h: *mut Machine) {
@@ -75,12 +106,33 @@ pub unsafe extern "C" fn jarvis_run(h: *mut Machine, steps: u32) -> u32 {
     done
 }
 
-/// Advance the platform timer (`mtime`).
+/// Run with a clock that counts steps: see `Cpu::run_counted`.
+#[no_mangle]
+pub unsafe extern "C" fn jarvis_run_counted(h: *mut Machine, steps: u32) -> u32 {
+    m(h).cpu.run_counted(steps)
+}
+
+/// Ticks until the next enabled timer interrupt, at most `u32::MAX`. While the
+/// hart is idle, the host can sleep that long or until there is input.
+#[no_mangle]
+pub unsafe extern "C" fn jarvis_idle_ticks(h: *mut Machine) -> u32 {
+    let cpu = &m(h).cpu;
+    let due = cpu.next_timer().unwrap_or(u64::MAX);
+    due.saturating_sub(cpu.bus.clint.mtime).min(u32::MAX as u64) as u32
+}
+
+/// Low and high halves of a hash of guest RAM.
+#[no_mangle]
+pub unsafe extern "C" fn jarvis_ram_hash(h: *mut Machine, high: u32) -> u32 {
+    (boot::ram_hash(&m(h).cpu) >> (32 * (high & 1))) as u32
+}
+
+/// Advance the platform timer (`mtime`), in ticks of 100 ns.
 #[no_mangle]
 pub unsafe extern "C" fn jarvis_set_time(h: *mut Machine, lo: u32, hi: u32) {
     let m = m(h);
     m.cpu.bus.clint.mtime = lo as u64 | (hi as u64) << 32;
-    m.cpu.update_timer();
+    m.cpu.update_irqs();
 }
 
 /// -1 while running, else the code the program powered off with.
@@ -98,7 +150,7 @@ pub unsafe extern "C" fn jarvis_exit_code(h: *mut Machine) -> i32 {
 /// Move up to `len` bytes of console output to `ptr`. Returns the count.
 #[no_mangle]
 pub unsafe extern "C" fn jarvis_console_read(h: *mut Machine, ptr: *mut u8, len: usize) -> usize {
-    let out = &mut m(h).cpu.bus.console_out;
+    let out = &mut m(h).cpu.bus.uart.tx;
     let n = len.min(out.len());
     std::slice::from_raw_parts_mut(ptr, n).copy_from_slice(&out[..n]);
     out.drain(..n);
@@ -107,7 +159,9 @@ pub unsafe extern "C" fn jarvis_console_read(h: *mut Machine, ptr: *mut u8, len:
 /// Queue console input.
 #[no_mangle]
 pub unsafe extern "C" fn jarvis_console_write(h: *mut Machine, ptr: *const u8, len: usize) {
-    m(h).cpu.bus.console_in.extend(std::slice::from_raw_parts(ptr, len));
+    let m = m(h);
+    m.cpu.bus.type_in(std::slice::from_raw_parts(ptr, len));
+    m.cpu.update_irqs();
 }
 
 /// Where guest RAM starts in linear memory, and its size.

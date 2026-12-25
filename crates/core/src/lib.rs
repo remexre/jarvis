@@ -4,14 +4,18 @@
 //! targets and `wasm32-unknown-unknown` alike.
 #![forbid(unsafe_code)]
 
+pub mod boot;
 pub mod bus;
 pub mod cap;
 pub mod cpu;
 pub mod csr;
 pub mod elf;
 mod exec;
+pub mod fdt;
 pub mod mmu;
+pub mod plic;
 pub mod rvc;
+pub mod uart;
 
 pub use bus::{Board, Bus, Clint, Ram};
 pub use cap::{Cap, CapExt, CapFmt};

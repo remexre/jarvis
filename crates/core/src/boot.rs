@@ -1,0 +1,99 @@
+//! Loading Linux: OpenSBI in M-mode, which starts the kernel in S-mode.
+
+use crate::bus::{Board, RAM_BASE};
+use crate::cap::Cap;
+use crate::cpu::{Config, Cpu};
+use crate::fdt;
+
+/// What to boot. `firmware` is OpenSBI's `fw_dynamic.bin`, `kernel` a RISC-V
+/// `Image`, and `initrd` an optional cpio archive.
+pub struct Linux<'a> {
+    pub firmware: &'a [u8],
+    pub kernel: &'a [u8],
+    pub initrd: &'a [u8],
+    pub bootargs: &'a str,
+}
+
+/// An rv32 kernel must be loaded at a multiple of 4 MiB.
+const KERNEL: u32 = RAM_BASE + (4 << 20);
+/// Room for the device tree, at the end of RAM.
+const FDT_ROOM: u32 = 64 << 10;
+
+/// A machine with `ram` bytes, ready to run from the firmware's first
+/// instruction. The error says what did not fit.
+pub fn linux(ram: u32, cfg: Config, l: &Linux) -> Result<Cpu<Board>, &'static str> {
+    if l.kernel.get(0x38..0x3c) != Some(b"RSC\x05") {
+        return Err("the kernel is not a RISC-V Image");
+    }
+    // The header gives the size with .bss, which the file leaves out.
+    let kernel_size = u32::from_le_bytes(l.kernel[0x10..0x14].try_into().unwrap());
+    let kernel_end = KERNEL as u64 + kernel_size.max(l.kernel.len() as u32) as u64;
+    let fdt_at = (RAM_BASE as u64 + ram as u64).saturating_sub(FDT_ROOM as u64);
+    let initrd_at = fdt_at.saturating_sub(l.initrd.len() as u64) & !0xfff;
+    if initrd_at < kernel_end || l.firmware.len() as u32 > KERNEL - RAM_BASE {
+        return Err("RAM is too small for the images");
+    }
+    let (fdt_at, initrd_at) = (fdt_at as u32, initrd_at as u32);
+    let initrd = (!l.initrd.is_empty()).then_some((initrd_at, initrd_at + l.initrd.len() as u32));
+    let tree = fdt::board(ram, l.bootargs, initrd);
+    // struct fw_dynamic_info: magic "OSBI", version 2, next address, next mode
+    // (S), options, boot hart. It goes after the tree.
+    let info: Vec<u8> =
+        [0x4942_534f, 2, KERNEL, 1, 0, 0].iter().flat_map(|w: &u32| w.to_le_bytes()).collect();
+    let info_at = fdt_at + FDT_ROOM - 64;
+    if tree.len() as u32 > FDT_ROOM / 2 {
+        return Err("the boot arguments are too long");
+    }
+
+    let mut cpu = Cpu::new(Board::new(ram), cfg, RAM_BASE);
+    for (at, data) in [
+        (RAM_BASE, l.firmware),
+        (KERNEL, l.kernel),
+        (initrd_at, l.initrd),
+        (fdt_at, &tree),
+        (info_at, &info),
+    ] {
+        cpu.bus.ram.write(at, data).ok_or("RAM is too small for the images")?;
+    }
+    // a0 is the hart id, a1 the device tree, a2 the info above.
+    cpu.x[11] = Cap::int(fdt_at);
+    cpu.x[12] = Cap::int(info_at);
+    Ok(cpu)
+}
+
+impl Cpu<Board> {
+    /// [`Cpu::run`] with a clock that counts steps, as if the hart ran at 80
+    /// million a second, and that skips ahead when there is nothing to do.
+    /// Given the same calls and input, every host runs this the same way.
+    ///
+    /// Returns early when the machine powers off, or when it is idle and has
+    /// printed something or has no timer set.
+    pub fn run_counted(&mut self, n: u32) -> u32 {
+        const SLICE: u32 = 800;
+        let mut done = 0;
+        while done < n && self.bus.exit.is_none() {
+            let ran = self.run(SLICE);
+            done += ran;
+            self.bus.clint.mtime += (SLICE / 8) as u64;
+            if ran < SLICE && self.wfi {
+                // Let the host see any output first; it may have an answer.
+                if !self.bus.uart.tx.is_empty() {
+                    return done;
+                }
+                match self.next_timer() {
+                    Some(t) => self.bus.clint.mtime = self.bus.clint.mtime.max(t),
+                    None => return done,
+                }
+            }
+            self.update_irqs();
+        }
+        done
+    }
+}
+
+/// FNV-1a over the words of RAM, to tell whether two runs ended alike.
+pub fn ram_hash(cpu: &Cpu<Board>) -> u64 {
+    cpu.bus.ram.bytes.chunks_exact(8).fold(0xcbf2_9ce4_8422_2325, |h, w| {
+        (h ^ u64::from_le_bytes(w.try_into().unwrap())).wrapping_mul(0x100_0000_01b3)
+    })
+}
