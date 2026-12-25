@@ -62,7 +62,7 @@ export class Machine {
       },
       (error) => done({ error: String(error?.stack ?? error) }),
     );
-    this.#worker.postMessage({ type: "boot", wasm, images, ramMiB, console: size, disks: disks.map(({ name, size }) => ({ name, size })), mounts: mounts.map((m) => m.tag), sab: this.#control, args: `${BOOTARGS} ${args}`.trim() });
+    this.#worker.postMessage({ type: "boot", wasm, images, ramMiB, console: size, disks: disks.map(({ name, size }) => ({ name, size })), mounts: mounts.map((m) => m.tag), sab: this.#control, args: `${BOOTARGS} now=${Math.floor(Date.now() / 1000)} ${args}`.trim() });
     this.#spare = this.#proc();
   }
 

@@ -1,6 +1,6 @@
 # The tests, as packages that build if they pass. Each has the transcript in it.
 {
-  lib, runCommand, nodejs, firefox-unwrapped, geckodriver, rust,
+  lib, runCommand, nodejs, chromium, chromedriver, dejavu_fonts, makeFontsConf, firefox-unwrapped, geckodriver, rust,
   jarvis-run, jarvis-terminal, jarvis-wasm, jarvis-cosim, sail-stock, guest-programs, linux-images, cheri-images,
 }:
 
@@ -88,6 +88,33 @@ in
     bash scripts/check-files.sh
     bash scripts/check-files.sh node
     cp target/cheri/files-*.txt $out/
+  '';
+  # What the browser keeps, and directories that the user picks.
+  store = check "store" { inherit files; native = false; dir = "cheri"; images = cheri-images; } ''
+    bash scripts/check-files.sh store | tee $out/log
+  '';
+  home-firefox = check "home-firefox" {
+    inherit files;
+    dir = "cheri";
+    images = cheri-images;
+    inputs = [ geckodriver ];
+  } ''
+    ln -s ${jarvis-terminal} target/terminal
+    export HOME=$PWD FIREFOX=${lib.getExe firefox-unwrapped}
+    bash scripts/check-files.sh home | tee $out/log
+  '';
+  folder-chromium = check "folder-chromium" {
+    inherit files;
+    dir = "cheri";
+    images = cheri-images;
+    inputs = [ chromedriver ];
+  } ''
+    ln -s ${jarvis-terminal} target/terminal
+    export HOME=$PWD CHROMIUM=${lib.getExe chromium}
+    # Its sandbox does not fit into this one, and it crashes without fonts.
+    export CHROMIUM_FLAGS="--no-sandbox --disable-dev-shm-usage"
+    export FONTCONFIG_FILE=${makeFontsConf { fontDirectories = [ dejavu_fonts ]; }}
+    bash scripts/check-files.sh folder | tee $out/log
   '';
   files-firefox = check "files-firefox" {
     inherit files;

@@ -1,5 +1,7 @@
-Three fixes to the 9p client, for files that are cached while somebody else
-changes them. docs/host-files.md has what goes wrong without them.
+Fixes to the 9p client: three for files that are cached while somebody else changes
+them, one for writes that fail halfway, as when a disk is full, one for writes that went
+out a page at a time, and one for the time of a file that has been written to, where
+attributes are cached. docs/host-files.md has what goes wrong without them.
 
 --- a/fs/9p/v9fs_vfs.h
 +++ b/fs/9p/v9fs_vfs.h
@@ -24,6 +26,22 @@ changes them. docs/host-files.md has what goes wrong without them.
  		if (err < 0) {
  			p9_fid_put(fid);
  			return err;
+@@ -405,8 +409,13 @@
+ 
+ 	p9_debug(P9_DEBUG_VFS, "fid %d\n", fid->fid);
+ 
+-	if (fid->mode & (P9L_DIRECT | P9L_NOWRITECACHE))
+-		return netfs_unbuffered_write_iter(iocb, from);
++	if (fid->mode & (P9L_DIRECT | P9L_NOWRITECACHE)) {
++		ssize_t ret = netfs_unbuffered_write_iter(iocb, from);
++
++		/* The server says when that was. */
++		v9fs_invalidate_inode_attr(file_inode(file));
++		return ret;
++	}
+ 
+ 	p9_debug(P9_DEBUG_CACHE, "(cached)\n");
+ 	return netfs_file_write_iter(iocb, from);
 --- a/fs/9p/vfs_inode_dotl.c
 +++ b/fs/9p/vfs_inode_dotl.c
 @@ -415,6 +415,42 @@
@@ -69,7 +87,17 @@ changes them. docs/host-files.md has what goes wrong without them.
  static int
  v9fs_vfs_getattr_dotl(struct mnt_idmap *idmap,
  		      const struct path *path, struct kstat *stat,
-@@ -453,7 +489,7 @@
+@@ -428,7 +464,8 @@
+ 
+ 	p9_debug(P9_DEBUG_VFS, "dentry: %p\n", dentry);
+ 	v9ses = v9fs_dentry2v9ses(dentry);
+-	if (v9ses->cache & (CACHE_META|CACHE_LOOSE)) {
++	if (v9ses->cache & (CACHE_META|CACHE_LOOSE) &&
++	    !(V9FS_I(inode)->cache_validity & V9FS_INO_INVALID_ATTR)) {
+ 		generic_fillattr(&nop_mnt_idmap, request_mask, inode, stat);
+ 		return 0;
+ 	} else if (v9ses->cache) {
+@@ -453,7 +490,7 @@
  	if (IS_ERR(st))
  		return PTR_ERR(st);
  
@@ -80,7 +108,62 @@ changes them. docs/host-files.md has what goes wrong without them.
  	stat->blksize = st->st_blksize;
 --- a/fs/netfs/direct_write.c
 +++ b/fs/netfs/direct_write.c
-@@ -348,6 +348,9 @@ ssize_t netfs_unbuffered_write_iter(struct kiocb *iocb, struct iov_iter *from)
+@@ -21,7 +21,7 @@
+ 	/* Okay, declare that all I/O is complete. */
+ 	trace_netfs_rreq(wreq, netfs_rreq_trace_write_done);
+ 
+-	if (!wreq->error)
++	if (wreq->transferred) /* even if there is an error after that */
+ 		netfs_update_i_size(ictx, &ictx->inode, wreq->start, wreq->transferred);
+ 
+ 	if (wreq->origin == NETFS_DIO_WRITE &&
+@@ -139,8 +139,9 @@
+ 		if (test_bit(NETFS_SREQ_NEED_RETRY, &subreq->flags)) {
+ 			retry = true;
+ 		} else if (test_bit(NETFS_SREQ_FAILED, &subreq->flags)) {
+-			ret = subreq->error;
+-			wreq->error = ret;
++			/* What went before this one has been written. */
++			wreq->error = subreq->error;
++			ret = wreq->transferred ? 0 : wreq->error;
+ 			netfs_see_subrequest(subreq, netfs_sreq_trace_see_failed);
+ 			subreq = NULL;
+ 			break;
+@@ -166,8 +167,10 @@
+ 		 */
+ 		subreq->error = -EAGAIN;
+ 		trace_netfs_sreq(subreq, netfs_sreq_trace_retry);
+-		if (subreq->transferred > 0)
++		if (subreq->transferred > 0) {
+ 			iov_iter_advance(&wreq->buffer.iter, subreq->transferred);
++			wreq->transferred += subreq->transferred;
++		}
+ 
+ 		if (stream->source == NETFS_UPLOAD_TO_SERVER &&
+ 		    wreq->netfs_ops->retry_request)
+@@ -186,17 +189,11 @@
+ 
+ 		netfs_get_subrequest(subreq, netfs_sreq_trace_get_resubmit);
+ 
+-		if (stream->prepare_write) {
++		/* The top of the loop is what issues it again. */
++		if (stream->prepare_write)
+ 			stream->prepare_write(subreq);
+-			__set_bit(NETFS_SREQ_IN_PROGRESS, &subreq->flags);
+-			netfs_stat(&netfs_n_wh_retry_write_subreq);
+-		} else {
+-			struct iov_iter source;
+-
+-			netfs_reset_iter(subreq);
+-			source = subreq->io_iter;
+-			netfs_reissue_write(stream, subreq, &source);
+-		}
++		__set_bit(NETFS_SREQ_IN_PROGRESS, &subreq->flags);
++		netfs_stat(&netfs_n_wh_retry_write_subreq);
+ 	}
+ 
+ 	netfs_unbuffered_write_done(wreq);
+@@ -348,6 +345,9 @@
  	ret = generic_write_checks(iocb, from);
  	if (ret <= 0)
  		goto out;
@@ -90,3 +173,63 @@ changes them. docs/host-files.md has what goes wrong without them.
  	ret = file_remove_privs(file);
  	if (ret < 0)
  		goto out;
+--- a/net/9p/trans_virtio.c
++++ b/net/9p/trans_virtio.c
+@@ -305,6 +305,45 @@
+ 	return 0;
+ }
+ 
++/*
++ * What netfs has extracted from a buffer of user space is a bvec for each page.
++ * iov_iter_get_pages_alloc2() takes one at a time, which would make each page a
++ * request. Take as many as are a buffer without gaps.
++ */
++static int p9_get_bvec_pages(struct page ***pages, struct iov_iter *data,
++			     int count, size_t *offs)
++{
++	unsigned int max = count / PAGE_SIZE + 2, nr = 0;
++	int got = 0;
++
++	*pages = kvmalloc_objs(struct page *, max, GFP_NOFS);
++	if (!*pages)
++		return -ENOMEM;
++	while (got < count && nr < max && iov_iter_count(data)) {
++		size_t start;
++		ssize_t n;
++
++		if (got && (offset_in_page(*offs + got) ||
++			    offset_in_page(data->bvec->bv_offset +
++					   data->iov_offset)))
++			break;
++		n = iov_iter_get_pages2(data, *pages + nr, count - got,
++					max - nr, &start);
++		if (n <= 0) {
++			if (got)
++				break;
++			kvfree(*pages);
++			*pages = NULL;
++			return n ?: -EFAULT;
++		}
++		if (!got)
++			*offs = start;
++		nr += DIV_ROUND_UP(n + start, PAGE_SIZE);
++		got += n;
++	}
++	return got;
++}
++
+ static int p9_get_mapped_pages(struct virtio_chan *chan,
+ 			       struct page ***pages,
+ 			       struct iov_iter *data,
+@@ -330,7 +369,10 @@
+ 			if (err == -ERESTARTSYS)
+ 				return err;
+ 		}
+-		n = iov_iter_get_pages_alloc2(data, pages, count, offs);
++		if (iov_iter_is_bvec(data))
++			n = p9_get_bvec_pages(pages, data, count, offs);
++		else
++			n = iov_iter_get_pages_alloc2(data, pages, count, offs);
+ 		if (n < 0)
+ 			return n;
+ 		*need_drop = 1;

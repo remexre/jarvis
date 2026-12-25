@@ -1,14 +1,31 @@
 #!/bin/sh
-# Checks mounts of the host's directories: runs in the guest, as filecheck, with an
-# empty directory on /mnt, one with a file "hello" on /ro, and scripts/check-files.sh
-# on the other side. SEEDS is how many random runs of each kind.
+# Checks a mount: runs in the guest, as filecheck.
+#   filecheck          the host's directories: an empty one on /mnt and one with a file
+#                      "hello" on /ro, with scripts/check-files.sh on the other side
+#   filecheck DIR      files that the browser keeps, or anything that is a whole Linux
+#                      file system
+#   filecheck DIR again    what that has left, after a restart
+# SEEDS is how many random runs of each kind.
 failed=0
 ok() {
   if [ "$1" = "$2" ]; then echo "ok   $3"
   else echo "FAIL $3: got '$1', want '$2'"; failed=$((failed + 1)); fi
 }
 seeds=${SEEDS:-10}
-cd /mnt || exit 1
+host=; [ $# = 0 ] && host=1
+cd "${1:-/mnt}" || exit 1
+state() {
+  find . | grep -vxE '.|./state|./[.].*' | sort >/tmp/all # nor what shells leave
+  xargs stat -c '%n %a %u %g %h %Y %F %t %T' </tmp/all
+  find . -type f | grep -vxE './state|./[.].*' | sort | xargs sha256sum
+  find . -type l | sort | xargs -n 1 readlink
+}
+if [ "$2" = again ]; then
+  state >/tmp/state
+  [ -s state ]; ok "$? $(cmp state /tmp/state 2>&1 | head -1)" "0 " "everything is as it was"
+  echo "filecheck: $failed failed"
+  exit $failed
+fi
 
 # The same random calls here and on a tmpfs. They differ only in what lseek() makes of
 # holes and of directories, and in what follows from that, so runs with either are out.
@@ -40,7 +57,12 @@ cp /bin/busybox /bin/filetest .; ok "$(sha256sum <busybox)" "$(sha256sum </bin/b
 ln -s hello s; ln busybox h; ok "$(readlink s) $(stat -c %h busybox)" "hello 2" "links"
 chmod 640 t; ok "$(stat -c '%a %u %g' t)" "640 0 0" "modes, and we own what we make"
 chown 0:0 t; ok $? 0 "chown to root"
-chown 1:1 t 2>/dev/null; ok $? 1 "but to nobody else"
+if [ $host ]; then chown 1:1 t 2>/dev/null; ok $? 1 "but to nobody else"
+else
+  chown 12:345678 h; ok "$(stat -c '%u %g' busybox)" "12 345678" "or to anybody"
+  mknod null c 1 3; echo x >null; ok "$? $(cat null)" "0 " "a device"
+  cp /bin/busybox suid; chmod 4755 suid; ok "$(stat -c %a suid)" 4755 "set-user-id"
+fi
 cp -p /init i; ok "$(stat -c %Y i)" "$(stat -c %Y /init)" "times"
 mkfifo p; (echo through >p &); ok "$(cat p)" through "a pipe"
 mkdir -p d/e; touch d/e/f; mv d g; ok "$(find g | sort | tr '\n' ' ')" "g g/e g/e/f " "directories"
@@ -49,6 +71,7 @@ exec 3<>u; echo kept >&3; rm u; ok "$(cat /proc/self/fd/3; ls u 2>/dev/null)" ke
 exec 3>&-
 i=0; while [ $i -lt 500 ]; do : >"g/$i"; i=$((i + 1)); done; ok "$(ls g | wc -l)" 501 "a directory of 501"
 
+if [ $host ]; then
 # Read-only.
 ok "$(cat /ro/hello)" "hello from the host" "reading what is read-only"
 for c in 'echo x >/ro/hello' 'echo x >>/ro/new' 'rm /ro/hello' 'mkdir /ro/d' 'chmod 777 /ro/hello' 'mv /ro/hello /ro/x' 'ln -s a /ro/b'; do
@@ -67,6 +90,10 @@ ok "$(tail -n 1 big) $(cat log | tr '\n' ' ')" "6000 one two " "and longer ones"
 echo three >>log; ok "$(cat log | tr '\n' ' ')" "one two three " "appending to what the host appended to"
 ok "$(cat "from host")" hi "a new file"
 exec 3<&- 4<&- 5<&-
-rm -f go ready; echo "last words" >last
+rm -f go ready
+fi
+echo "last words" >last
+rm p; mkfifo p # a pipe that was used has times that only the guest knows
+[ $host ] || state >state
 echo "filecheck: $failed failed"
 [ $failed = 0 ]

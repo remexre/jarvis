@@ -79,7 +79,7 @@ cross-origin isolated.
 | `page` | what to offer: an object of names and things |
 | `ramMiB`, `args` | 128, and more kernel arguments, such as `"quiet"` |
 | `disks` | read-only disks, if not those in `images/disks`. See `web/disk.mjs` |
-| `mounts` | file systems, such as directories of a server's computer: [host-files.md](host-files.md) |
+| `mounts` | file systems: files that the browser keeps, folders that the user picks, [browser-files.md](browser-files.md), or directories of a server's computer, [host-files.md](host-files.md). None if left out |
 | `onConsole(bytes)` | console output, whether or not there is a terminal |
 | `onPageError(error, path)` | an error in a function of a file. It goes to `console.error` if left out |
 

@@ -4,11 +4,29 @@
 # guest runs natively, or, given "node" or "firefox", in wasm: web/browser.mjs says
 # what Firefox needs. With "node" it also tries what the page's server should refuse.
 # SEEDS sets how many random runs to do.
+#
+# And without directories of this machine, docs/browser-files.md:
+#   store    the file system for the browser's storage, by itself and under a guest in Node
+#   home     the same in the page, in Firefox, or in Chromium if $CHROMIUM says where it is
+#   folder   directories that the user picks, in Chromium
 set -euo pipefail
 cd "$(dirname "$0")/.."
 dir=${DIR:-target/cheri} how=${1:-native}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+case $how in
+  store) node web/check-store.mjs 100
+    printf 'SEEDS=%s filecheck /home\nexit\n' "${SEEDS:-10}" >"$tmp/1"
+    printf 'filecheck /home again\nexit\n' >"$tmp/2"
+    for i in 1 2; do
+      timeout "${TIMEOUT:-600}" node web/run-js.mjs --dir "$dir" --home "$tmp/home" --type "$tmp/$i" >"$tmp/out"
+      sed -n '/# .*filecheck/,$p' "$tmp/out" | tr -d '\r'
+      if grep -aE "unhandled signal|Oops|BUG:|WARNING:" "$tmp/out"; then echo "something crashed"; exit 1; fi
+      grep -q "filecheck: 0 failed" "$tmp/out"
+    done
+    exit ;;
+  home | folder) node "web/check-$how.mjs" --dir "$dir"; exit ;;
+esac
 mkdir "$tmp/rw" "$tmp/ro"
 echo "hello from the host" >"$tmp/ro/hello"
 echo "outside" >"$tmp/secret"
@@ -20,7 +38,7 @@ case $how in
   node) node web/check-serve.mjs
     run=(node web/run-js.mjs --type "$tmp/script") ;;
   firefox) run=(node web/browser.mjs "$tmp/script" --timeout "${TIMEOUT:-600}") ;;
-  *) echo "usage: $0 [native|node|firefox]" >&2; exit 2 ;;
+  *) echo "usage: $0 [native|node|firefox|store|home|folder]" >&2; exit 2 ;;
 esac
 out=$dir/files-$how.txt
 [ -w "$dir" ] || out=$tmp/out

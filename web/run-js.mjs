@@ -2,7 +2,8 @@
 // threads, and the terminal as its console:
 //   node web/run-js.mjs [--ram MIB] [--type FILE] [--append ARGS] [--dir DIR]
 //                       [--disk FILE] [--no-disks] [--mount DIR[:/PATH][:ro]]...
-//                       [--page MODULE]
+//                       [--home DIR] [--page MODULE]
+// --home keeps files as the page does, in three files in DIR.
 // --type types the lines of FILE, one at each shell prompt. Ctrl-] stops it.
 // --page plays the page: the module's offer(machine) can call machine.expose().
 import { readFile } from "node:fs/promises";
@@ -11,6 +12,7 @@ import { parseArgs } from "node:util";
 import { fileDisks } from "./file-disks.mjs";
 import { directMounts } from "./file-server.mjs";
 import { Machine } from "./host.mjs";
+import { storeMount } from "./file-store.mjs";
 
 const { values: o } = parseArgs({
   options: {
@@ -22,6 +24,7 @@ const { values: o } = parseArgs({
     "no-disks": { type: "boolean", default: false },
     page: { type: "string" },
     mount: { type: "string", multiple: true },
+    home: { type: "string" },
   },
 });
 const wasm = new URL("../target/wasm32-unknown-unknown/release/jarvis_wasm.wasm", import.meta.url);
@@ -39,7 +42,7 @@ const machine = new Machine({
   wasm: module,
   images: { firmware, kernel, initrd },
   disks: fileDisks(o.disk, o["no-disks"] ? undefined : o.dir),
-  mounts: directMounts(o.mount),
+  mounts: [...directMounts(o.mount), ...(o.home ? [storeMount(o.home)] : [])],
   args: o.append,
   ramMiB: Number(o.ram),
   size: size(),
