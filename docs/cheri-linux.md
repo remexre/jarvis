@@ -203,15 +203,17 @@ Steps, clocks and the machine are as in [linux.md](linux.md).
 
 | Run | Native | wasm under Node 22 |
 |---|---|---|
-| Boot to a shell and power off, `--counted` | 47,231,256 steps, 0.9 s | the same steps, 1.2 s |
-| `scripts/check-linux.sh cheri` | 1,325,645,694 steps, 23 s | the same steps, 28 s |
+| Boot to a shell and power off, `--counted` | 47,311,737 steps, 1.0 s | the same steps, 1.2 s |
+| `scripts/check-linux.sh cheri` | 1,327,095,172 steps, 23 s | the same steps, 28 s |
 
 The second runs `linux/cheri/abitest.c` (72 checks), what `linux/selftest.c` has
 that applies here (13), and the BusyBox commands of `linux/check.txt`. All pass,
 native and wasm print the same bytes, and they end with the same RAM hash. The
 sums and hashes are those the stock kernel gives.
 
-Against Sail, comparing every register, CSR, tag and byte of RAM:
+Against Sail, comparing every register, CSR, tag and byte of RAM. The kernel in
+these two runs says `#2` in its version and has another build id, and is otherwise
+the same to the byte:
 
 | Model | Part | Result |
 |---|---|---|
@@ -223,7 +225,9 @@ stacks that are local, so the first one dies there. jarvis has no Zylg. The
 patches to the other model are our reading of the draft, so for user space this is
 a check against ourselves in part.
 
-All four steps of the build script have been run from nothing.
+`scripts/build-cheri.sh` has been run from nothing in a fresh clone, compiler
+included. It gave the same firmware, kernel and root filesystem to the byte as the
+ones first measured here, which had no JavaScript driver yet.
 
 ## What this does not test
 

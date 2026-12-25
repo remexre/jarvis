@@ -63,8 +63,8 @@ build() {
   g++ -std=c++17 -O2 -fPIC -w "${inc[@]}" -c "$src/oracle.cpp" -o "$obj/oracle.o"
   wait "$model"
   # The softfloat glue stays undefined: the profile has no floating point, and
-  # lazy binding never needs it.
-  g++ -shared -o "$work/$name.so" "$obj"/*.o -lgmp -lz -lm
+  # lazy binding never needs it. Some distributions turn that off by default.
+  g++ -shared -Wl,-z,lazy -o "$work/$name.so" "$obj"/*.o -lgmp -lz -lm
 }
 
 case "${1:-stock}" in

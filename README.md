@@ -33,8 +33,24 @@ browser or under Node, JavaScript programs run as processes.
 
 ## Build and test
 
+Rust 1.82 or later, and Node 18 or later for the wasm runners.
+
+With Nix, no rustup needed, either of these gives a shell with everything below:
+
 ```sh
-rustup target add wasm32-unknown-unknown
+nix develop path:./nix            # path:./nix#sail adds what build-sail.sh needs
+nix-shell                         # or nix-shell --arg sail true
+```
+
+With direnv, `direnv allow` once does the same whenever you are in the
+repository. nix-direnv is optional, but it caches the shell.
+
+`path:` is because this repository uses SHA-256 object names, and flakes in Nix
+2.36 and Lix 2.95 cannot open such a checkout. It copies the directory it names
+to the store, so the flake is in one of its own, away from `target/`.
+
+```sh
+rustup target add wasm32-unknown-unknown    # not under Nix
 cargo build --release
 cargo build --release -p jarvis-wasm --target wasm32-unknown-unknown
 cargo test --release
