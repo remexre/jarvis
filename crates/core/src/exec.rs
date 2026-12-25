@@ -386,7 +386,11 @@ impl<B: Bus> Cpu<B> {
             if self.prv == Priv::U || (self.prv == Priv::S && status & TVM != 0) {
                 return Ok(false);
             }
-            self.tlb.flush();
+            // The address space, in rs2, is not looked at: that only forgets more.
+            match (insn >> 15 & 31) as usize {
+                0 => self.tlb.flush(),
+                rs1 => self.tlb.flush_page(self.x[rs1].addr),
+            }
             return Ok(true);
         }
         match insn {
