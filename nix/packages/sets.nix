@@ -75,7 +75,7 @@ rec {
     cp -r $OUT/sets-build/ncurses/root $out/ncurses
   '';
   # The C++ libraries, and `c++` beside the sysroot's `cc`.
-  cheri-cxx = step "cxx" [ ] { LLVM_GUEST = guest-llvm-source; } "export CXX_PREFIX=$out" "";
+  cheri-cxx = step "cxx" [ ] { LLVM_GUEST = guest-llvm-source; } "export CXX_PREFIX=$out" "true";
   # clang and lld that run in the guest. As much work as cheri-llvm.
   guest-llvm = step "compiler" [ ] {
     LLVM_GUEST = guest-llvm-source;
