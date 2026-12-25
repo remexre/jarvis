@@ -19,9 +19,9 @@ Breakpoint 1, sum (n=0x946e7080 [V:0000:C:rw.C.l..:0:.:0x946e7080-0x946e7098]) a
 segmentation fault, and `print list` shows the bounds that it broke.
 
 For a program of your own, compile with `-g`, and with `-O0` if you want to see every
-variable. `gdb PROGRAM`, `gdb --args PROGRAM ARGUMENT...` and `gdb -p PID` all work, and so
-does `layout src`, which shows the source above the prompt. Until the compiler's disk is
-there, build on the host and hand the program over with `--mount`
+variable: `cc -g -O0 -o hello hello.c`. `gdb PROGRAM`, `gdb --args PROGRAM ARGUMENT...`
+and `gdb -p PID` all work, and so does `layout src`, which shows the source above the
+prompt. A program can also come from the host, with `--mount`
 ([host-files.md](host-files.md)):
 
 ```sh
