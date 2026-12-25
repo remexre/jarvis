@@ -193,6 +193,10 @@ was refused, not why.
 
 jarvis itself needed one change: its device tree now says `y` and `zyhybrid`.
 
+The kernel also has `linux/js/linux.patch`, a driver for
+[JavaScript processes](js-processes.md). It does nothing in the runs below, which
+have no host for them.
+
 ## Results, 2026-12-25
 
 Steps, clocks and the machine are as in [linux.md](linux.md).
@@ -211,8 +215,8 @@ Against Sail, comparing every register, CSR, tag and byte of RAM:
 
 | Model | Part | Result |
 |---|---|---|
-| stock | firmware and kernel, up to the first program | all 30,089,035 steps agree: 5.5 million in M, 24.5 in S |
-| patched to match the profile ([sail-check.md](sail-check.md)) | the same, `/init`, the shell and `abitest`, to power-off | all 50,310,334 steps agree: 5.5 million in M, 42.8 in S, 1.9 in U |
+| stock | firmware and kernel, up to the death of the first program | all 30,918,908 steps agree: 5.5 million in M, 25.3 in S |
+| patched to match the profile ([sail-check.md](sail-check.md)) | the same, `/init`, the shell and `abitest`, to power-off | all 51,299,566 steps agree: 5.5 million in M, 43.8 in S, 1.9 in U |
 
 Stock Sail always has Zylg. This kernel does not know about it and gives programs
 stacks that are local, so the first one dies there. jarvis has no Zylg. The
