@@ -385,6 +385,19 @@ index 56cd5c9a2177fe1cc592d7872bd02f43418bf995..fb1be2ae7a964c6c64521978fb2e7a6b
      *) fail "$0: $ARCH is not checked for compiler builtins yet";;
    esac
    CFLAGS_AUTO="$CFLAGS_AUTO -DMUSL_USE_COMPILER_BUILTINS"
+diff --git a/include/alloca.h b/include/alloca.h
+index b8d183d144efad9bbe6aa94516bfe6ee6c5aa098..9294fa6581f0f3a9ac618ac23feba0c787263dbe 100644
+--- a/include/alloca.h
++++ b/include/alloca.h
+@@ -8,7 +8,7 @@ extern "C" {
+ #define	__NEED_size_t
+ #include <bits/alltypes.h>
+ 
+-void *alloca(size_t);
++void *(alloca)(size_t); /* cc may define __builtin_alloca(n) */
+ 
+ #define alloca __builtin_alloca
+ 
 diff --git a/include/elf.h b/include/elf.h
 index 8fe7155fbdc8801042398aeb9b714899b4ccefdb..2f6002beea678423020488b1f787b454b15e4475 100644
 --- a/include/elf.h

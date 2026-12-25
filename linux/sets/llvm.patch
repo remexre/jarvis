@@ -1,0 +1,813 @@
+diff --git a/clang/include/clang/AST/Attr.h b/clang/include/clang/AST/Attr.h
+index 994f236337b99e7f703738d9062ef9c7c3115bd1..7664b44536f97c08293b6ce715f79b36cf76040b 100644
+--- a/clang/include/clang/AST/Attr.h
++++ b/clang/include/clang/AST/Attr.h
+@@ -382,7 +382,7 @@ static_assert(sizeof(ParamIdx) == sizeof(ParamIdx::SerialType),
+ 
+ inline const StreamingDiagnostic &operator<<(const StreamingDiagnostic &DB,
+                                              const Attr *At) {
+-  DB.AddTaggedVal(reinterpret_cast<uint64_t>(At), DiagnosticsEngine::ak_attr);
++  DB.AddTaggedVal(reinterpret_cast<uintptr_t>(At), DiagnosticsEngine::ak_attr);
+   return DB;
+ }
+ 
+diff --git a/clang/include/clang/AST/Decl.h b/clang/include/clang/AST/Decl.h
+index 0252b25d8fe5dafae2555a4dcf244ddb7370cf89..136e5aaed6a9b278adbe9eb3bdd2a302304492fe 100644
+--- a/clang/include/clang/AST/Decl.h
++++ b/clang/include/clang/AST/Decl.h
+@@ -5237,7 +5237,7 @@ public:
+ /// into a diagnostic with <<.
+ inline const StreamingDiagnostic &operator<<(const StreamingDiagnostic &PD,
+                                              const NamedDecl *ND) {
+-  PD.AddTaggedVal(reinterpret_cast<uint64_t>(ND),
++  PD.AddTaggedVal(reinterpret_cast<uintptr_t>(ND),
+                   DiagnosticsEngine::ak_nameddecl);
+   return PD;
+ }
+diff --git a/clang/include/clang/AST/Expr.h b/clang/include/clang/AST/Expr.h
+index 43fd005631cc2f406bd24d433c1af3d3f1d82e97..61ccfa145a8c7ce9a09dc7028c68f88a443ddb07 100644
+--- a/clang/include/clang/AST/Expr.h
++++ b/clang/include/clang/AST/Expr.h
+@@ -7516,7 +7516,7 @@ private:
+ /// Expr into a diagnostic with <<.
+ inline const StreamingDiagnostic &operator<<(const StreamingDiagnostic &DB,
+                                              const Expr *E) {
+-  DB.AddTaggedVal(reinterpret_cast<uint64_t>(E), DiagnosticsEngine::ak_expr);
++  DB.AddTaggedVal(reinterpret_cast<uintptr_t>(E), DiagnosticsEngine::ak_expr);
+   return DB;
+ }
+ 
+diff --git a/clang/include/clang/AST/NestedNameSpecifier.h b/clang/include/clang/AST/NestedNameSpecifier.h
+index 952c79753d10a454c71495645619e051d13476a6..c678b646c533032470d31a07115fd28cff5e3b47 100644
+--- a/clang/include/clang/AST/NestedNameSpecifier.h
++++ b/clang/include/clang/AST/NestedNameSpecifier.h
+@@ -523,7 +523,7 @@ public:
+ /// NestedNameSpecifiers into a diagnostic with <<.
+ inline const StreamingDiagnostic &operator<<(const StreamingDiagnostic &DB,
+                                              NestedNameSpecifier *NNS) {
+-  DB.AddTaggedVal(reinterpret_cast<uint64_t>(NNS),
++  DB.AddTaggedVal(reinterpret_cast<uintptr_t>(NNS),
+                   DiagnosticsEngine::ak_nestednamespec);
+   return DB;
+ }
+diff --git a/clang/include/clang/AST/Type.h b/clang/include/clang/AST/Type.h
+index 14588a723eb807139be3e0e0088cb0715df98834..39f01ab02bcc529cb97b207aa5bfc754087643b3 100644
+--- a/clang/include/clang/AST/Type.h
++++ b/clang/include/clang/AST/Type.h
+@@ -9124,7 +9124,7 @@ inline const StreamingDiagnostic &operator<<(const StreamingDiagnostic &PD,
+ /// into a diagnostic with <<.
+ inline const StreamingDiagnostic &operator<<(const StreamingDiagnostic &PD,
+                                              QualType T) {
+-  PD.AddTaggedVal(reinterpret_cast<uint64_t>(T.getAsOpaquePtr()),
++  PD.AddTaggedVal(reinterpret_cast<uintptr_t>(T.getAsOpaquePtr()),
+                   DiagnosticsEngine::ak_qualtype);
+   return PD;
+ }
+diff --git a/clang/include/clang/Basic/AttributeCommonInfo.h b/clang/include/clang/Basic/AttributeCommonInfo.h
+index dd0aad05e3ffa149fd84804f6378c076f2da950b..98ce485e299025c74b7515280ef15c10d0da72c7 100644
+--- a/clang/include/clang/Basic/AttributeCommonInfo.h
++++ b/clang/include/clang/Basic/AttributeCommonInfo.h
+@@ -299,7 +299,7 @@ inline bool doesKeywordAttributeTakeArgs(tok::TokenKind Kind) {
+ 
+ inline const StreamingDiagnostic &operator<<(const StreamingDiagnostic &DB,
+                                              const AttributeCommonInfo *CI) {
+-  DB.AddTaggedVal(reinterpret_cast<uint64_t>(CI),
++  DB.AddTaggedVal(reinterpret_cast<uintptr_t>(CI),
+                   DiagnosticsEngine::ak_attr_info);
+   return DB;
+ }
+diff --git a/clang/include/clang/Basic/Diagnostic.h b/clang/include/clang/Basic/Diagnostic.h
+index c7a627600f3ccb81a0d5fcede01cd16d60dcabdd..1468aa1e8d722927dd928f56b779168832346d96 100644
+--- a/clang/include/clang/Basic/Diagnostic.h
++++ b/clang/include/clang/Basic/Diagnostic.h
+@@ -148,6 +148,28 @@ public:
+   }
+ };
+ 
++/// An argument of a diagnostic other than a std::string: a pointer or a number
++/// of up to 64 bits. A pointer has to keep its capability, and a uintptr_t has
++/// room for a 32-bit number only.
++class DiagArgValue {
++  union {
++    uint64_t Int;
++    uintptr_t Ptr;
++  };
++
++public:
++  DiagArgValue() = default;
++  DiagArgValue(uintptr_t P) : Ptr(P) {}
++  DiagArgValue(intptr_t P) : Ptr(static_cast<uintptr_t>(P)) {}
++  template <typename T, std::enable_if_t<!std::is_same_v<T, uintptr_t> &&
++                                             !std::is_same_v<T, intptr_t> &&
++                                             std::is_integral_v<T>,
++                                         int> = 0>
++  DiagArgValue(T I) : Int(static_cast<uint64_t>(I)) {}
++  uint64_t getInt() const { return Int; }
++  operator intptr_t() const { return static_cast<intptr_t>(Ptr); }
++};
++
+ struct DiagnosticStorage {
+   enum {
+     /// The maximum number of arguments we can hold. We
+@@ -168,9 +190,9 @@ struct DiagnosticStorage {
+   /// The values for the various substitution positions.
+   ///
+   /// This is used when the argument is not an std::string. The specific value
+-  /// is mangled into an uint64_t and the interpretation depends on exactly
++  /// is a pointer or a number and the interpretation depends on exactly
+   /// what sort of argument kind it is.
+-  uint64_t DiagArgumentsVal[MaxArguments];
++  DiagArgValue DiagArgumentsVal[MaxArguments];
+ 
+   /// The values for the various substitution positions that have
+   /// string arguments.
+@@ -1149,7 +1171,7 @@ public:
+     DiagStorage = nullptr;
+   }
+ 
+-  void AddTaggedVal(uint64_t V, DiagnosticsEngine::ArgumentKind Kind) const {
++  void AddTaggedVal(DiagArgValue V, DiagnosticsEngine::ArgumentKind Kind) const {
+     if (!DiagStorage)
+       DiagStorage = getStorage();
+ 
+@@ -1586,7 +1608,8 @@ public:
+   const char *getArgCStr(unsigned Idx) const {
+     assert(getArgKind(Idx) == DiagnosticsEngine::ak_c_string &&
+            "invalid argument accessor!");
+-    return reinterpret_cast<const char *>(DiagStorage.DiagArgumentsVal[Idx]);
++    return reinterpret_cast<const char *>(
++        static_cast<intptr_t>(DiagStorage.DiagArgumentsVal[Idx]));
+   }
+ 
+   /// Return the specified signed integer argument.
+@@ -1594,7 +1617,7 @@ public:
+   int64_t getArgSInt(unsigned Idx) const {
+     assert(getArgKind(Idx) == DiagnosticsEngine::ak_sint &&
+            "invalid argument accessor!");
+-    return (int64_t)DiagStorage.DiagArgumentsVal[Idx];
++    return (int64_t)DiagStorage.DiagArgumentsVal[Idx].getInt();
+   }
+ 
+   /// Return the specified unsigned integer argument.
+@@ -1602,7 +1625,7 @@ public:
+   uint64_t getArgUInt(unsigned Idx) const {
+     assert(getArgKind(Idx) == DiagnosticsEngine::ak_uint &&
+            "invalid argument accessor!");
+-    return DiagStorage.DiagArgumentsVal[Idx];
++    return DiagStorage.DiagArgumentsVal[Idx].getInt();
+   }
+ 
+   /// Return the specified IdentifierInfo argument.
+@@ -1611,12 +1634,12 @@ public:
+     assert(getArgKind(Idx) == DiagnosticsEngine::ak_identifierinfo &&
+            "invalid argument accessor!");
+     return reinterpret_cast<IdentifierInfo *>(
+-        DiagStorage.DiagArgumentsVal[Idx]);
++        static_cast<intptr_t>(DiagStorage.DiagArgumentsVal[Idx]));
+   }
+ 
+   /// Return the specified non-string argument in an opaque form.
+   /// \pre getArgKind(Idx) != DiagnosticsEngine::ak_std_string
+-  uint64_t getRawArg(unsigned Idx) const {
++  DiagArgValue getRawArg(unsigned Idx) const {
+     assert(getArgKind(Idx) != DiagnosticsEngine::ak_std_string &&
+            "invalid argument accessor!");
+     return DiagStorage.DiagArgumentsVal[Idx];
+diff --git a/clang/lib/Basic/Diagnostic.cpp b/clang/lib/Basic/Diagnostic.cpp
+index e33e843db6a44c52f8db5c421a68741a21a577a8..228513eee3b0ef2d4ade08a491228090e34e4549 100644
+--- a/clang/lib/Basic/Diagnostic.cpp
++++ b/clang/lib/Basic/Diagnostic.cpp
+@@ -1304,7 +1304,7 @@ void Diagnostic::FormatDiagnostic(const char *DiagStr, const char *DiagEnd,
+     }
+     // ---- TOKEN SPELLINGS ----
+     case DiagnosticsEngine::ak_tokenkind: {
+-      tok::TokenKind Kind = static_cast<tok::TokenKind>(getRawArg(ArgNo));
++      tok::TokenKind Kind = static_cast<tok::TokenKind>(getRawArg(ArgNo).getInt());
+       assert(ModifierLen == 0 && "No modifiers for token kinds yet");
+ 
+       llvm::raw_svector_ostream Out(OutStr);
+@@ -1427,7 +1427,7 @@ void Diagnostic::FormatDiagnostic(const char *DiagStr, const char *DiagEnd,
+     if (Kind == DiagnosticsEngine::ak_qualtype_pair)
+       continue;
+     else if (Kind != DiagnosticsEngine::ak_std_string)
+-      FormattedArgs.push_back(std::make_pair(Kind, getRawArg(ArgNo)));
++      FormattedArgs.push_back(std::make_pair(Kind, static_cast<intptr_t>(getRawArg(ArgNo))));
+     else
+       FormattedArgs.push_back(
+           std::make_pair(DiagnosticsEngine::ak_c_string,
+diff --git a/libunwind/src/AddressSpace.hpp b/libunwind/src/AddressSpace.hpp
+index 0eb4358ee0b38461fa63f209f01ce4a672a8f2d5..d00d6f4da574bbaa3fe7da0a8415a31509b1417b 100644
+--- a/libunwind/src/AddressSpace.hpp
++++ b/libunwind/src/AddressSpace.hpp
+@@ -772,7 +772,7 @@ static int findUnwindSectionsByPhdr(struct dl_phdr_info *pinfo,
+   // TODO: __builtin_cheri_top_get_would be nice
+   if (__builtin_cheri_length_get((void *)image_base) +
+           __builtin_cheri_base_get((void *)image_base) <
+-      cbdata->targetAddr) {
++      cbdata->targetAddr.address()) {
+     CHERI_DBG("%#p out of bounds of %#p (%s)\n",
+               (void *)cbdata->targetAddr.get(), (void *)image_base,
+               PINFO_NAME(pinfo));
+diff --git a/lld/tools/lld/CMakeLists.txt b/lld/tools/lld/CMakeLists.txt
+index 8498a91597a930c5718062946283b81b2c179954..455fa1cc991ca2dfcefab842b5451f57522fc1a0 100644
+--- a/lld/tools/lld/CMakeLists.txt
++++ b/lld/tools/lld/CMakeLists.txt
+@@ -27,16 +27,12 @@ endfunction()
+ lld_target_link_libraries(lld
+   PRIVATE
+   lldCommon
+-  lldCOFF
+   lldELF
+-  lldMachO
+-  lldMinGW
+-  lldWasm
+   )
+ 
+ if(NOT LLD_SYMLINKS_TO_CREATE)
+   set(LLD_SYMLINKS_TO_CREATE
+-      lld-link ld.lld ld64.lld wasm-ld)
++      ld.lld)
+ endif()
+ 
+ foreach(link ${LLD_SYMLINKS_TO_CREATE})
+diff --git a/lld/tools/lld/lld.cpp b/lld/tools/lld/lld.cpp
+index d6800fa1eea4b9b938d85957fe22d94f4a11e2f0..445439699e2a86536021b3b1d79bf6e2c43471db 100644
+--- a/lld/tools/lld/lld.cpp
++++ b/lld/tools/lld/lld.cpp
+@@ -66,11 +66,8 @@ static unsigned inTestVerbosity() {
+   return v;
+ }
+ 
+-LLD_HAS_DRIVER(coff)
+ LLD_HAS_DRIVER(elf)
+-LLD_HAS_DRIVER(mingw)
+-LLD_HAS_DRIVER(macho)
+-LLD_HAS_DRIVER(wasm)
++#define ELF_DRIVER {{lld::Gnu, &lld::elf::link}}
+ 
+ int lld_main(int argc, char **argv, const llvm::ToolContext &) {
+   sys::Process::UseANSIEscapeCodes(true);
+@@ -87,7 +84,7 @@ int lld_main(int argc, char **argv, const llvm::ToolContext &) {
+   // exception handling and no memory cleanup on exit.
+   if (!inTestVerbosity()) {
+     int r =
+-        lld::unsafeLldMain(args, llvm::outs(), llvm::errs(), LLD_ALL_DRIVERS,
++        lld::unsafeLldMain(args, llvm::outs(), llvm::errs(), ELF_DRIVER,
+                            /*exitEarly=*/true);
+     return r;
+   }
+@@ -100,7 +97,7 @@ int lld_main(int argc, char **argv, const llvm::ToolContext &) {
+     inTestOutputDisabled = (i != 1);
+ 
+     // Execute one iteration.
+-    auto r = lldMain(args, llvm::outs(), llvm::errs(), LLD_ALL_DRIVERS);
++    auto r = lldMain(args, llvm::outs(), llvm::errs(), ELF_DRIVER);
+     if (!r.canRunAgain)
+       exitLld(r.retCode); // Exit now, can't re-execute again.
+ 
+diff --git a/llvm/include/llvm/ADT/BitVector.h b/llvm/include/llvm/ADT/BitVector.h
+index 2ad084d4140238014be7d95d8760b68c53fc7450..850abfccccd4af627eacd828ce1a95b6e3fb5b4f 100644
+--- a/llvm/include/llvm/ADT/BitVector.h
++++ b/llvm/include/llvm/ADT/BitVector.h
+@@ -842,7 +842,7 @@ template <> struct DenseMapInfo<BitVector> {
+     return V;
+   }
+   static unsigned getHashValue(const BitVector &V) {
+-    return DenseMapInfo<std::pair<BitVector::size_type, ArrayRef<unsigned long>>>::
++    return DenseMapInfo<std::pair<BitVector::size_type, ArrayRef<size_t>>>::
+         getHashValue(std::make_pair(V.size(), V.getData()));
+   }
+   static bool isEqual(const BitVector &LHS, const BitVector &RHS) {
+diff --git a/llvm/include/llvm/ADT/DenseMapInfo.h b/llvm/include/llvm/ADT/DenseMapInfo.h
+index 7f0f306d9f293d3a8c9531076a41173adc1d76b8..a639b3aba685ea4def9624f195ade30acea81b8b 100644
+--- a/llvm/include/llvm/ADT/DenseMapInfo.h
++++ b/llvm/include/llvm/ADT/DenseMapInfo.h
+@@ -169,8 +169,8 @@ template<> struct DenseMapInfo<unsigned long long> {
+ #ifdef __CHERI_PURE_CAPABILITY__
+ // Provide DenseMapInfo for capabilities
+ template<> struct DenseMapInfo<__uintcap_t> {
+-  static inline __uintcap_t getEmptyKey() { return ~0ULL; }
+-  static inline __uintcap_t getTombstoneKey() { return ~0ULL - 1ULL; }
++  static inline __uintcap_t getEmptyKey() { return ~size_t(0); }
++  static inline __uintcap_t getTombstoneKey() { return ~size_t(0) - 1; }
+ 
+   static unsigned getHashValue(const __uintcap_t& Val) {
+     return (unsigned)((size_t)Val * 37UL);
+@@ -182,8 +182,8 @@ template<> struct DenseMapInfo<__uintcap_t> {
+   }
+ };
+ template<> struct DenseMapInfo<__intcap_t> {
+-  static inline __intcap_t getEmptyKey() { return 0x7fffffffffffffffLL; }
+-  static inline __intcap_t getTombstoneKey() { return -0x7fffffffffffffffLL-1; }
++  static inline __intcap_t getEmptyKey() { return PTRDIFF_MAX; }
++  static inline __intcap_t getTombstoneKey() { return PTRDIFF_MIN; }
+ 
+   static unsigned getHashValue(const __intcap_t& Val) {
+     return (unsigned)((ptrdiff_t)Val * 37ULL);
+diff --git a/llvm/include/llvm/ADT/PointerEmbeddedInt.h b/llvm/include/llvm/ADT/PointerEmbeddedInt.h
+index fbc48af79da1ea1dd9d4a11ffb7d6aa294a6056a..38fe9ca4f3a4035a6d5b35f4f13c959360377ba3 100644
+--- a/llvm/include/llvm/ADT/PointerEmbeddedInt.h
++++ b/llvm/include/llvm/ADT/PointerEmbeddedInt.h
+@@ -35,16 +35,16 @@ class PointerEmbeddedInt {
+ 
+   // Note: This '<' is correct; using '<=' would result in some shifts
+   // overflowing their storage types.
+-  static_assert(Bits < sizeof(uintptr_t) * CHAR_BIT,
++  static_assert(Bits < sizeof(size_t) * CHAR_BIT,
+                 "Cannot embed more bits than we have in a pointer!");
+ 
+-  enum : uintptr_t {
++  enum : size_t {
+     // We shift as many zeros into the value as we can while preserving the
+     // number of bits desired for the integer.
+-    Shift = sizeof(uintptr_t) * CHAR_BIT - Bits,
++    Shift = sizeof(size_t) * CHAR_BIT - Bits,
+ 
+     // We also want to be able to mask out the preserved bits for asserts.
+-    Mask = static_cast<uintptr_t>(-1) << Bits
++    Mask = static_cast<size_t>(-1) << Bits
+   };
+ 
+   struct RawValueTag {
+diff --git a/llvm/include/llvm/ADT/PointerSumType.h b/llvm/include/llvm/ADT/PointerSumType.h
+index 57f045035a7847f91fab250570960ef9fc8e7601..06d61d83a6f903246e9e32c380ea0fe939400aae 100644
+--- a/llvm/include/llvm/ADT/PointerSumType.h
++++ b/llvm/include/llvm/ADT/PointerSumType.h
+@@ -239,8 +239,8 @@ struct PointerSumTypeHelper : MemberTs... {
+   // Also compute the smallest discriminant and various masks for convenience.
+   constexpr static TagT MinTag =
+       static_cast<TagT>(Min<MemberTs::Tag...>::value);
+-  enum : uint64_t {
+-    PointerMask = static_cast<uint64_t>(-1) << NumTagBits,
++  enum : size_t {
++    PointerMask = static_cast<size_t>(-1) << NumTagBits,
+     TagMask = ~PointerMask
+   };
+ 
+diff --git a/llvm/include/llvm/ADT/SmallBitVector.h b/llvm/include/llvm/ADT/SmallBitVector.h
+index 5b2a5221b791f333370e5511410033adee64f4b1..b44e69b6907af6c5695f676cb0febf9c0b1fc274 100644
+--- a/llvm/include/llvm/ADT/SmallBitVector.h
++++ b/llvm/include/llvm/ADT/SmallBitVector.h
+@@ -40,7 +40,7 @@ class SmallBitVector {
+ 
+   enum {
+     // The number of bits in this class.
+-    NumBaseBits = sizeof(uintptr_t) * CHAR_BIT,
++    NumBaseBits = sizeof(size_t) * CHAR_BIT,
+ 
+     // One bit is used to discriminate between small and large mode. The
+     // remaining bits are used for the small-mode representation.
+@@ -61,7 +61,7 @@ class SmallBitVector {
+                 "Unsupported word size");
+ 
+ public:
+-  using size_type = uintptr_t;
++  using size_type = size_t;
+ 
+   // Encapsulation of a single bit.
+   class reference {
+@@ -97,7 +97,7 @@ private:
+     return reinterpret_cast<BitVector *>(X);
+   }
+ 
+-  void switchToSmall(uintptr_t NewSmallBits, size_type NewSize) {
++  void switchToSmall(size_t NewSmallBits, size_type NewSize) {
+     X = 1;
+     setSmallSize(NewSize);
+     setSmallBits(NewSmallBits);
+@@ -110,14 +110,14 @@ private:
+ 
+   // Return all the bits used for the "small" representation; this includes
+   // bits for the size as well as the element bits.
+-  uintptr_t getSmallRawBits() const {
++  size_t getSmallRawBits() const {
+     assert(isSmall());
+-    return X >> 1;
++    return static_cast<size_t>(X) >> 1;
+   }
+ 
+-  void setSmallRawBits(uintptr_t NewRawBits) {
++  void setSmallRawBits(size_t NewRawBits) {
+     assert(isSmall());
+-    X = (NewRawBits << 1) | uintptr_t(1);
++    X = (NewRawBits << 1) | size_t(1);
+   }
+ 
+   // Return the size.
+@@ -130,12 +130,12 @@ private:
+   }
+ 
+   // Return the element bits.
+-  uintptr_t getSmallBits() const {
+-    return getSmallRawBits() & ~(~uintptr_t(0) << getSmallSize());
++  size_t getSmallBits() const {
++    return getSmallRawBits() & ~(~size_t(0) << getSmallSize());
+   }
+ 
+-  void setSmallBits(uintptr_t NewBits) {
+-    setSmallRawBits((NewBits & ~(~uintptr_t(0) << getSmallSize())) |
++  void setSmallBits(size_t NewBits) {
++    setSmallRawBits((NewBits & ~(~size_t(0) << getSmallSize())) |
+                     (getSmallSize() << SmallNumDataBits));
+   }
+ 
+@@ -147,7 +147,7 @@ public:
+   /// to the specified value.
+   explicit SmallBitVector(unsigned s, bool t = false) {
+     if (s <= SmallNumDataBits)
+-      switchToSmall(t ? ~uintptr_t(0) : 0, s);
++      switchToSmall(t ? ~size_t(0) : 0, s);
+     else
+       switchToLarge(new BitVector(s, t));
+   }
+@@ -184,7 +184,7 @@ public:
+     return make_range(set_bits_begin(), set_bits_end());
+   }
+ 
+-  bool isSmall() const { return X & uintptr_t(1); }
++  bool isSmall() const { return X & size_t(1); }
+ 
+   /// Tests whether there are no bits in this bitvector.
+   bool empty() const {
+@@ -199,7 +199,7 @@ public:
+   /// Returns the number of bits which are set.
+   size_type count() const {
+     if (isSmall()) {
+-      uintptr_t Bits = getSmallBits();
++      size_t Bits = getSmallBits();
+       return llvm::popcount(Bits);
+     }
+     return getPointer()->count();
+@@ -215,7 +215,7 @@ public:
+   /// Returns true if all bits are set.
+   bool all() const {
+     if (isSmall())
+-      return getSmallBits() == (uintptr_t(1) << getSmallSize()) - 1;
++      return getSmallBits() == (size_t(1) << getSmallSize()) - 1;
+     return getPointer()->all();
+   }
+ 
+@@ -229,7 +229,7 @@ public:
+   /// Returns the index of the first set bit, -1 if none of the bits are set.
+   int find_first() const {
+     if (isSmall()) {
+-      uintptr_t Bits = getSmallBits();
++      size_t Bits = getSmallBits();
+       if (Bits == 0)
+         return -1;
+       return llvm::countr_zero(Bits);
+@@ -239,7 +239,7 @@ public:
+ 
+   int find_last() const {
+     if (isSmall()) {
+-      uintptr_t Bits = getSmallBits();
++      size_t Bits = getSmallBits();
+       if (Bits == 0)
+         return -1;
+       return NumBaseBits - llvm::countl_zero(Bits) - 1;
+@@ -253,7 +253,7 @@ public:
+       if (count() == getSmallSize())
+         return -1;
+ 
+-      uintptr_t Bits = getSmallBits();
++      size_t Bits = getSmallBits();
+       return llvm::countr_one(Bits);
+     }
+     return getPointer()->find_first_unset();
+@@ -264,9 +264,9 @@ public:
+       if (count() == getSmallSize())
+         return -1;
+ 
+-      uintptr_t Bits = getSmallBits();
++      size_t Bits = getSmallBits();
+       // Set unused bits.
+-      Bits |= ~uintptr_t(0) << getSmallSize();
++      Bits |= ~size_t(0) << getSmallSize();
+       return NumBaseBits - llvm::countl_one(Bits) - 1;
+     }
+     return getPointer()->find_last_unset();
+@@ -276,9 +276,9 @@ public:
+   /// Returns -1 if the next set bit is not found.
+   int find_next(unsigned Prev) const {
+     if (isSmall()) {
+-      uintptr_t Bits = getSmallBits();
++      size_t Bits = getSmallBits();
+       // Mask off previous bits.
+-      Bits &= ~uintptr_t(0) << (Prev + 1);
++      Bits &= ~size_t(0) << (Prev + 1);
+       if (Bits == 0 || Prev + 1 >= getSmallSize())
+         return -1;
+       return llvm::countr_zero(Bits);
+@@ -290,13 +290,13 @@ public:
+   /// Returns -1 if the next unset bit is not found.
+   int find_next_unset(unsigned Prev) const {
+     if (isSmall()) {
+-      uintptr_t Bits = getSmallBits();
++      size_t Bits = getSmallBits();
+       // Mask in previous bits.
+-      Bits |= (uintptr_t(1) << (Prev + 1)) - 1;
++      Bits |= (size_t(1) << (Prev + 1)) - 1;
+       // Mask in unused bits.
+-      Bits |= ~uintptr_t(0) << getSmallSize();
++      Bits |= ~size_t(0) << getSmallSize();
+ 
+-      if (Bits == ~uintptr_t(0) || Prev + 1 >= getSmallSize())
++      if (Bits == ~size_t(0) || Prev + 1 >= getSmallSize())
+         return -1;
+       return llvm::countr_one(Bits);
+     }
+@@ -311,8 +311,8 @@ public:
+         return -1;
+ 
+       --PriorTo;
+-      uintptr_t Bits = getSmallBits();
+-      Bits &= maskTrailingOnes<uintptr_t>(PriorTo + 1);
++      size_t Bits = getSmallBits();
++      Bits &= maskTrailingOnes<size_t>(PriorTo + 1);
+       if (Bits == 0)
+         return -1;
+ 
+@@ -333,12 +333,12 @@ public:
+     if (!isSmall()) {
+       getPointer()->resize(N, t);
+     } else if (SmallNumDataBits >= N) {
+-      uintptr_t NewBits = t ? ~uintptr_t(0) << getSmallSize() : 0;
++      size_t NewBits = t ? ~size_t(0) << getSmallSize() : 0;
+       setSmallSize(N);
+       setSmallBits(NewBits | getSmallBits());
+     } else {
+       BitVector *BV = new BitVector(N, t);
+-      uintptr_t OldBits = getSmallBits();
++      size_t OldBits = getSmallBits();
+       for (size_type I = 0, E = getSmallSize(); I != E; ++I)
+         (*BV)[I] = (OldBits >> I) & 1;
+       switchToLarge(BV);
+@@ -348,7 +348,7 @@ public:
+   void reserve(unsigned N) {
+     if (isSmall()) {
+       if (N > SmallNumDataBits) {
+-        uintptr_t OldBits = getSmallRawBits();
++        size_t OldBits = getSmallRawBits();
+         size_type SmallSize = getSmallSize();
+         BitVector *BV = new BitVector(SmallSize);
+         for (size_type I = 0; I < SmallSize; ++I)
+@@ -365,7 +365,7 @@ public:
+   // Set, reset, flip
+   SmallBitVector &set() {
+     if (isSmall())
+-      setSmallBits(~uintptr_t(0));
++      setSmallBits(~size_t(0));
+     else
+       getPointer()->set();
+     return *this;
+@@ -374,9 +374,9 @@ public:
+   SmallBitVector &set(unsigned Idx) {
+     if (isSmall()) {
+       assert(Idx <= static_cast<unsigned>(
+-                        std::numeric_limits<uintptr_t>::digits) &&
++                        std::numeric_limits<size_t>::digits) &&
+              "undefined behavior");
+-      setSmallBits(getSmallBits() | (uintptr_t(1) << Idx));
++      setSmallBits(getSmallBits() | (size_t(1) << Idx));
+     }
+     else
+       getPointer()->set(Idx);
+@@ -389,9 +389,9 @@ public:
+     assert(E <= size() && "Attempted to set out-of-bounds range!");
+     if (I == E) return *this;
+     if (isSmall()) {
+-      uintptr_t EMask = ((uintptr_t)1) << E;
+-      uintptr_t IMask = ((uintptr_t)1) << I;
+-      uintptr_t Mask = EMask - IMask;
++      size_t EMask = ((size_t)1) << E;
++      size_t IMask = ((size_t)1) << I;
++      size_t Mask = EMask - IMask;
+       setSmallBits(getSmallBits() | Mask);
+     } else {
+       getPointer()->set(I, E);
+@@ -409,7 +409,7 @@ public:
+ 
+   SmallBitVector &reset(unsigned Idx) {
+     if (isSmall())
+-      setSmallBits(getSmallBits() & ~(uintptr_t(1) << Idx));
++      setSmallBits(getSmallBits() & ~(size_t(1) << Idx));
+     else
+       getPointer()->reset(Idx);
+     return *this;
+@@ -421,9 +421,9 @@ public:
+     assert(E <= size() && "Attempted to reset out-of-bounds range!");
+     if (I == E) return *this;
+     if (isSmall()) {
+-      uintptr_t EMask = ((uintptr_t)1) << E;
+-      uintptr_t IMask = ((uintptr_t)1) << I;
+-      uintptr_t Mask = EMask - IMask;
++      size_t EMask = ((size_t)1) << E;
++      size_t IMask = ((size_t)1) << I;
++      size_t Mask = EMask - IMask;
+       setSmallBits(getSmallBits() & ~Mask);
+     } else {
+       getPointer()->reset(I, E);
+@@ -441,7 +441,7 @@ public:
+ 
+   SmallBitVector &flip(unsigned Idx) {
+     if (isSmall())
+-      setSmallBits(getSmallBits() ^ (uintptr_t(1) << Idx));
++      setSmallBits(getSmallBits() ^ (size_t(1) << Idx));
+     else
+       getPointer()->flip(Idx);
+     return *this;
+@@ -685,7 +685,7 @@ public:
+   }
+   bool isInvalid() const { return X == (uintptr_t)-1; }
+ 
+-  ArrayRef<uintptr_t> getData(uintptr_t &Store) const {
++  ArrayRef<size_t> getData(size_t &Store) const {
+     if (!isSmall())
+       return getPointer()->getData();
+     Store = getSmallBits();
+@@ -695,8 +695,8 @@ public:
+ private:
+   template <bool AddBits, bool InvertMask>
+   void applyMask(const uint32_t *Mask, unsigned MaskWords) {
+-    assert(MaskWords <= sizeof(uintptr_t) && "Mask is larger than base!");
+-    uintptr_t M = Mask[0];
++    assert(MaskWords <= sizeof(size_t) && "Mask is larger than base!");
++    size_t M = Mask[0];
+     if (NumBaseBits == 64)
+       M |= uint64_t(Mask[1]) << 32;
+     if (InvertMask)
+@@ -737,9 +737,9 @@ template <> struct DenseMapInfo<SmallBitVector> {
+     return V;
+   }
+   static unsigned getHashValue(const SmallBitVector &V) {
+-    uintptr_t Store;
++    size_t Store;
+     return DenseMapInfo<
+-        std::pair<SmallBitVector::size_type, ArrayRef<uintptr_t>>>::
++        std::pair<SmallBitVector::size_type, ArrayRef<size_t>>>::
+         getHashValue(std::make_pair(V.size(), V.getData(Store)));
+   }
+   static bool isEqual(const SmallBitVector &LHS, const SmallBitVector &RHS) {
+diff --git a/llvm/include/llvm/ADT/SmallVector.h b/llvm/include/llvm/ADT/SmallVector.h
+index 240a41715793d26fa05d412c9a38733138d2ecd5..2c7a7a1f9aaf5bee0a5ebd2eec7dfacec672481d 100644
+--- a/llvm/include/llvm/ADT/SmallVector.h
++++ b/llvm/include/llvm/ADT/SmallVector.h
+@@ -106,7 +106,7 @@ protected:
+ 
+ template <class T>
+ using SmallVectorSizeType =
+-    std::conditional_t<sizeof(T) < 4 && sizeof(void *) >= 8, uint64_t,
++    std::conditional_t<sizeof(T) < 4 && sizeof(size_t) >= 8, uint64_t,
+                        uint32_t>;
+ 
+ /// Figure out the offset of the first element.
+diff --git a/llvm/include/llvm/CodeGen/ValueTypes.h b/llvm/include/llvm/CodeGen/ValueTypes.h
+index 966a55f5e365804d2679d46779924c8e7cfdd2ad..547fd381f428fdbc0dedb3000e4a65dec476eeed 100644
+--- a/llvm/include/llvm/CodeGen/ValueTypes.h
++++ b/llvm/include/llvm/CodeGen/ValueTypes.h
+@@ -512,11 +512,11 @@ namespace llvm {
+     /// to a concrete value type.
+     LLVM_ABI static EVT getEVT(Type *Ty, bool HandleUnknown = false);
+ 
+-    intptr_t getRawBits() const {
++    ptrdiff_t getRawBits() const {
+       if (isSimple())
+         return V.SimpleTy;
+       else
+-        return (intptr_t)(LLVMTy);
++        return (ptrdiff_t)(LLVMTy);
+     }
+ 
+     /// A meaningless but well-behaved order, useful for constructing
+diff --git a/llvm/include/llvm/IR/Metadata.h b/llvm/include/llvm/IR/Metadata.h
+index 2de26c0c1f7c7c76ea975871f6d86ac44cf641c5..ac5af30cc0722d0c0b7277e98797cfd7bdbe8214 100644
+--- a/llvm/include/llvm/IR/Metadata.h
++++ b/llvm/include/llvm/IR/Metadata.h
+@@ -1078,7 +1078,7 @@ class MDNode : public Metadata {
+   /// immediately before the header, overlapping with the operands.
+   /// Explicity set alignment because bitfields by default have an
+   /// alignment of 1 on z/OS.
+-  struct alignas(alignof(size_t)) Header {
++  struct alignas(void *) alignas(size_t) Header {
+     size_t IsResizable : 1;
+     size_t IsLarge : 1;
+     size_t SmallSize : 4;
+diff --git a/llvm/include/llvm/ProfileData/MemProf.h b/llvm/include/llvm/ProfileData/MemProf.h
+index 9df4efd8e0853b729f530ff54f88bb391a5430e1..dc0c2129199df9a881052800ce519d9415a43313 100644
+--- a/llvm/include/llvm/ProfileData/MemProf.h
++++ b/llvm/include/llvm/ProfileData/MemProf.h
+@@ -151,7 +151,7 @@ struct PortableMemInfoBlock {
+   void printYAML(raw_ostream &OS) const {
+     OS << "      MemInfoBlock:\n";
+ #define MIBEntryDef(NameTag, Name, Type)                                       \
+-  OS << "        " << #Name << ": " << Name << "\n";
++  OS << "        " << #Name << ": " << static_cast<uint64_t>(Name) << "\n";
+ #include "llvm/ProfileData/MIBEntryDef.inc"
+ #undef MIBEntryDef
+     if (AccessHistogramSize > 0) {
+diff --git a/llvm/include/llvm/Support/SwapByteOrder.h b/llvm/include/llvm/Support/SwapByteOrder.h
+index e6d4c26838c6a79e909ec19952ba36c665cc7bff..9336102d4114a52b38768222d78a294a2429c23d 100644
+--- a/llvm/include/llvm/Support/SwapByteOrder.h
++++ b/llvm/include/llvm/Support/SwapByteOrder.h
+@@ -52,6 +52,13 @@ inline double getSwappedBytes(double C) {
+   return llvm::bit_cast<double>(llvm::byteswap(llvm::bit_cast<uint64_t>(C)));
+ }
+ 
++#ifdef __CHERI_PURE_CAPABILITY__
++// Only the profile readers get here. What they swap is no pointer.
++inline __uintcap_t getSwappedBytes(__uintcap_t C) {
++  return llvm::byteswap(static_cast<size_t>(C));
++}
++#endif
++
+ template <typename T>
+ inline std::enable_if_t<std::is_enum_v<T>, T> getSwappedBytes(T C) {
+   return static_cast<T>(llvm::byteswap(llvm::to_underlying(C)));
+diff --git a/llvm/include/llvm/Transforms/Utils/BypassSlowDivision.h b/llvm/include/llvm/Transforms/Utils/BypassSlowDivision.h
+index bd98c902d1ab422ae9ccc6b4066e04dd0010c235..0fb75b4c1d32e670076ed62316c5c9772ff3aa92 100644
+--- a/llvm/include/llvm/Transforms/Utils/BypassSlowDivision.h
++++ b/llvm/include/llvm/Transforms/Utils/BypassSlowDivision.h
+@@ -53,9 +53,9 @@ template <> struct DenseMapInfo<DivRemMapKey> {
+   }
+ 
+   static unsigned getHashValue(const DivRemMapKey &Val) {
+-    return (unsigned)(reinterpret_cast<uintptr_t>(
++    return (unsigned)(reinterpret_cast<size_t>(
+                           static_cast<Value *>(Val.Dividend)) ^
+-                      reinterpret_cast<uintptr_t>(
++                      reinterpret_cast<size_t>(
+                           static_cast<Value *>(Val.Divisor))) ^
+            (unsigned)Val.SignedOp;
+   }
+diff --git a/llvm/lib/CodeGen/AsmPrinter/OcamlGCPrinter.cpp b/llvm/lib/CodeGen/AsmPrinter/OcamlGCPrinter.cpp
+index 74fa30ab321b5a796c24754db7041b170c073674..7fdbbae7262cf4bbc2a6989ec726745b4fc136b6 100644
+--- a/llvm/lib/CodeGen/AsmPrinter/OcamlGCPrinter.cpp
++++ b/llvm/lib/CodeGen/AsmPrinter/OcamlGCPrinter.cpp
+@@ -142,7 +142,7 @@ void OcamlGCMetadataPrinter::finishAssembly(Module &M, GCModuleInfo &Info,
+                          Twine(FrameSize) +
+                          ">= 65536.\n"
+                          "(" +
+-                         Twine(reinterpret_cast<uintptr_t>(FI.get())) + ")");
++                         Twine(reinterpret_cast<size_t>(FI.get())) + ")");
+     }
+ 
+     AP.OutStreamer->AddComment("live roots for " +
+diff --git a/llvm/lib/CodeGen/SelectionDAG/SelectionDAG.cpp b/llvm/lib/CodeGen/SelectionDAG/SelectionDAG.cpp
+index 0134d68b9f0a51df799ba42e12cf857987e95138..efa9f8b5a13e644adb08e3cb9f3ccdd9c27539b4 100644
+--- a/llvm/lib/CodeGen/SelectionDAG/SelectionDAG.cpp
++++ b/llvm/lib/CodeGen/SelectionDAG/SelectionDAG.cpp
+@@ -7426,6 +7426,10 @@ SDValue SelectionDAG::FoldConstantBuildVector(BuildVectorSDNode *BV,
+ }
+ 
+ SDValue SelectionDAG::getAssertAlign(const SDLoc &DL, SDValue Val, Align A) {
++  // Capabilities are not integers. What reads the assertion does not expect them.
++  if (Val.getValueType().isFatPointer())
++    return Val;
++
+   assert(Val.getValueType().isInteger() && "Invalid AssertAlign!");
+ 
+   // There's no need to assert on a byte-aligned pointer. All pointers are at
+diff --git a/llvm/lib/Support/SmallVector.cpp b/llvm/lib/Support/SmallVector.cpp
+index 3fbe436dfafede95d4e0db54a9477a9ca5f9c1c2..0ceae094d0b42da7e1a146c79c1de561973e393b 100644
+--- a/llvm/lib/Support/SmallVector.cpp
++++ b/llvm/lib/Support/SmallVector.cpp
+@@ -59,9 +59,11 @@ static_assert(sizeof(SmallVector<void *, 1>) == sizeof(void *) * 3,
+               "wasted space in SmallVector size 1");
+ #endif
+ 
++#ifndef __CHERI_PURE_CAPABILITY__
+ static_assert(sizeof(SmallVector<char, 0>) ==
+                   sizeof(unsigned long) * 2 + sizeof(unsigned long),
+               "1 byte elements have word-sized type for size and capacity");
++#endif
+ 
+ /// Report that MinSize doesn't fit into this vector's size type. Throws
+ /// std::length_error or calls report_fatal_error.
+diff --git a/llvm/lib/Support/Unix/Signals.inc b/llvm/lib/Support/Unix/Signals.inc
+index 0c819f4a399af2edf4cfb12b2fe7a8011a01514a..977b97b156518b1cc29cdd466cfe3149c18a54fb 100644
+--- a/llvm/lib/Support/Unix/Signals.inc
++++ b/llvm/lib/Support/Unix/Signals.inc
+@@ -417,7 +417,7 @@ static void SignalHandler(int Sig, siginfo_t *Info, void *) {
+     raise(Sig);
+ #endif
+ 
+-#if defined(__linux__)
++#if defined(__linux__) && !defined(__CHERI_PURE_CAPABILITY__)
+   // Re-raising a signal via `raise` loses the original siginfo. Recent
+   // versions of linux (>= 3.9) support processes sending a signal to itself
+   // with arbitrary signal information using a syscall. If this syscall is
+diff --git a/llvm/lib/Target/RISCV/RISCVInstrInfoY.td b/llvm/lib/Target/RISCV/RISCVInstrInfoY.td
+index d9cc6aecd49024ea1c0b755f8beb913fc2256939..740db65106db6713e0112a2f35b4f132b3001b2a 100644
+--- a/llvm/lib/Target/RISCV/RISCVInstrInfoY.td
++++ b/llvm/lib/Target/RISCV/RISCVInstrInfoY.td
+@@ -362,7 +362,9 @@ def : Pat<(int_cheri_bounded_stack_cap_dynamic YGPR:$rs1, ybndsw_imm:$imm),
+           (YBNDSWI YGPR:$rs1, ybndsw_imm:$imm)>;
+ def : PatYgprGpr<int_cheri_cap_bounds_set, YBNDSRW>;
+ def : PatYgprGpr<int_cheri_bounded_stack_cap, YBNDSW>;
+-def : PatYgprGpr<int_cheri_bounded_stack_cap_dynamic, YBNDSW>;
++// The length of a variable length array need not be representable. The
++// allocation is padded and aligned for the rounded length.
++def : PatYgprGpr<int_cheri_bounded_stack_cap_dynamic, YBNDSRW>;
+ def : PatYgprYgpr<int_cheri_cap_build, YBLD>;
+ def : PatYgpr<int_cheri_cap_seal_entry, YSEALE, CLenVT>;
+ 

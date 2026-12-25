@@ -1,0 +1,12 @@
+ncurses 37a12a0f8ae2605012c9a164dd286b0cfa02b51b5055836d09eb3d597fc351b1 main/n/ncurses/ncurses_6.4+20240113.orig.tar.gz
+bash ec21ab4efd6bd7a6e2802fbda622b81bfc43a8095d721234d4bf075797683014 main/b/bash/bash_5.2.21.orig.tar.xz
+coreutils ea613a4cf44612326e917201bbbcdfbd301de21ffc3b59b6e5c07e040b275e52 main/c/coreutils/coreutils_9.4.orig.tar.xz
+make 3b16b00ea1079af9f8096bbc71ff7cc00c249fc6a862003da3c42308a0adb0fe main/m/make-dfsg/make-dfsg_4.4.1.orig.tar.xz
+findutils a2bfb8c09d436770edc59f50fa483e785b161a3b7b9d547573cb08065fd462fe main/f/findutils/findutils_4.9.0.orig.tar.xz
+diffutils 90e5e93cc724e4ebe12ede80df1634063c7a855692685919bfe60b556c9bd09e main/d/diffutils/diffutils_3.10.orig.tar.xz
+patch ac610bda97abe0d9f6b7c963255a11dcb196c25e337c61f94e4778d632f1d8fd main/p/patch/patch_2.7.6.orig.tar.xz
+sed 6e226b732e1cd739464ad6862bd1a1aba42d7982922da7a53519631d24975181 main/s/sed/sed_4.9.orig.tar.xz
+grep 1db2aedde89d0dea42b16d9528f894c8d15dae4e190b59aecc78f5a951276eab main/g/grep/grep_3.11.orig.tar.xz
+gawk 2337a0283b180ec1b9c727973a34781c6478b3ae9bcbdcca0a4dc49861d75a65 main/g/gawk/gawk_5.2.1.orig.tar.xz
+less 6aadf54be8bf57d0e2999a3c5d67b1de63808bb90deb8f77b028eafae3a08e10 main/l/less/less_590.orig.tar.gz
+vim abe876bb18554bb1eb69d23eaabe89caabeef182737e9e8bfa4cc298dee061df main/v/vim/vim_9.1.0016.orig.tar.gz
