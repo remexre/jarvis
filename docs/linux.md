@@ -100,4 +100,5 @@ BusyBox problem above.
 - **More than one hart**, floating point, disks and networks. There are none.
 - **Memory pressure**, swapping, or long uptimes.
 - **The wasm build against Sail.** It is compared with the native one instead.
-- **Browsers.** The wasm build has only run under Node.
+- **Browsers other than Firefox 162** on Linux, where it boots to a shell. The
+  comparisons above are under Node.

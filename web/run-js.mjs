@@ -1,0 +1,55 @@
+// Boots target/cheri under Node with JavaScript processes, which run in worker
+// threads, and the terminal as its console:
+//   node web/run-js.mjs [--ram MIB] [--type FILE] [--append ARGS] [--dir DIR]
+// --type types the lines of FILE, one at each shell prompt. Ctrl-] stops it.
+import { readFile } from "node:fs/promises";
+import { parseArgs } from "node:util";
+import { Machine } from "./host.mjs";
+
+const { values: o } = parseArgs({
+  options: {
+    ram: { type: "string", default: "128" },
+    type: { type: "string" },
+    append: { type: "string", default: "" },
+    dir: { type: "string", default: "target/cheri" },
+  },
+});
+const wasm = new URL("../target/wasm32-unknown-unknown/release/jarvis_wasm.wasm", import.meta.url);
+const [module, firmware, kernel, initrd] = await Promise.all([
+  readFile(wasm).then((b) => WebAssembly.compile(b)),
+  ...["fw_dynamic.bin", "Image", "rootfs.cpio"].map((f) => readFile(`${o.dir}/${f}`)),
+]);
+const lines = o.type === undefined ? undefined : (await readFile(o.type, "utf8")).split("\n").filter(Boolean);
+const raw = !lines && process.stdin.isTTY;
+
+let tail = "";
+let started = 0;
+const machine = new Machine({
+  wasm: module,
+  images: { firmware, kernel, initrd },
+  args: o.append,
+  ramMiB: Number(o.ram),
+  onSpawn: () => started++,
+  onConsole(data) {
+    process.stdout.write(data);
+    if (!lines) return;
+    tail = (tail + Buffer.from(data).toString("latin1")).slice(-16);
+    if (/# (\x1b\[6n)?$/.test(tail)) {
+      tail = "";
+      machine.type(new TextEncoder().encode(`${lines.shift() ?? "exit"}\r`));
+    }
+  },
+  onStop({ code, error, steps, ms, busy }) {
+    if (raw) process.stdin.setRawMode(false);
+    const how = error ?? (code === undefined ? "stopped from the keyboard" : `stopped with code ${code}`);
+    console.log(`\njarvis: ${how}`);
+    if (steps)
+      console.log(`${steps} steps in ${(ms / 1000).toFixed(2)}s, ${(steps / busy / 1000).toFixed(0)} million/s while running; ` +
+        `${started} JavaScript processes`);
+    process.exit(code === 0 ? 0 : 1);
+  },
+});
+if (!lines) {
+  if (raw) process.stdin.setRawMode(true);
+  process.stdin.on("data", (k) => (raw && k.includes(0x1d) ? machine.stop() : machine.type(k)));
+}

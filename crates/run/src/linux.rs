@@ -108,7 +108,7 @@ pub fn main(mut args: impl Iterator<Item = String>) -> i32 {
     let bootargs = format!("{BOOTARGS} {append}");
     let (firmware, kernel, initrd) = (read("fw_dynamic.bin"), read("Image"), read("rootfs.cpio"));
     let image =
-        Linux { firmware: &firmware, kernel: &kernel, initrd: &initrd, bootargs: bootargs.trim() };
+        Linux { firmware: &firmware, kernel: &kernel, initrd: &initrd, bootargs: bootargs.trim(), js: false };
     let mut cpu = boot::linux(ram << 20, Config::default(), &image).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(2);

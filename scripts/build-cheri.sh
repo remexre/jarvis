@@ -6,8 +6,9 @@
 #                                  (about an hour on 4 cores)
 #   target/cheri/fw_dynamic.bin    OpenSBI 1.7 + linux/cheri/opensbi.patch
 #   target/cheri/Image             CHERI Linux 7.1 + linux/cheri/linux.patch
-#   target/cheri/rootfs.cpio       BusyBox, linux/cheri/abitest.c and linux/selftest.c
-#                                  on musl + linux/cheri/musl.patch
+#                                  and linux/js/linux.patch, the driver of /dev/js
+#   target/cheri/rootfs.cpio       BusyBox, linux/cheri/abitest.c, linux/selftest.c and
+#                                  linux/js, on musl + linux/cheri/musl.patch
 #
 # Sources are pinned commits of the CHERI Alliance's trees, fetched with git;
 # OpenSBI is upstream's 1.7, as in build-linux.sh.
@@ -30,11 +31,12 @@ linux_commit=1acbb0573a75ca3ad89af618057053cb80daf691
 musl_commit=38bf75bb2efd4756d4c5295a98e62de0bd963390
 busybox_commit=33383d196512cb40d8fe4a3bda8793651b5647dc
 
-# checkout NAME REPO COMMIT [PATCH]: a tree at COMMIT with PATCH applied. A new
-# commit or patch starts over from a clean tree.
+# checkout NAME REPO COMMIT [PATCH]...: a tree at COMMIT with the PATCHes applied.
+# A new commit or patch starts over from a clean tree.
 checkout() {
-  local dir=$src/$1 repo=$2 commit=$3 patch=${4:-/dev/null} want
-  want="$commit $(sha256sum <"$patch")"
+  local dir=$src/$1 repo=$2 commit=$3 want p
+  shift 3
+  want="$commit $(cat /dev/null "$@" | sha256sum)"
   if [ "$(cat "$dir/.ok" 2>/dev/null)" = "$want" ]; then return; fi
   if [ ! -d "$dir/.git" ]; then
     git init -q "$dir"
@@ -45,7 +47,7 @@ checkout() {
   fi
   git -C "$dir" checkout -q -f "$commit"
   git -C "$dir" clean -qfdx
-  if [ "$patch" != /dev/null ]; then git -C "$dir" apply --whitespace=nowarn "$root/$patch"; fi
+  for p; do git -C "$dir" apply --whitespace=nowarn "$root/$p"; done
   echo "$want" >"$dir/.ok"
 }
 
@@ -108,11 +110,11 @@ kernel_make() {
     HOSTCC=clang HOSTCXX=clang++ HOSTLD=ld.lld HOSTAR=llvm-ar \
     KBUILD_BUILD_TIMESTAMP=2026-12-25 KBUILD_BUILD_USER=jarvis KBUILD_BUILD_HOST=jarvis "$@"
 }
-fetch_linux() { checkout linux CHERI-Alliance/linux "$linux_commit" linux/cheri/linux.patch; }
+fetch_linux() { checkout linux CHERI-Alliance/linux "$linux_commit" linux/cheri/linux.patch linux/js/linux.patch; }
 kernel() {
   : >"$OUT/kernel.log"
   fetch_linux
-  cat linux/jarvis.config linux/cheri/jarvis-cheri.config >"$OUT/kconfig"
+  cat linux/jarvis.config linux/cheri/jarvis-cheri.config linux/js/js.config >"$OUT/kconfig"
   quiet kernel kernel_make KCONFIG_ALLCONFIG="$OUT/kconfig" allnoconfig
   check_config "$OUT/kconfig" "$OUT/kernel/.config"
   quiet kernel kernel_make -j"$jobs" Image
@@ -189,11 +191,11 @@ rootfs() {
   quiet rootfs "${mk[@]}" -j"$jobs" busybox
   cp "$OUT/bb/busybox" "$OUT/"
   local p
-  for p in linux/selftest.c linux/cheri/{abitest,layout}.c; do
+  for p in linux/selftest.c linux/cheri/{abitest,layout}.c linux/js/{js,replay,bench}.c; do
     quiet rootfs "$OUT/sysroot/cc" -O2 -Wall -Wno-cheri-capability-misuse -o "$OUT/$(basename "$p" .c)" "$p"
   done
   cc -O2 -o "$OUT/gen_init_cpio" "$src/linux/usr/gen_init_cpio.c"
-  "$OUT/gen_init_cpio" -t 1 <(cat linux/rootfs.list linux/cheri/rootfs.list) >"$OUT/rootfs.cpio"
+  "$OUT/gen_init_cpio" -t 1 <(cat linux/rootfs.list linux/{cheri,js}/rootfs.list) >"$OUT/rootfs.cpio"
 }
 
 for step in "${@:-toolchain firmware kernel rootfs}"; do

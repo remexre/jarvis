@@ -221,7 +221,7 @@ impl<B: Bus> Cpu<B> {
         let (meip, seip) = self.bus.external_irqs();
         self.ext_irq = (meip as u32) << 11 | (seip as u32) << 9;
         // Leave `run` promptly.
-        self.wfi |= self.bus.halted();
+        self.wfi |= self.bus.wants_host();
         let (mtip, msip) = self.bus.timer_irqs();
         let mut mip = self.csr.mip & !(1 << 7 | 1 << 3);
         mip |= (mtip as u32) << 7 | (msip as u32) << 3;
@@ -309,14 +309,14 @@ impl<B: Bus> Cpu<B> {
     }
 
     /// Run up to `n` steps, stopping early on WFI with nothing pending, or
-    /// when the machine powers off. Returns the number of steps taken.
+    /// when a device wants the host, as at power-off. Returns the number of steps taken.
     pub fn run(&mut self, n: u32) -> u32 {
         self.wfi = false;
         for i in 0..n {
             self.step();
             if self.wfi {
                 self.wfi = false;
-                if self.mip() & self.csr.mie == 0 || self.bus.halted() {
+                if self.mip() & self.csr.mie == 0 || self.bus.wants_host() {
                     self.wfi = true;
                     return i + 1;
                 }

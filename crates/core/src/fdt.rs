@@ -1,7 +1,8 @@
 //! The device tree that describes [`crate::Board`] to firmware and Linux.
 
 use crate::bus::{CLINT_BASE, PLIC_BASE, POWEROFF_BASE, RAM_BASE, UART_BASE, UART_IRQ};
-use crate::bus::{Clint, TIMEBASE_HZ};
+use crate::bus::{Clint, JS_BASE, JS_IRQ, TIMEBASE_HZ};
+use crate::jsport::JsPort;
 use crate::plic::{self, Plic};
 
 /// Writes the flattened format, version 17.
@@ -66,8 +67,8 @@ impl Writer {
 }
 
 /// The tree for a board with `ram` bytes of RAM. `initrd` is a physical
-/// address range.
-pub fn board(ram: u32, bootargs: &str, initrd: Option<(u32, u32)>) -> Vec<u8> {
+/// address range; `js` is whether there is a JavaScript port.
+pub fn board(ram: u32, bootargs: &str, initrd: Option<(u32, u32)>, js: bool) -> Vec<u8> {
     const CPU_INTC: u32 = 1;
     const PLIC: u32 = 2;
     const SYSCON: u32 = 3;
@@ -140,6 +141,14 @@ pub fn board(ram: u32, bootargs: &str, initrd: Option<(u32, u32)>) -> Vec<u8> {
                 w.cells("interrupt-parent", &[PLIC]);
                 w.cells("interrupts", &[UART_IRQ]);
             });
+            if js {
+                w.node(&format!("js@{JS_BASE:x}"), |w| {
+                    w.str("compatible", "remexre,jarvis-js");
+                    w.cells("reg", &[JS_BASE, JsPort::SIZE]);
+                    w.cells("interrupt-parent", &[PLIC]);
+                    w.cells("interrupts", &[JS_IRQ]);
+                });
+            }
             w.node(&format!("syscon@{POWEROFF_BASE:x}"), |w| {
                 w.str("compatible", "syscon");
                 // OpenSBI wants regions of at least 8 bytes.

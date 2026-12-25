@@ -1,5 +1,6 @@
 //! Physical memory. The hart only sees this trait; `None` is an access fault.
 
+use crate::jsport::JsPort;
 use crate::plic::Plic;
 use crate::uart::Uart;
 
@@ -34,8 +35,9 @@ pub trait Bus {
     fn external_irqs(&self) -> (bool, bool) {
         (false, false)
     }
-    /// The machine has powered off, so running on is pointless.
-    fn halted(&self) -> bool {
+    /// The host should look at the machine before it runs on: it has powered
+    /// off, or a device has something for the host.
+    fn wants_host(&self) -> bool {
         false
     }
 }
@@ -108,10 +110,27 @@ impl Ram {
         if data.is_empty() {
             return Some(());
         }
-        let off = self.offset(pa, u32::try_from(data.len()).ok()?)?;
+        let len = u32::try_from(data.len()).ok()?;
+        let off = self.offset(pa, len)?;
         self.bytes[off..off + data.len()].copy_from_slice(data);
-        for g in off >> 3..=(off + data.len() - 1) >> 3 {
-            self.tags[g >> 3] &= !(1 << (g & 7));
+        self.clear_tags(pa, len)
+    }
+
+    /// Clears every tag in a range, for a host that wrote to `bytes` itself.
+    pub fn clear_tags(&mut self, pa: u32, len: u32) -> Option<()> {
+        if len == 0 {
+            return Some(());
+        }
+        let off = self.offset(pa, len)?;
+        let (first, last) = (off >> 3, (off + len as usize - 1) >> 3);
+        let (head, tail) = (0xffu8 << (first & 7), 0xff >> (7 - (last & 7)));
+        let (a, b) = (first >> 3, last >> 3);
+        if a == b {
+            self.tags[a] &= !(head & tail);
+        } else {
+            self.tags[a] &= !head;
+            self.tags[a + 1..b].fill(0);
+            self.tags[b] &= !tail;
         }
         Some(())
     }
@@ -169,6 +188,9 @@ pub struct Board {
     /// The console. `tx` is what the guest wrote. After the host adds to `rx`
     /// it must call [`crate::Cpu::update_irqs`].
     pub uart: Uart,
+    /// The JavaScript port, if this machine has one. After the host raises a
+    /// channel it must call [`Board::js_raise`].
+    pub js: Option<JsPort>,
     /// Set when the guest writes the power-off port.
     pub exit: Option<u32>,
     /// How many loads and stores went to devices, for lockstep checks.
@@ -180,6 +202,9 @@ pub const PLIC_BASE: u32 = 0x0c00_0000;
 pub const UART_BASE: u32 = 0x1000_0000;
 /// The serial port's PLIC source.
 pub const UART_IRQ: u32 = 10;
+pub const JS_BASE: u32 = 0x1002_0000;
+/// The JavaScript port's PLIC source.
+pub const JS_IRQ: u32 = 11;
 pub const POWEROFF_BASE: u32 = 0x1001_0000;
 pub const RAM_BASE: u32 = 0x8000_0000;
 /// Rate of `mtime`, as the device tree gives it.
@@ -192,18 +217,31 @@ impl Board {
             clint: Clint::default(),
             plic: Plic::default(),
             uart: Uart::default(),
+            js: None,
             exit: None,
             device_accesses: 0,
         }
     }
 
     fn update_lines(&mut self) {
-        self.plic.lines = (self.uart.irq() as u32) << UART_IRQ;
+        let js = self.js.as_ref().is_some_and(|js| js.irq());
+        self.plic.lines = (self.uart.irq() as u32) << UART_IRQ | (js as u32) << JS_IRQ;
     }
 
     /// Queue console input.
     pub fn type_in(&mut self, bytes: &[u8]) {
         self.uart.rx.extend(bytes);
+        self.update_lines();
+    }
+
+    /// The host has written `len` bytes at `off` in a channel's window and wants
+    /// the guest to look. Does nothing if the channel has closed.
+    pub fn js_raise(&mut self, ch: usize, off: u32, len: u32) {
+        let Some(js) = &mut self.js else { return };
+        let Some(base) = js.window(ch) else { return };
+        js.raise(ch);
+        let end = off.saturating_add(len).min(crate::jsport::WINDOW);
+        self.ram.clear_tags(base + off.min(end), end - off.min(end));
         self.update_lines();
     }
 
@@ -221,6 +259,9 @@ impl Board {
             let v = self.uart.load(pa - UART_BASE);
             self.update_lines();
             return Some(v as u32);
+        }
+        if let (true, Some(js), 0..JsPort::SIZE) = (word, &self.js, pa.wrapping_sub(JS_BASE)) {
+            return js.load(pa - JS_BASE);
         }
         // The power-off port. Drivers read it first, and Linux's skips the
         // write if that would change nothing, so read as no exit code in use.
@@ -240,6 +281,9 @@ impl Board {
             self.update_lines();
         } else if word && pa == POWEROFF_BASE {
             self.exit = Some(val);
+        } else if let (true, Some(js), 0..JsPort::SIZE) = (word, &mut self.js, pa.wrapping_sub(JS_BASE)) {
+            js.store(pa - JS_BASE, val, &self.ram)?;
+            self.update_lines();
         } else {
             return None;
         }
@@ -297,7 +341,7 @@ impl Bus for Board {
     fn external_irqs(&self) -> (bool, bool) {
         (self.plic.irq(0), self.plic.irq(1))
     }
-    fn halted(&self) -> bool {
-        self.exit.is_some()
+    fn wants_host(&self) -> bool {
+        self.exit.is_some() || self.js.as_ref().is_some_and(|js| js.busy())
     }
 }

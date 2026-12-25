@@ -2,7 +2,7 @@
 
 use jarvis_core::boot::{self, Linux};
 use jarvis_core::bus::{PLIC_BASE, POWEROFF_BASE, RAM_BASE, UART_BASE, UART_IRQ};
-use jarvis_core::{fdt, Board, Bus, Config, Cpu, Priv};
+use jarvis_core::{fdt, Board, Bus, Config, Cpu, Priv, Ram};
 
 const SEIP: u32 = 1 << 9;
 
@@ -99,7 +99,7 @@ fn next_timer_is_the_earliest_enabled_one() {
 
 #[test]
 fn device_tree_header() {
-    let t = fdt::board(64 << 20, "console=ttyS0", Some((0x8100_0000, 0x8100_1234)));
+    let t = fdt::board(64 << 20, "console=ttyS0", Some((0x8100_0000, 0x8100_1234)), false);
     let word = |i: usize| u32::from_be_bytes(t[4 * i..4 * i + 4].try_into().unwrap()) as usize;
     assert_eq!((word(0), word(1), word(5), word(6)), (0xd00d_feed, t.len(), 17, 16));
     // Structure block, then strings, end to end.
@@ -110,8 +110,8 @@ fn device_tree_header() {
 #[test]
 fn refuses_images_that_do_not_fit() {
     let mut kernel = vec![0u8; 64];
-    let mut boot = |ram, kernel: &[u8], initrd: &[u8]| {
-        let l = Linux { firmware: &[0; 16], kernel, initrd, bootargs: "" };
+    let boot = |ram, kernel: &[u8], initrd: &[u8]| {
+        let l = Linux { firmware: &[0; 16], kernel, initrd, bootargs: "", js: false };
         boot::linux(ram, Config::default(), &l).map(|c| c.x[11].addr)
     };
     assert!(boot(16 << 20, &kernel, &[]).is_err(), "no magic");
@@ -120,4 +120,20 @@ fn refuses_images_that_do_not_fit() {
     assert_eq!(boot(16 << 20, &kernel, &[1; 5000]), Ok(RAM_BASE + (16 << 20) - (64 << 10)));
     assert!(boot(12 << 20, &kernel, &[]).is_err(), "the kernel would meet the tree");
     assert!(boot(4 << 20, &kernel, &[]).is_err());
+}
+
+#[test]
+fn clearing_tags_clears_just_the_granules_touched() {
+    const N: u32 = 200;
+    for (start, len) in (0..70).flat_map(|s| (0..140).map(move |l| (s * 4, l * 4))) {
+        let mut ram = Ram::new(RAM_BASE, 4096);
+        for g in 0..N {
+            ram.store_cap(g as usize * 8, 1, true);
+        }
+        ram.clear_tags(RAM_BASE + start, len).unwrap();
+        for g in 0..N {
+            let hit = len != 0 && g >= start / 8 && g <= (start + len - 1) / 8;
+            assert_eq!(ram.tag(g as usize * 8), !hit, "{start}+{len} granule {g}");
+        }
+    }
 }

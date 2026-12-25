@@ -1,0 +1,95 @@
+// Starts a machine and the workers of its JavaScript processes. Works in a page
+// and in Node. The page has to be cross-origin isolated: web/serve.mjs sends the
+// headers for that.
+import * as P from "./protocol.mjs";
+import { startWorker } from "./platform.mjs";
+
+export const BOOTARGS = "console=ttyS0 earlycon=sbi panic=-1";
+
+export class Machine {
+  #control = new SharedArrayBuffer(P.CONTROL_BYTES);
+  #words = new Int32Array(this.#control);
+  #worker;
+  /** Workers in use, by process, and one that has loaded already. */
+  #procs = new Map();
+  #spare;
+
+  /**
+   * @param {object} o
+   * @param {WebAssembly.Module} o.wasm
+   * @param {{firmware, kernel, initrd}} o.images bytes
+   * @param {(data: Uint8Array) => void} o.onConsole
+   * @param {(why: {code?, error?, steps?, ms?, busy?}) => void} o.onStop
+   */
+  constructor({ wasm, images, args = "", ramMiB = 128, onConsole, onStop, onSpawn = () => {} }) {
+    let over = false;
+    const done = (why) => {
+      if (over) return;
+      over = true;
+      this.terminate();
+      onStop(why);
+    };
+    this.#worker = startWorker(
+      new URL("./machine.mjs", import.meta.url),
+      (m) => {
+        if (m.type === "console") onConsole(m.data);
+        else if (m.type === "spawn") onSpawn(), this.#spawn(m);
+        else if (m.type === "exit") this.#exit(m.id);
+        else if (m.type === "stopped") done(m);
+      },
+      (error) => done({ error: String(error?.stack ?? error) }),
+    );
+    this.#worker.postMessage({ type: "boot", wasm, images, ramMiB, sab: this.#control, args: `${BOOTARGS} ${args}`.trim() });
+    this.#spare = this.#proc();
+  }
+
+  #post(m) {
+    Atomics.add(this.#words, P.MESSAGES, 1);
+    this.#worker.postMessage(m);
+    Atomics.add(this.#words, P.BELL, 1);
+    Atomics.notify(this.#words, P.BELL);
+  }
+  /** Console input. */
+  type(data) {
+    this.#post({ type: "type", data });
+  }
+  stop() {
+    this.#post({ type: "stop" });
+  }
+  /** Ends everything at once. */
+  terminate() {
+    this.#worker.terminate();
+    this.#spare?.worker.terminate();
+    this.#spare = undefined;
+    for (const p of this.#procs.values()) p.worker.terminate();
+    this.#procs.clear();
+  }
+  /** How many JavaScript processes there are. */
+  get processes() {
+    return this.#procs.size;
+  }
+
+  #proc() {
+    const p = {};
+    const fail = (e) => {
+      p.failed = String(e?.message ?? e);
+      if (p.id) this.#post({ type: "crash", id: p.id, message: p.failed });
+    };
+    p.worker = startWorker(new URL("./proc.mjs", import.meta.url), () => {}, fail);
+    return p;
+  }
+  #spawn({ id, sab }) {
+    const p = this.#spare ?? this.#proc();
+    p.id = id;
+    if (p.failed) this.#post({ type: "crash", id, message: p.failed });
+    p.worker.postMessage({ sab, control: this.#control });
+    this.#procs.set(id, p);
+    this.#spare = this.#proc();
+  }
+  #exit(id) {
+    const p = this.#procs.get(id);
+    this.#procs.delete(id);
+    if (p) p.id = undefined; // its end is no news now
+    p?.worker.terminate();
+  }
+}

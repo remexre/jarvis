@@ -1,0 +1,286 @@
+diff --git a/drivers/misc/Kconfig b/drivers/misc/Kconfig
+index 00683bf06..306cdf2b5 100644
+--- a/drivers/misc/Kconfig
++++ b/drivers/misc/Kconfig
+@@ -644,6 +644,13 @@ config MCHP_LAN966X_PCI
+ 	    - lan966x-miim (MDIO_MSCC_MIIM)
+ 	    - lan966x-switch (LAN966X_SWITCH)
+ 
++config JARVIS_JS
++	bool "JavaScript port of the jarvis machine"
++	depends on OF && HAS_IOMEM && 32BIT
++	help
++	  /dev/js, through which processes whose code is JavaScript, run by the
++	  host in web workers, make system calls.
++
+ source "drivers/misc/c2port/Kconfig"
+ source "drivers/misc/eeprom/Kconfig"
+ source "drivers/misc/cb710/Kconfig"
+diff --git a/drivers/misc/Makefile b/drivers/misc/Makefile
+index b32a2597d..8e621b294 100644
+--- a/drivers/misc/Makefile
++++ b/drivers/misc/Makefile
+@@ -75,3 +75,4 @@ obj-$(CONFIG_MCHP_LAN966X_PCI)	+= lan966x-pci.o
+ obj-y				+= keba/
+ obj-y				+= amd-sbi/
+ obj-$(CONFIG_MISC_RP1)		+= rp1/
++obj-$(CONFIG_JARVIS_JS)		+= jarvis-js.o
+diff --git a/drivers/misc/jarvis-js.c b/drivers/misc/jarvis-js.c
+new file mode 100644
+index 000000000..1437c1638
+--- /dev/null
++++ b/drivers/misc/jarvis-js.c
+@@ -0,0 +1,253 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * The JavaScript port of the jarvis machine, crates/core/src/jsport.rs there.
++ *
++ * Opening /dev/js gets a channel: a window of memory that the host can see too,
++ * to mmap(), and a doorbell. The process and the host take turns with it. What
++ * they say to each other is their business. The host learns when the last
++ * reference to the file goes away, however that happens.
++ *
++ * read() and write() copy between the window and a pointer, so that a process
++ * can have the kernel try a pointer it does not trust.
++ */
++#include <linux/bitmap.h>
++#include <linux/fs.h>
++#include <linux/gfp.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/miscdevice.h>
++#include <linux/mm.h>
++#include <linux/mod_devicetable.h>
++#include <linux/platform_device.h>
++#include <linux/slab.h>
++#include <linux/uaccess.h>
++#include <linux/wait.h>
++
++#define JS_ID		0x00
++#define JS_CHANNELS	0x04
++#define JS_WINDOW	0x08
++#define JS_RAISED(i)	(0x10 + 4 * (i))
++#define JS_BASE(n)	(0x100 + 8 * (n))
++#define JS_BELL(n)	(0x104 + 8 * (n))
++#define JS_MAGIC	0x3150534a	/* "JSP1" */
++#define JS_MAX		64
++
++/* Ring with a code from 1 to 255, or with 0 not at all, and then maybe wait. */
++#define JSIOC_RING	_IO('J', 0)
++#define JSIOC_RING_WAIT	_IO('J', 1)
++
++struct js_channel {
++	struct js_port *port;
++	unsigned int nr;
++	void *window;
++	wait_queue_head_t wait;
++	int raised;
++};
++
++struct js_port {
++	struct miscdevice misc;
++	void __iomem *regs;
++	size_t size;
++	unsigned int count;
++	spinlock_t lock;	/* for channel[] */
++	struct js_channel *channel[JS_MAX];
++};
++
++static irqreturn_t js_irq(int irq, void *data)
++{
++	struct js_port *port = data;
++	irqreturn_t ret = IRQ_NONE;
++	unsigned int i, bit;
++
++	spin_lock(&port->lock);
++	for (i = 0; i < JS_MAX / 32; i++) {
++		unsigned long raised = readl(port->regs + JS_RAISED(i));
++
++		if (!raised)
++			continue;
++		writel(raised, port->regs + JS_RAISED(i));
++		ret = IRQ_HANDLED;
++		for_each_set_bit(bit, &raised, 32) {
++			struct js_channel *ch = port->channel[32 * i + bit];
++
++			if (!ch)
++				continue;
++			WRITE_ONCE(ch->raised, 1);
++			wake_up_interruptible(&ch->wait);
++		}
++	}
++	spin_unlock(&port->lock);
++	return ret;
++}
++
++static int js_open(struct inode *inode, struct file *file)
++{
++	struct js_port *port = container_of(file->private_data, struct js_port, misc);
++	struct js_channel *ch;
++	unsigned long flags;
++	unsigned int nr;
++
++	ch = kzalloc(sizeof(*ch), GFP_KERNEL);
++	if (!ch)
++		return -ENOMEM;
++	ch->window = alloc_pages_exact(port->size, GFP_KERNEL | __GFP_ZERO);
++	if (!ch->window) {
++		kfree(ch);
++		return -ENOMEM;
++	}
++	ch->port = port;
++	init_waitqueue_head(&ch->wait);
++
++	spin_lock_irqsave(&port->lock, flags);
++	for (nr = 0; nr < port->count && port->channel[nr]; nr++)
++		;
++	if (nr < port->count)
++		port->channel[nr] = ch;
++	spin_unlock_irqrestore(&port->lock, flags);
++	if (nr == port->count) {
++		free_pages_exact(ch->window, port->size);
++		kfree(ch);
++		return -EAGAIN;
++	}
++	ch->nr = nr;
++	file->private_data = ch;
++	writel(virt_to_phys(ch->window), port->regs + JS_BASE(nr));
++	return 0;
++}
++
++static int js_release(struct inode *inode, struct file *file)
++{
++	struct js_channel *ch = file->private_data;
++	struct js_port *port = ch->port;
++	unsigned long flags;
++
++	/* The host does not touch the window once this returns. */
++	writel(0, port->regs + JS_BASE(ch->nr));
++	spin_lock_irqsave(&port->lock, flags);
++	port->channel[ch->nr] = NULL;
++	spin_unlock_irqrestore(&port->lock, flags);
++	free_pages_exact(ch->window, port->size);
++	kfree(ch);
++	return 0;
++}
++
++static long js_ioctl(struct file *file, unsigned int cmd, user_uintptr_t arg)
++{
++	struct js_channel *ch = file->private_data;
++	void __iomem *regs = ch->port->regs;
++	unsigned long code = (unsigned long)arg;
++	unsigned long flags;
++	u32 bit = BIT(ch->nr % 32);
++	bool raised;
++
++	if (code > 255)
++		return -EINVAL;
++	if (cmd != JSIOC_RING && cmd != JSIOC_RING_WAIT)
++		return -ENOTTY;
++	if (cmd == JSIOC_RING) {
++		if (code)
++			writel(code, regs + JS_BELL(ch->nr));
++		return 0;
++	}
++	/*
++	 * The host acts on the bell before the next instruction. If its answer
++	 * is there already, spare everybody the interrupt and the sleep.
++	 */
++	local_irq_save(flags);
++	if (code)
++		writel(code, regs + JS_BELL(ch->nr));
++	raised = readl(regs + JS_RAISED(ch->nr / 32)) & bit;
++	if (raised)
++		writel(bit, regs + JS_RAISED(ch->nr / 32));
++	local_irq_restore(flags);
++	if (raised)
++		return 0;
++	/* Not -ERESTARTSYS: a restart would ring again. */
++	if (wait_event_interruptible(ch->wait, xchg(&ch->raised, 0)))
++		return -EINTR;
++	return 0;
++}
++
++static int js_mmap(struct file *file, struct vm_area_struct *vma)
++{
++	struct js_channel *ch = file->private_data;
++
++	if (!(vma->vm_flags & VM_SHARED))
++		return -EINVAL;
++	vm_flags_set(vma, VM_DONTCOPY | VM_DONTDUMP | VM_DONTEXPAND);
++	return vm_iomap_memory(vma, virt_to_phys(ch->window), ch->port->size);
++}
++
++static ssize_t js_read(struct file *file, char __user *buf, size_t len, loff_t *pos)
++{
++	struct js_channel *ch = file->private_data;
++
++	return simple_read_from_buffer(buf, len, pos, ch->window, ch->port->size);
++}
++
++static ssize_t js_write(struct file *file, const char __user *buf, size_t len, loff_t *pos)
++{
++	struct js_channel *ch = file->private_data;
++
++	return simple_write_to_buffer(ch->window, ch->port->size, pos, buf, len);
++}
++
++static const struct file_operations js_fops = {
++	.owner = THIS_MODULE,
++	.open = js_open,
++	.release = js_release,
++	.unlocked_ioctl = js_ioctl,
++	.mmap = js_mmap,
++	.read = js_read,
++	.write = js_write,
++	.llseek = default_llseek,
++};
++
++static int js_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct js_port *port;
++	int irq, ret;
++
++	port = devm_kzalloc(dev, sizeof(*port), GFP_KERNEL);
++	if (!port)
++		return -ENOMEM;
++	port->regs = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(port->regs))
++		return PTR_ERR(port->regs);
++	if (readl(port->regs + JS_ID) != JS_MAGIC)
++		return -ENODEV;
++	spin_lock_init(&port->lock);
++	port->count = min(readl(port->regs + JS_CHANNELS), JS_MAX);
++	port->size = readl(port->regs + JS_WINDOW);
++	if (!port->size || !PAGE_ALIGNED(port->size))
++		return -ENODEV;
++
++	irq = platform_get_irq(pdev, 0);
++	if (irq < 0)
++		return irq;
++	ret = devm_request_irq(dev, irq, js_irq, 0, "jarvis-js", port);
++	if (ret)
++		return ret;
++	port->misc.minor = MISC_DYNAMIC_MINOR;
++	port->misc.name = "js";
++	port->misc.mode = 0666;
++	port->misc.fops = &js_fops;
++	port->misc.parent = dev;
++	return misc_register(&port->misc);
++}
++
++static const struct of_device_id js_match[] = {
++	{ .compatible = "remexre,jarvis-js" },
++	{}
++};
++
++static struct platform_driver js_driver = {
++	.probe = js_probe,
++	.driver = {
++		.name = "jarvis-js",
++		.of_match_table = js_match,
++		.suppress_bind_attrs = true,	/* no way to remove it */
++	},
++};
++builtin_platform_driver(js_driver);

@@ -6,6 +6,7 @@
 #![allow(clippy::missing_safety_doc)]
 
 use jarvis_core::boot::{self, Linux};
+use jarvis_core::jsport::{Event, WINDOW};
 use jarvis_core::{elf, Board, Config, Cpu};
 
 pub struct Machine {
@@ -39,7 +40,8 @@ pub extern "C" fn jarvis_create(ram_mib: u32) -> *mut Machine {
 }
 /// A machine about to boot Linux: OpenSBI's fw_dynamic.bin, a RISC-V Image, a
 /// cpio archive (or nothing), and UTF-8 boot arguments. Null if they do not
-/// fit in RAM or the kernel is not an Image.
+/// fit in RAM or the kernel is not an Image. `js` adds a JavaScript port, which
+/// the host then has to serve.
 #[no_mangle]
 pub unsafe extern "C" fn jarvis_create_linux(
     ram_mib: u32,
@@ -51,6 +53,7 @@ pub unsafe extern "C" fn jarvis_create_linux(
     initrd_len: usize,
     args: *const u8,
     args_len: usize,
+    js: bool,
 ) -> *mut Machine {
     let bytes = |p, n| std::slice::from_raw_parts(p, n);
     let Ok(bootargs) = std::str::from_utf8(bytes(args, args_len)) else {
@@ -61,6 +64,7 @@ pub unsafe extern "C" fn jarvis_create_linux(
         kernel: bytes(kernel, kernel_len),
         initrd: bytes(initrd, initrd_len),
         bootargs,
+        js,
     };
     match boot::linux(ram_mib.clamp(1, 2047) << 20, Config::default(), &image) {
         Ok(cpu) => Box::into_raw(Box::new(Machine { cpu, tohost: None })),
@@ -89,7 +93,8 @@ pub unsafe extern "C" fn jarvis_load_elf(h: *mut Machine, ptr: *const u8, len: u
 }
 
 /// Run up to `steps` instructions. Returns how many ran; fewer means the hart
-/// is waiting for an interrupt or the machine powered off.
+/// is waiting for an interrupt, the machine powered off, or the JavaScript port
+/// has an event.
 #[no_mangle]
 pub unsafe extern "C" fn jarvis_run(h: *mut Machine, steps: u32) -> u32 {
     let m = m(h);
@@ -161,6 +166,38 @@ pub unsafe extern "C" fn jarvis_console_read(h: *mut Machine, ptr: *mut u8, len:
 pub unsafe extern "C" fn jarvis_console_write(h: *mut Machine, ptr: *const u8, len: usize) {
     let m = m(h);
     m.cpu.bus.type_in(std::slice::from_raw_parts(ptr, len));
+    m.cpu.update_irqs();
+}
+
+/// The next event of the JavaScript port, or -1: the channel, plus 256 times 0
+/// for a close, 1 for an open, or 2 and up for a ring with a code from 1.
+#[no_mangle]
+pub unsafe extern "C" fn jarvis_js_event(h: *mut Machine) -> i32 {
+    let Some((ch, e)) = m(h).cpu.bus.js.as_mut().and_then(|js| js.next_event()) else { return -1 };
+    let what = match e {
+        Event::Close => 0,
+        Event::Open => 1,
+        Event::Ring(code) => 1 + code as i32,
+    };
+    ch as i32 | what << 8
+}
+/// The window of an open channel, `jarvis_js_window_size` bytes, or null.
+#[no_mangle]
+pub unsafe extern "C" fn jarvis_js_window(h: *mut Machine, ch: usize) -> *mut u8 {
+    let ram = &mut m(h).cpu.bus;
+    let at = ram.js.as_ref().and_then(|js| js.window(ch)).and_then(|pa| ram.ram.offset(pa, WINDOW));
+    at.map_or(std::ptr::null_mut(), |off| ram.ram.bytes[off..].as_mut_ptr())
+}
+#[no_mangle]
+pub extern "C" fn jarvis_js_window_size() -> u32 {
+    WINDOW
+}
+/// Interrupt the guest for a channel, whose window the host has written `len`
+/// bytes of, at `off`.
+#[no_mangle]
+pub unsafe extern "C" fn jarvis_js_raise(h: *mut Machine, ch: usize, off: u32, len: u32) {
+    let m = m(h);
+    m.cpu.bus.js_raise(ch, off, len);
     m.cpu.update_irqs();
 }
 

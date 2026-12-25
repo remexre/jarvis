@@ -2,10 +2,10 @@
 
 A software RV32Y machine: 32-bit RISC-V with CHERI, for native and wasm. The
 plan is to run Linux on it, with some processes written in JavaScript as web
-workers. So far there is the ISA profile, the hart, and two kernels that boot to
-a shell on it, natively and in wasm: a stock rv32 Linux 6.17 in integer mode, and
-a pure-capability Linux 7.1 with a pure-capability userland. There are no
-JavaScript processes yet.
+workers. There is the ISA profile, the hart, and two kernels that boot to a shell
+on it, natively and in wasm: a stock rv32 Linux 6.17 in integer mode, and a
+pure-capability Linux 7.1 with a pure-capability userland. On the second, in a
+browser or under Node, JavaScript programs run as processes.
 
 - [docs/isa-profile.md](docs/isa-profile.md): what the machine implements, and
   what it shares with jf4j
@@ -15,6 +15,8 @@ JavaScript processes yet.
   does and does not test
 - [docs/cheri-linux.md](docs/cheri-linux.md): the CHERI kernel: the system call
   ABI, what we changed, and what is untested
+- [docs/js-processes.md](docs/js-processes.md): JavaScript processes: how they
+  work, what a program can call, and what they cost
 
 ## Layout
 
@@ -22,11 +24,12 @@ JavaScript processes yet.
 |---|---|
 | `crates/core` | the hart, the v1 board and the Linux loader; no dependencies, no unsafe code |
 | `crates/run` | runs ELF images and Linux natively |
-| `crates/wasm`, `web/` | the wasm build, a JavaScript wrapper, and Node runners |
+| `crates/wasm`, `web/` | the wasm build, a JavaScript wrapper, the page, the workers of JavaScript processes, and Node runners |
 | `crates/cosim` | lockstep comparison with the Sail model |
 | `guest/` | bare-metal test programs |
 | `linux/` | kernel and BusyBox configs, `/init`, and a self-test to run in the guest |
 | `linux/cheri/` | patches, config and tests for the CHERI kernel |
+| `linux/js/` | the guest's half of JavaScript processes: a driver, `/bin/js`, examples and tests |
 
 ## Build and test
 
@@ -63,6 +66,17 @@ scripts/check-linux.sh cheri
 target/cheri/kernel/System.map 100000000` boots it and reports the first fault it
 does not expect, with the capability registers and the last jumps.
 
+JavaScript processes, once CHERI Linux and the wasm module are built:
+
+```sh
+node web/serve.mjs                # then open the address it prints
+node web/run-js.mjs               # the same under Node, in the terminal
+scripts/check-js.sh               # the tests, under Node
+scripts/check-js.sh firefox       # and in Firefox; needs geckodriver
+```
+
+In the guest, try `hello.js`, or write a file that starts with `#!/bin/js`.
+
 Against the Sail model (the first build takes about ten minutes):
 
 ```sh
@@ -88,6 +102,7 @@ own instruction trace.
 | `0x0c00_0000` | PLIC: 31 sources; context 0 is M-mode, 1 is S-mode; word access only |
 | `0x1000_0000` | 16550A serial port, PLIC source 10; byte access only |
 | `0x1001_0000` | power off, with an exit code; reads as all ones |
+| `0x1002_0000` | JavaScript port, PLIC source 11, if the host has one; word access only |
 | `0x8000_0000` | RAM, and the reset pc |
 
 `crates/core/src/fdt.rs` writes the device tree. `mtime` runs at 10 MHz, and

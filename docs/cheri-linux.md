@@ -199,8 +199,8 @@ Steps, clocks and the machine are as in [linux.md](linux.md).
 
 | Run | Native | wasm under Node 22 |
 |---|---|---|
-| Boot to a shell and power off, `--counted` | 46,554,879 steps, 0.9 s | the same steps, 1.2 s |
-| `scripts/check-linux.sh cheri` | 1,324,927,945 steps, 22 s | the same steps, 28 s |
+| Boot to a shell and power off, `--counted` | 47,231,256 steps, 0.9 s | the same steps, 1.2 s |
+| `scripts/check-linux.sh cheri` | 1,325,645,694 steps, 23 s | the same steps, 28 s |
 
 The second runs `linux/cheri/abitest.c` (72 checks), what `linux/selftest.c` has
 that applies here (13), and the BusyBox commands of `linux/check.txt`. All pass,
@@ -219,9 +219,7 @@ stacks that are local, so the first one dies there. jarvis has no Zylg. The
 patches to the other model are our reading of the draft, so for user space this is
 a check against ourselves in part.
 
-Of the build script, the `toolchain` step has not been run from nothing with the
-patch in it: the compiler used here was built from the same commit and then
-rebuilt after each fix. The other three steps have.
+All four steps of the build script have been run from nothing.
 
 ## What this does not test
 
@@ -236,5 +234,6 @@ rebuilt after each fix. The other three steps have.
 - **Capability permissions in page tables.** They are optional and nonstandard on
   jarvis, and off. A shared file mapping's lack of C is all that keeps tags out
   of it.
-- **Browsers.** The wasm build has only run under Node.
+- **Browsers other than Firefox 162** on Linux, where it boots to a shell
+  (`web/browser.mjs`). The comparisons above are under Node.
 - **Revocation.** Nothing stops a stale pointer to memory that `malloc` reused.

@@ -15,10 +15,10 @@ export class Jarvis {
 
   /**
    * A machine about to boot Linux. All but `args` are bytes; `initrd` may be
-   * left out.
+   * left out. `js` adds a JavaScript port, for web/machine.mjs to serve.
    * @param {BufferSource | WebAssembly.Module} wasm
    */
-  static async createLinux(wasm, { firmware, kernel, initrd = new Uint8Array(), args = "", ramMiB = 128 }) {
+  static async createLinux(wasm, { firmware, kernel, initrd = new Uint8Array(), args = "", ramMiB = 128, js = false }) {
     const j = await Jarvis.create(wasm, { ramMiB: 1 });
     const x = j.#x;
     x.jarvis_destroy(j.#h);
@@ -28,7 +28,7 @@ export class Jarvis {
       j.#bytes(at, p.length).set(p);
       return [at, p.length];
     });
-    j.#h = x.jarvis_create_linux(ramMiB, ...refs.flat());
+    j.#h = x.jarvis_create_linux(ramMiB, ...refs.flat(), js);
     for (const r of refs) x.jarvis_free(...r);
     if (j.#h === 0) throw new Error("the kernel is not a RISC-V Image, or RAM is too small");
     return j;
@@ -89,6 +89,23 @@ export class Jarvis {
   }
   writeConsole(data) {
     this.#with(data, (p, n) => this.#x.jarvis_console_write(this.#h, p, n));
+  }
+  /**
+   * The next event of the JavaScript port: its channel, and `what`: 0 for a
+   * close, 1 for an open, and 1 + code for a ring.
+   */
+  nextJsEvent() {
+    const e = this.#x.jarvis_js_event(this.#h);
+    return e < 0 ? undefined : { ch: e & 0xff, what: e >> 8 };
+  }
+  /** A view of an open channel's window. Do not hold it across other calls. */
+  jsWindow(ch) {
+    const at = this.#x.jarvis_js_window(this.#h, ch);
+    return at === 0 ? undefined : this.#bytes(at, this.#x.jarvis_js_window_size());
+  }
+  /** Interrupts the guest, after a write of `len` bytes at `off` in the window. */
+  raiseJs(ch, off, len) {
+    this.#x.jarvis_js_raise(this.#h, ch, off, len);
   }
   /** A view of guest RAM. Do not hold it across other calls. */
   get ram() {

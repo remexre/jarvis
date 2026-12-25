@@ -12,6 +12,8 @@ pub struct Linux<'a> {
     pub kernel: &'a [u8],
     pub initrd: &'a [u8],
     pub bootargs: &'a str,
+    /// Give the machine a JavaScript port, for a host that can run one.
+    pub js: bool,
 }
 
 /// An rv32 kernel must be loaded at a multiple of 4 MiB.
@@ -35,7 +37,7 @@ pub fn linux(ram: u32, cfg: Config, l: &Linux) -> Result<Cpu<Board>, &'static st
     }
     let (fdt_at, initrd_at) = (fdt_at as u32, initrd_at as u32);
     let initrd = (!l.initrd.is_empty()).then_some((initrd_at, initrd_at + l.initrd.len() as u32));
-    let tree = fdt::board(ram, l.bootargs, initrd);
+    let tree = fdt::board(ram, l.bootargs, initrd, l.js);
     // struct fw_dynamic_info: magic "OSBI", version 2, next address, next mode
     // (S), options, boot hart. It goes after the tree.
     let info: Vec<u8> =
@@ -46,6 +48,7 @@ pub fn linux(ram: u32, cfg: Config, l: &Linux) -> Result<Cpu<Board>, &'static st
     }
 
     let mut cpu = Cpu::new(Board::new(ram), cfg, RAM_BASE);
+    cpu.bus.js = l.js.then(Default::default);
     for (at, data) in [
         (RAM_BASE, l.firmware),
         (KERNEL, l.kernel),
@@ -66,8 +69,9 @@ impl Cpu<Board> {
     /// million a second, and that skips ahead when there is nothing to do.
     /// Given the same calls and input, every host runs this the same way.
     ///
-    /// Returns early when the machine powers off, or when it is idle and has
-    /// printed something or has no timer set.
+    /// Returns early when the machine powers off, when it is idle and has
+    /// printed something or has no timer set, or when the JavaScript port has an
+    /// event.
     pub fn run_counted(&mut self, n: u32) -> u32 {
         const SLICE: u32 = 800;
         let mut done = 0;
@@ -75,6 +79,9 @@ impl Cpu<Board> {
             let ran = self.run(SLICE);
             done += ran;
             self.bus.clint.mtime += (SLICE / 8) as u64;
+            if self.bus.js.as_ref().is_some_and(|js| js.busy()) {
+                return done;
+            }
             if ran < SLICE && self.wfi {
                 // Let the host see any output first; it may have an answer.
                 if !self.bus.uart.tx.is_empty() {

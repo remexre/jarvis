@@ -12,6 +12,7 @@ pub mod csr;
 pub mod elf;
 mod exec;
 pub mod fdt;
+pub mod jsport;
 pub mod mmu;
 pub mod plic;
 pub mod rvc;
