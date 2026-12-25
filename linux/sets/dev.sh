@@ -13,9 +13,10 @@ dev() {
   done
   cp linux/sets/clang{,++}.cfg "$d/bin/"
   ln -s clang.cfg "$d/bin/clang-cpp.cfg"
-  cp -r "$sys/include" "$d/"
-  cp -r "$cxx/include/." "$work/ncurses/root/usr/include/." "$d/include/"
-  cp -P "$sys"/lib/{*.o,lib*.a} "$cxx"/lib/lib*.a "$work"/ncurses/root/usr/lib/lib*.a "$d/lib/"
+  # What Nix made is read-only.
+  cp -r --no-preserve=mode "$sys/include" "$d/"
+  cp -r --no-preserve=mode "$cxx/include/." "$work/ncurses/root/usr/include/." "$d/include/"
+  cp -P --no-preserve=mode "$sys"/lib/{*.o,lib*.a} "$cxx"/lib/lib*.a "$work"/ncurses/root/usr/lib/lib*.a "$d/lib/"
   rm "$d/lib/libclang_rt.builtins.a"
   # clang asks for libc++ alone.
   "$bin/llvm-ar" qcL "$d/lib/libc++.a" "$d/lib/libc++abi.a"
