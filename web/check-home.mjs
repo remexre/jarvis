@@ -20,7 +20,7 @@ async function agree(label) {
   await b.js("document.body.dataset.old = 1");
   await press(label);
   await until("the question", () => b.accept().then(() => true, () => false));
-  await until("a new page", async () => !(await b.js("return document.body.dataset.old")) && (await status()) === "running");
+  await until("a new page", async () => !(await b.js("return document.body?.dataset.old")) && (await status()) === "running");
 }
 
 let error;
