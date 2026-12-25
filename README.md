@@ -15,6 +15,8 @@ browser or under Node, JavaScript programs run as processes.
   does and does not test
 - [docs/cheri-linux.md](docs/cheri-linux.md): the CHERI kernel: the system call
   ABI, what we changed, and what is untested
+- [docs/userland.md](docs/userland.md): bash, coreutils and a compiler in the guest,
+  on disks that are read as they are needed
 - [docs/js-processes.md](docs/js-processes.md): JavaScript processes: how they
   work, what a program can call, and what they cost
 - [docs/embedding.md](docs/embedding.md): jarvis in a page of your own, and how the
@@ -37,6 +39,7 @@ browser or under Node, JavaScript programs run as processes.
 | `linux/` | kernel and BusyBox configs, `/init`, and a self-test to run in the guest |
 | `linux/cheri/` | patches, config and tests for the CHERI kernel |
 | `linux/js/` | the guest's half of JavaScript processes and of `/page`: drivers, `/bin/js`, `/bin/page`, examples and tests |
+| `linux/sets/` | the steps that build the guest's programs, their sources by hash, and a test |
 | `linux/files/` | fixes to the kernel's 9p client, and tests, for directories of the host |
 | `flake.nix`, `nix/` | the shell, and a [Nix package](#nix-packages) for each piece; `default.nix` and `shell.nix` are the same without flakes |
 
@@ -79,8 +82,10 @@ CHERI Linux (the first build takes about an hour, most of it LLVM):
 
 ```sh
 scripts/build-cheri.sh
+scripts/build-sets.sh base disks  # bash, coreutils and others: docs/userland.md
 target/release/jarvis-run linux --dir target/cheri
 scripts/check-linux.sh cheri
+scripts/check-sets.sh
 ```
 
 To keep files between runs, give the guest a directory of yours, on `/mnt` or where

@@ -22,7 +22,7 @@ cc -o hello hello.c && ./hello
 `make` as usual; `CC` is `cc`. There are no shared libraries. To keep your work, do it
 in a directory of the host: see [host-files.md](host-files.md).
 
-@NUMBERS@
+**The dev disk is not in the images yet.** Its compiler is still being built and tried.
 
 ## Disks
 
