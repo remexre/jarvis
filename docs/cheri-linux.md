@@ -204,8 +204,8 @@ Steps, clocks and the machine are as in [linux.md](linux.md).
 
 | Run | Native | wasm under Node 22 |
 |---|---|---|
-| Boot to a shell and power off, `--counted` | 47,311,737 steps, 1.0 s | the same steps, 1.2 s |
-| `scripts/check-linux.sh cheri` | 1,327,095,172 steps, 23 s | the same steps, 28 s |
+| Boot to a shell and power off, `--counted` | 49,091,322 steps, 1.1 s | the same steps, 1.2 s |
+| `scripts/check-linux.sh cheri` | 1,326,397,491 steps, 23 s | the same steps, 28 s |
 
 The second runs `linux/cheri/abitest.c` (72 checks), what `linux/selftest.c` has
 that applies here (13), and the BusyBox commands of `linux/check.txt`. All pass,
@@ -220,6 +220,10 @@ the same to the byte:
 |---|---|---|
 | stock | firmware and kernel, up to the death of the first program | all 30,918,908 steps agree: 5.5 million in M, 25.3 in S |
 | patched to match the profile ([sail-check.md](sail-check.md)) | the same, `/init`, the shell and `abitest`, to power-off | all 51,299,566 steps agree: 5.5 million in M, 43.8 in S, 1.9 in U |
+
+The kernel has gained virtio and 9p since. With them, but no device on the bus, its
+first 31,482,604 steps agree with stock Sail: 5.5 million in M, 25.9 in S, and
+37,634 in U. The run on the patched model was not repeated.
 
 Stock Sail always has Zylg. This kernel does not know about it and gives programs
 stacks that are local, so the first one dies there. jarvis has no Zylg. The

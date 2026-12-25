@@ -88,7 +88,9 @@ you say, and with `:ro` only to read:
 
 ```sh
 target/release/jarvis-run linux --dir target/cheri --mount ~/jarvis-home --mount ~/src:/src:ro
+node web/serve.mjs --mount ~/jarvis-home     # the page
 scripts/check-files.sh            # tests that, on scratch directories
+scripts/check-files.sh firefox
 ```
 
 `cargo run --release -p jarvis-run --example trace -- target/cheri
@@ -143,7 +145,8 @@ nix run .#jarvis-run -- linux --dir "$(nix build .#cheri-images --no-link --prin
 ```
 
 The page is on port 8000. For another, `nix run . -- --port 8001`; the `.` is needed
-before `--`.
+before `--`. To keep files, `nix run . -- --mount ~/jarvis-home`, and they are on
+`/mnt`.
 
 A flake sees only what git tracks, so `git add` a new file first. Without flakes, it
 is `nix build -f . cheri-images` or `nix-build -A cheri-images`, for the same
@@ -160,15 +163,15 @@ packages.
 | `linux-firmware`, `linux-kernel`, `linux-sysroot`, `linux-busybox`, `linux-rootfs`, `linux-images` | the same for the stock kernel, with nixpkgs' clang | |
 | `jarvis-run`, `jarvis-wasm`, `jarvis-cosim` | the native runner, the wasm module, the comparison with Sail | `crates/core` and their own crate; `crates/9p` for the first |
 | `jarvis-terminal` | Ghostty and Iosevka, for the page | pinned sources and `scripts/{build-terminal.sh,split-font.py}` |
-| `jarvis-web` | the page and its server | `web/`, `jarvis-wasm`, `jarvis-terminal`, `cheri-images` |
+| `jarvis-web` | the page and its server | `web/`, `jarvis-wasm`, `jarvis-terminal`, `jarvis-run`, `cheri-images` |
 | `guest-programs` | the bare-metal programs | `guest/` |
 | `sail-stock`, `sail-profile`, `sail-purecap` | the Sail models. Slow: ten minutes each, x86-64 only | `crates/cosim/sail/` |
 
 The checks are `rust` (`cargo test`), `guest`, `linux` and `cheri` (each kernel
 booted natively and in wasm, by `scripts/check-linux.sh`), `js` and `js-firefox`
-(`scripts/check-js.sh`), `page` and `page-firefox` (`scripts/check-page.sh`), `files`
-(`scripts/check-files.sh`), `terminal-firefox` (`scripts/check-terminal.sh`), and `sail`
-(5000 random programs in lockstep).
+(`scripts/check-js.sh`), `page` and `page-firefox` (`scripts/check-page.sh`), `files` and
+`files-firefox` (`scripts/check-files.sh`), `terminal-firefox`
+(`scripts/check-terminal.sh`), and `sail` (5000 random programs in lockstep).
 
 In CI:
 

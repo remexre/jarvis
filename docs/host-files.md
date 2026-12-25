@@ -7,12 +7,18 @@ the write returns, so it is still there after the machine stops, however it stop
 ```sh
 target/release/jarvis-run linux --dir target/cheri --mount ~/jarvis-home          # on /mnt
 target/release/jarvis-run linux --dir target/cheri --mount ~/src:/src:ro --mount ~/out:/out
-
+node web/serve.mjs --mount ~/jarvis-home                                          # the page
 ```
 
-`--mount DIR[:/PATH][:ro]` is an option of `jarvis-run linux`.
-PATH is where the guest has it, `/mnt` if left out. There can be
-eight.
+With Nix, the page is `nix run . -- --mount ~/jarvis-home`.
+
+`--mount DIR[:/PATH][:ro]` is an option of `jarvis-run linux`, `web/serve.mjs` and
+`web/run-js.mjs`. PATH is where the guest has it, `/mnt` if left out. There can be
+eight, on different paths.
+
+The page gets directories from the server that it came from, since Firefox does not
+let a page at the directories of its computer. So a page that is served from
+somewhere else has none.
 
 ## What the guest sees
 
@@ -93,4 +99,60 @@ anything inside one directory:
 - Only plain files and directories are ever opened, so not a device or a pipe that
   is in the directory.
 
+### The page
+
+A mount is an object with a `tag` and `request(message)`, a function that returns a
+promise of the answer (`web/mount.mjs`). `new Machine({ mounts })` takes a list, so a
+page can bring a file system of its own. The server has to act on messages in the
+order that they come.
+
+The ones that `web/serve.mjs` offers go over a WebSocket each, with a
+`jarvis-run 9p` at the other end that serves the directory. When the socket goes, so
+does the server, and the guest gets I/O errors. A reload starts afresh.
+
+A server on this computer can be reached by every page in the browser, and by every
+program here. So `web/serve.mjs`
+
+- offers nothing unless `--mount` says so, and listens on 127.0.0.1 only,
+- refuses pages of other sites, by `Origin`, and those of a name that has been made
+  to lead here, by `Host`,
+- refuses programs of other users, by the owner of the connection in `/proc/net/tcp`.
+
+The page itself has all that the guest has, and so does a JavaScript process
+([js-processes.md](js-processes.md)), which runs with the page's powers. What is
+mounted `:ro` is read-only for them too.
+
 Other file systems of the host that are mounted below the directory are part of it.
+
+## Speed
+
+On a shared cloud machine with four cores, where the times move by a third from one
+run to the next:
+
+| | native | Firefox 162 |
+|---|---|---|
+| Write 16 MiB, `dd bs=1M` | 0.35 s | 0.75 s |
+| Unpack a tar of 244 small files | 1.0 s | 4.4 s |
+
+So a small file takes about 4 ms natively and 18 ms in the page. That is some dozen
+messages for each, one after the other: Linux asks for the attributes again at every
+step, since the host may have changed them. A cache that trusts attributes for a
+second would save about half of the messages, at the price of seeing the host's
+changes that much later. Nobody has built it.
+
+## What has been checked
+
+`scripts/check-files.sh [node|firefox]` runs `linux/files/check.sh` in the guest and
+compares both sides afterwards. `web/check-serve.mjs` is about who the page's server
+refuses. `nix build .#checks` has both. By hand, on scratch directories:
+
+- 60 runs of 400 random system calls gave the same results on the mount as on tmpfs,
+  but for holes and the end of a directory in `lseek()`.
+- `filetest`, which reads, writes, appends, truncates and maps one file through five
+  descriptors in two processes, 8 runs of 1,500 steps.
+- `jarvis-run` was killed with `SIGKILL` while the guest wrote lines. Everything that
+  the guest had said was written was in the file. That is about the machine stopping.
+  When the host itself loses power, `fsync()` counts, which reaches the host's.
+
+Not checked: browsers other than Firefox 162, hosts that are not x86-64 Linux, and
+file systems on the host other than ext4.

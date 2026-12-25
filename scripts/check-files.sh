@@ -2,7 +2,8 @@
 # Boots target/cheri, or the images in DIR if it is set, with scratch directories of
 # this machine mounted, runs linux/files/check.sh there, and plays its part here. The
 # guest runs natively, or, given "node" or "firefox", in wasm: web/browser.mjs says
-# what Firefox needs. SEEDS sets how many random runs to do.
+# what Firefox needs. With "node" it also tries what the page's server should refuse.
+# SEEDS sets how many random runs to do.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 dir=${DIR:-target/cheri} how=${1:-native}
@@ -16,7 +17,8 @@ mounts=(--mount "$tmp/rw" --mount "$tmp/ro:/ro:ro")
 case $how in
   native) echo exit >>"$tmp/script"
     run=(target/release/jarvis-run linux --type "$tmp/script") ;;
-  node) run=(node web/run-js.mjs --type "$tmp/script") ;;
+  node) node web/check-serve.mjs
+    run=(node web/run-js.mjs --type "$tmp/script") ;;
   firefox) run=(node web/browser.mjs "$tmp/script" --timeout "${TIMEOUT:-600}") ;;
   *) echo "usage: $0 [native|node|firefox]" >&2; exit 2 ;;
 esac

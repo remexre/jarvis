@@ -182,7 +182,11 @@ pub struct Mount {
 }
 
 impl Mount {
-    /// web/serve.mjs has the same.
+    /// Where the guest has it.
+    pub fn path(&self) -> &str {
+        self.tag.strip_suffix(":ro").unwrap_or(&self.tag)
+    }
+    /// web/file-server.mjs has the same.
     pub fn parse(spec: &str) -> Self {
         let read_only = spec.ends_with(":ro");
         let rest = spec.strip_suffix(":ro").or(spec.strip_suffix(":rw")).unwrap_or(spec);

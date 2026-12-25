@@ -2,12 +2,14 @@
 // threads, and the terminal as its console:
 //   node web/run-js.mjs [--ram MIB] [--type FILE] [--append ARGS] [--dir DIR]
 //                       [--disk FILE] [--no-disks] [--page MODULE]
+//                       [--mount DIR[:/PATH][:ro]]...
 // --type types the lines of FILE, one at each shell prompt. Ctrl-] stops it.
 // --page plays the page: the module's offer(machine) can call machine.expose().
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { fileDisks } from "./file-disks.mjs";
+import { directMounts } from "./file-server.mjs";
 import { Machine } from "./host.mjs";
 
 const { values: o } = parseArgs({
@@ -19,6 +21,7 @@ const { values: o } = parseArgs({
     disk: { type: "string", multiple: true },
     "no-disks": { type: "boolean", default: false },
     page: { type: "string" },
+    mount: { type: "string", multiple: true },
   },
 });
 const wasm = new URL("../target/wasm32-unknown-unknown/release/jarvis_wasm.wasm", import.meta.url);
@@ -36,6 +39,7 @@ const machine = new Machine({
   wasm: module,
   images: { firmware, kernel, initrd },
   disks: fileDisks(o.disk, o["no-disks"] ? undefined : o.dir),
+  mounts: directMounts(o.mount),
   args: o.append,
   ramMiB: Number(o.ram),
   size: size(),

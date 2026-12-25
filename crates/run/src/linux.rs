@@ -106,7 +106,14 @@ pub fn main(mut args: impl Iterator<Item = String>) -> i32 {
             "--dir" => dir = val(),
             "--disk" => disks.push(PathBuf::from(val())),
             "--no-disks" => own_disks = false,
-            "--mount" => mounts.push(Mount::parse(&val())),
+            "--mount" => {
+                let m = Mount::parse(&val());
+                if mounts.iter().any(|n| n.path() == m.path()) {
+                    eprintln!("--mount: two directories on {}. Say where: DIR:/PATH", m.path());
+                    std::process::exit(2);
+                }
+                mounts.push(m);
+            }
             _ => panic!("unknown option {a}"),
         }
     }

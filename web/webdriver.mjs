@@ -33,11 +33,15 @@ export class Browser {
   /** "firefox 162.0" */
   name;
 
-  /** @param {object} [prefs] for Firefox */
-  static async launch({ dir, terminal = "target/terminal", prefs = {} }) {
+  /**
+   * @param {object} o
+   * @param {string[]} [o.mounts] directories, as for web/serve.mjs
+   * @param {object} [o.prefs] for Firefox
+   */
+  static async launch({ dir, terminal = "target/terminal", mounts = [], prefs = {} }) {
     const b = new Browser();
     const server = new URL("serve.mjs", import.meta.url).pathname;
-    const [, url] = await start("node", [server, "--port", "0", "--dir", dir, "--terminal", terminal], /(http:\S+)\//);
+    const [, url] = await start("node", [server, "--port", "0", "--dir", dir, "--terminal", terminal, ...mounts.flatMap((m) => ["--mount", m])], /(http:\S+)\//);
     b.#url = url.replace("localhost", "127.0.0.1");
     const driver = spawn("geckodriver", ["--port", String(b.#port), "--log", "fatal"], { stdio: ["ignore", "ignore", "inherit"] });
     driver.on("error", () => {}); // said below

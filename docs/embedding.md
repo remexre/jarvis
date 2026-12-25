@@ -77,6 +77,7 @@ cross-origin isolated.
 | `page` | what to offer: an object of names and things |
 | `ramMiB`, `args` | 128, and more kernel arguments, such as `"quiet"` |
 | `disks` | read-only disks, if not those in `images/disks`. See `web/disk.mjs` |
+| `mounts` | file systems of yours. For the directories that `web/serve.mjs --mount` offers, `await serverMounts("mounts.json")` from `web/mount.mjs`: see [host-files.md](host-files.md) |
 | `onConsole(bytes)` | console output, whether or not there is a terminal |
 | `onPageError(error, path)` | an error in a function of a file. It goes to `console.error` if left out |
 

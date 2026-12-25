@@ -170,7 +170,7 @@ let
     # Ghostty and Iosevka, for the page.
     jarvis-terminal = callPackage ./terminal.nix { inherit sources; };
     jarvis-web = callPackage ./web.nix {
-      inherit jarvis-terminal jarvis-wasm;
+      inherit jarvis-run jarvis-terminal jarvis-wasm;
       inherit (cheri) cheri-images;
     };
     # The bare-metal test programs in guest/.
