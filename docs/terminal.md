@@ -93,7 +93,7 @@ As in Ghostty, which encodes them. Some that differ from habit:
 `scripts/check-terminal.sh` uses the page as a person would, in a headless Firefox 162
 on Linux: it types, edits with the arrows, presses ^C, ^W and Alt-b, pastes two lines,
 selects with the mouse, scrolls back, resizes the page under a program that waits for
-that and under `vi`, and looks at what the terminal shows, what the clipboard holds and
+that, under `vi` and under tmux with two halves, and looks at what the terminal shows, what the clipboard holds and
 which pieces of the font were fetched. It also reads the canvas's pixels for each of the
 256 colors, bold text, the cursor and a selection.
 
@@ -110,5 +110,5 @@ by itself. With the serial port and the old terminal it was 0.18 MB/s and 19 KB/
   screen with a fractional scale, touch.
 - **Screen readers.** ghostty-web has a mode for them, off by default.
 - **Programs that use the mouse, or Kitty's keyboard and graphics.** libghostty-vt does
-  them. Nothing in the guest does yet.
+  them. Clicking on half of tmux's window is tested, and nothing else.
 - **ghostty-web's wasm against Ghostty's own download.** The hash is ghostty-web's word.

@@ -1,7 +1,7 @@
 # The sets of programs on read-only disks. Each piece is a step of
 # scripts/build-sets.sh, which has the versions, the flags and the reasons.
 {
-  lib, stdenv, runCommand, fetchurl, cmake, ninja, python3, erofs-utils, nodejs-slim,
+  lib, stdenv, runCommand, fetchurl, cmake, ninja, python3, erofs-utils, ncurses, nodejs-slim,
   llvm, sysroot, llvm-source,
 }:
 
@@ -73,11 +73,27 @@ let
 in
 rec {
   # bash, coreutils, make and so on, and ncurses for programs of one's own.
-  guest-base = step "base" ([ ../../linux/sets/sources.list ../../linux/sets/bash.patch ] ++ gnu) { }
+  guest-base = step "base" ([ ../../linux/sets/sources.list ../../linux/sets/bash.patch ] ++ gnu) {
+    # Its tic and infocmp make the terminal descriptions that go into the guest's.
+    nativeBuildInputs = [ ncurses ];
+  }
     (link-tarballs ../../linux/sets/sources.list) ''
     mkdir $out
     cp -r $OUT/sets/base $out/set
     cp -r $OUT/sets-build/ncurses/root $out/ncurses
+  '';
+  # vim, tmux and git.
+  guest-tools = step "tools" ([
+    ../../linux/sets/tools-sources.list
+    ../../linux/sets/vim.patch
+    ../../linux/sets/tmux.patch
+  ] ++ gnu) { } ''
+    ${link-tarballs ../../linux/sets/tools-sources.list}
+    mkdir $OUT/sets-build/ncurses
+    ln -s ${guest-base}/ncurses $OUT/sets-build/ncurses/root
+  '' ''
+    mkdir $out
+    cp -r $OUT/sets/tools $out/set
   '';
   # The C++ libraries, and `c++` beside the sysroot's `cc`.
   cheri-cxx = step "cxx" [ ] { LLVM_GUEST = guest-llvm-source; } "export CXX_PREFIX=$out" "";
@@ -102,9 +118,10 @@ rec {
   # Images of them, whole and in the pieces that a page fetches.
   cheri-disks = step "disks" [ ../../scripts/split-disks.mjs ] {
     nativeBuildInputs = [ erofs-utils nodejs-slim ];
-    SETS = "base";
+    SETS = "base tools";
   } ''
     mkdir $OUT/sets
     ln -s ${guest-base}/set $OUT/sets/base
+    ln -s ${guest-tools}/set $OUT/sets/tools
   '' "cp -r $OUT/disks $out";
 }

@@ -72,7 +72,7 @@ in
     cp target/cheri/*.txt $out/
   '';
 
-  # The programs on the disks, here and in a directory of the host.
+  # The programs on the disks, vim, tmux and git too, here and in a directory of the host.
   sets = check "sets" {
     files = [ ../../scripts/check-sets.sh ];
     dir = "cheri";

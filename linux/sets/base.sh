@@ -8,6 +8,8 @@ base() {
   gnu ncurses --without-cxx --without-cxx-binding --without-ada --without-manpages \
     --without-tests --without-debug --without-progs --enable-widec --disable-db-install \
     --with-fallbacks=xterm-256color,xterm,vt100,vt220,linux,screen-256color,tmux-256color
+  # Its build leaves them out, and says nothing, if this machine has no tic and infocmp.
+  grep -q tmux "$work/ncurses/ncurses/fallback.c" || { echo "ncurses has no terminals: is tic on PATH?" >&2; return 1; }
   for l in ncurses curses; do ln -sf libncursesw.a "$work/ncurses/root/usr/lib/lib$l.a"; done
   local curses=(CPPFLAGS="-I$work/ncurses/root/usr/include -I$work/ncurses/root/usr/include/ncursesw"
     LDFLAGS="-L$work/ncurses/root/usr/lib")
