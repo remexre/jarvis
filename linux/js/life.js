@@ -8,9 +8,7 @@ const { width: w, height: h } = canvas;
 const context = canvas.getContext("2d");
 const hue = Number(sys.text(sys.readFile("/page/hue")));
 
-let cells = new Uint8Array(w * h);
-sys.syscall("getrandom", sys.out(cells), cells.length, 0);
-cells = cells.map((x) => x < 64);
+let cells = Uint8Array.from({ length: w * h }, () => Math.random() < 0.25);
 let next = new Uint8Array(w * h);
 
 for (let n = 0; n < generations; n++) {

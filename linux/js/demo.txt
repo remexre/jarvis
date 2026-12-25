@@ -22,3 +22,7 @@ cat /page/clicks
 now: hue.click()
 now: note.click()
 ^C
+life.js
+now: 1
+now: (() => { const c = document.createElement("canvas"); c.width = 200; const x = c.getContext("2d"); x.drawImage(document.querySelector("canvas"), 0, 0); return x.getImageData(0, 0, 200, 80).data.some((v) => v); })() ? "drew" : "blank"
+^C

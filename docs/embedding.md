@@ -253,7 +253,19 @@ An object cannot go through a file. The file has a ticket in it, a random name, 
 worker shows to the page for the object, for as long as it has the file open. So the
 file's permissions and mount still decide who gets it.
 
-COST
+## What it costs
+
+Milliseconds each, from `pagetest.js`, on one shared 4-core cloud machine:
+
+| | Firefox 162 | Node 22 |
+|---|---|---|
+| `sys.page.call()` of a function that adds two numbers | 2.8 | 2.6 |
+| `sys.readFile()` of a `value()` | 1.9 | 1.6 |
+
+That is five to seven system calls, some of which sleep. Nearly all of it is the guest, which runs
+the kernel's side of going to sleep and waking up. The page's part, a message there and one
+back, takes some tens of microseconds, plus what the function itself needs. For something
+sixty times a second, hand over an `object()`.
 
 ## What was tested
 
