@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Boots target/linux, or target/cheri if given "cheri", natively and in wasm with
 # the same typed input, on the clock that counts steps, and expects both to pass
-# linux/check.txt and to end with the same output, step count and RAM.
+# linux/check.txt without disks and to end with the same output, step count and RAM.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out=target/linux tests=(selftest)
 script=$(mktemp)
 if [ "${1:-}" = cheri ]; then out=target/cheri tests+=(abitest); echo abitest >"$script"; fi
 cat linux/check.txt >>"$script"
-target/release/jarvis-run linux --dir "$out" --counted --type "$script" >"$out/native.txt" &
-node web/run-linux.mjs --dir "$out" --counted --type "$script" >"$out/wasm.txt" &
+target/release/jarvis-run linux --dir "$out" --no-disks --counted --type "$script" >"$out/native.txt" &
+node web/run-linux.mjs --dir "$out" --no-disks --counted --type "$script" >"$out/wasm.txt" &
 wait -n
 wait -n
 

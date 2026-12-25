@@ -39,6 +39,24 @@ in
         rm -r {clang,compiler-rt,lld,llvm}/test {clang,lld,llvm}/unittests
       '';
     };
+  # The same commit with more of its projects, for scripts/build-sets.sh. Apart, so
+  # that cheri-llvm does not depend on them.
+  guest-llvm = build-cheri "llvm-project" "e439afcfca6fad6f02bc59dc736c52e29152e951"
+    "sha256-h+1Ft6jRYV9V3oz7nNW9Obqd4Ohl+h4wIsshlPfV9ps="
+    {
+      name = "guest-llvm-project-e439afc";
+      postFetch = ''
+        cd $out
+        for d in *; do
+          case $d in
+            clang | cmake | compiler-rt | libc | libcxx | libcxxabi | libunwind | lld | llvm | \
+              runtimes | third-party | *.TXT) ;;
+            *) rm -r "$d" ;;
+          esac
+        done
+        rm -r {clang,compiler-rt,libc,libcxx,libcxxabi,libunwind,lld,llvm}/test {clang,lld,llvm}/unittests
+      '';
+    };
   cheri-linux = build-cheri "linux" "1acbb0573a75ca3ad89af618057053cb80daf691"
     "sha256-5gA5YsEznc+zLF1qLpaLvtkKkHJgc7zINqiyDk0I6us=" { };
   cheri-musl = build-cheri "musl" "38bf75bb2efd4756d4c5295a98e62de0bd963390"

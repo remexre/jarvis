@@ -187,7 +187,7 @@ rootfs() {
     quiet rootfs "$OUT/sysroot/cc" -O2 -Wall -Wno-cheri-capability-misuse -o "$OUT/$(basename "$p" .c)" "$p"
   done
   cc -O2 -o "$OUT/gen_init_cpio" "$src/linux/usr/gen_init_cpio.c"
-  "$OUT/gen_init_cpio" -t 1 <(cat linux/rootfs.list linux/{cheri,js,files}/rootfs.list) >"$OUT/rootfs.cpio"
+  "$OUT/gen_init_cpio" -t 1 <(cat linux/rootfs.list linux/{cheri,js,files,sets}/rootfs.list) >"$OUT/rootfs.cpio"
 }
 
 for step in "${@:-toolchain firmware kernel rootfs}"; do

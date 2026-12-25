@@ -24,8 +24,8 @@ work=$OUT/sets-build
 jobs=${NIX_BUILD_CORES:-$(nproc)}
 bin=${CHERI_LLVM:-$OUT/llvm/bin}      # as in build-cheri.sh
 sys=$OUT/sysroot
-cxx=$OUT/cxx
-guest=$src/llvm-guest
+cxx=${CXX_PREFIX:-$OUT/cxx}
+guest=${LLVM_GUEST:-$src/llvm-guest}
 triple=riscv32-unknown-linux-musl
 mkdir -p "$OUT/dl" "$src" "$sets" "$work"
 
@@ -70,7 +70,7 @@ gnu() {
   local name=$1 want
   shift
   unpack "$name"
-  want=$(cat "$sys/.ok" "$src/$name/.ok"; echo "$@"; declare -f gnu)
+  want=$(cat "$sys/.ok" "$src/$name/.ok" 2>/dev/null; echo "$@"; declare -f gnu)
   if [ "$(cat "$work/$name/.ok" 2>/dev/null)" = "$want" ]; then return; fi
   echo "   $name"
   rm -rf "${work:?}/$name"
@@ -106,7 +106,7 @@ base() {
   gnu patch
   gnu sed
   gnu grep --disable-perl-regexp
-  gnu gawk --disable-extensions --without-mpfr --without-readline
+  gnu gawk --disable-extensions --disable-pma --without-mpfr --without-readline
   gnu less "${curses[@]}"
 
   rm -rf "$sets/base"
@@ -121,6 +121,7 @@ base() {
 
 # The patched source of the compiler, with what the guest's copy needs on top.
 guest_source() {
+  if [ -n "${LLVM_GUEST:-}" ]; then return; fi
   local want
   want=$(cat "$src/llvm/.ok" linux/sets/llvm.patch | sha256sum)
   if [ "$(cat "$guest/.ok" 2>/dev/null)" = "$want" ]; then return; fi
@@ -138,7 +139,7 @@ guest_source() {
 cxx() {
   guest_source
   local want
-  want=$(cat "$sys/.ok"; declare -f cxx)
+  want=$(cat "$sys/.ok" 2>/dev/null; declare -f cxx)
   if [ "$(cat "$cxx/.ok" 2>/dev/null)" = "$want" ]; then return; fi
   : >"$work/cxx.log"
   rm -rf "$cxx" "$work/cxx"
@@ -187,7 +188,7 @@ compiler() {
     -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=riscv32 -DUNIX=1 \
     -DCMAKE_C_COMPILER="$sys/cc" -DCMAKE_CXX_COMPILER="$cxx/c++" -DCMAKE_ASM_COMPILER="$sys/cc" \
     -DCMAKE_AR="$bin/llvm-ar" -DCMAKE_RANLIB="$bin/llvm-ranlib" -DCMAKE_NM="$bin/llvm-nm" \
-    -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags" \
+    -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags" -DCMAKE_EXE_LINKER_FLAGS="-L$cxx/lib" \
     -DLLVM_NATIVE_TOOL_DIR="$tblgen" -DLLVM_TABLEGEN="$tblgen/llvm-tblgen" -DCLANG_TABLEGEN="$tblgen/clang-tblgen" \
     -DCLANG_DEFAULT_LINKER=lld -DCLANG_DEFAULT_RTLIB=compiler-rt -DCLANG_DEFAULT_UNWINDLIB=libunwind \
     -DCLANG_DEFAULT_CXX_STDLIB=libc++ -DCMAKE_INSTALL_PREFIX=/usr
@@ -228,7 +229,7 @@ disks() {
   for set in ${SETS:-base dev}; do
     rm -f "$OUT/disks/$set.img"
     mkfs.erofs -T1 --all-root -U 00000000-0000-0000-0000-000000000000 --quiet \
-      "$OUT/disks/$set.img" "$sets/$set"
+      "$OUT/disks/$set.img" "$sets/$set/"
   done
   node scripts/split-disks.mjs "$OUT/disks"
 }

@@ -1,6 +1,6 @@
 #!/bin/busybox sh
 # Runs as pid 1 from the initramfs, then hands the console to a shell.
-/bin/busybox mkdir -p /proc /sys /dev /tmp /bin /sbin /run /usr/bin /usr/sbin
+/bin/busybox mkdir -p /proc /sys /dev /etc /root /tmp /bin /sbin /run /usr/bin /usr/sbin
 /bin/busybox --install -s /bin
 mount -t devtmpfs dev /dev
 mkdir -p /dev/pts /dev/shm
@@ -10,6 +10,8 @@ mount -t devpts pts /dev/pts
 mount -t tmpfs tmp /tmp
 mount -t tmpfs run /run
 hostname jarvis
+echo root:x:0:0:root:/root:/bin/sh >/etc/passwd
+echo root:x:0: >/etc/group
 
 # Every disk is a set of files for /usr. They are mounted on top of each other, and
 # on top of that is a layer in memory, so that /usr can be written to.
@@ -37,9 +39,11 @@ for t in /sys/bus/virtio/drivers/9pnet_virtio/virtio*/mount_tag; do
   mount -t 9p -o "$mode,trans=virtio,cache=${p9cache:-$cache},msize=131072" "$tag" "$dir"
 done
 
-export HOME=/ PATH=/usr/bin:/usr/sbin:/bin:/sbin TERM=${TERM:-vt100}
+export HOME=/root PATH=/usr/bin:/usr/sbin:/bin:/sbin TERM=${TERM:-vt100}
+cd
 echo "$(uname -srm), up $(cut -d' ' -f1 /proc/uptime)s"
 # The console that the kernel was told to use: ttyS0, or hvc0 in the page.
+# bash if a disk has it, and otherwise BusyBox's shell.
 # setsid gives the shell a controlling terminal, so ^C works. Leaving the shell
 # powers off.
 tty=$(cat /sys/class/tty/console/active)

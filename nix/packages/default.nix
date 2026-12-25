@@ -13,12 +13,12 @@ let
     cp ${file} ${baseNameOf file}
     ${sysroot}/cc -O2 -Wall ${flags} -o $out ${baseNameOf file}
   '';
-  images = name: kernel: firmware: rootfs: linkFarm name {
+  images = name: kernel: firmware: rootfs: more: linkFarm name ({
     "Image" = "${kernel}/Image";
     "System.map" = "${kernel}/System.map";
     "fw_dynamic.bin" = "${firmware}/fw_dynamic.bin";
     "rootfs.cpio" = "${rootfs}/rootfs.cpio";
-  };
+  } // more);
 
   # Unpatched, with nixpkgs' clang: see scripts/build-linux.sh.
   linux = rec {
@@ -62,7 +62,7 @@ let
         '';
       };
     };
-    linux-images = images "linux-images" linux-kernel linux-firmware linux-rootfs;
+    linux-images = images "linux-images" linux-kernel linux-firmware linux-rootfs { };
   };
 
   # Purecap, with our patches and our clang: see scripts/build-cheri.sh.
@@ -128,10 +128,12 @@ let
           ../../linux/js/check.sh
           ../../linux/files/rootfs.list
           ../../linux/files/check.sh
+          ../../linux/sets/rootfs.list
+          ../../linux/sets/check.sh
           (lib.fileset.fileFilter (f: f.hasExt "js") ../../linux/js)
         ];
       };
-      lists = [ "rootfs.list" "cheri/rootfs.list" "js/rootfs.list" "files/rootfs.list" ];
+      lists = [ "rootfs.list" "cheri/rootfs.list" "js/rootfs.list" "files/rootfs.list" "sets/rootfs.list" ];
       programs = {
         busybox = "${cheri-busybox}/busybox";
         js = js-stub;
@@ -143,7 +145,15 @@ let
         selftest = cheri-program ../../linux/selftest.c;
       };
     };
-    cheri-images = images "cheri-images" cheri-kernel cheri-firmware cheri-rootfs;
+    cheri-images = images "cheri-images" cheri-kernel cheri-firmware cheri-rootfs {
+      disks = sets.cheri-disks;
+    };
+    # Programs that run in the guest from disks: see scripts/build-sets.sh.
+    sets = callPackage ./sets.nix {
+      llvm = cheri-llvm;
+      sysroot = cheri-sysroot;
+      llvm-source = sources.guest-llvm;
+    };
     cheri-program = program cheri-sysroot "-Wno-cheri-capability-misuse";
   };
 
@@ -190,7 +200,8 @@ let
       purecap = profile ++ [ ../../crates/cosim/sail/no-zyhybrid.patch ];
     });
 
-  packages = linux // removeAttrs cheri [ "cheri-program" ] // jarvis // sail;
+  packages = linux // removeAttrs cheri [ "cheri-program" "sets" ] //
+    lib.filterAttrs (_: lib.isDerivation) cheri.sets // jarvis // sail;
   checks = lib.filterAttrs (_: lib.isDerivation) (callPackage ./checks.nix {
     inherit rust;
     inherit (linux) linux-images;

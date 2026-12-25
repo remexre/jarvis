@@ -22,7 +22,7 @@ js -e 'setTimeout(() => { throw 1 }, 1); await new Promise(() => {})' 2>/dev/nul
 js -e 'sys.kill(sys.getpid(), "SIGTERM")'; ok $? 143 "death by signal"
 js -e 'for (;;) sys.write(1, "y\n")' | head -2 >/dev/null; ok $? 0 "a closed pipe ends it, by SIGPIPE"
 js -e 'for (;;);' & pid=$!; usleep 300000; kill -9 $pid; wait $pid; ok $? 137 "kill -9 of an endless loop"
-timeout 1 js -e 'sys.sleep(100)'; ok $? 143 "timeout"
+busybox timeout 1 js -e 'sys.sleep(100)'; ok $? 143 "timeout"
 js -e 'sys.exec("echo", ["echo", "execed"])' >x; ok "$(cat x)" execed "exec() of an ordinary program"
 ok "$(js -e 'sys.exec("js", ["js", "-e", "console.log(sys.getpid() === Number(sys.argv[1]))", String(sys.getpid())])')" true "and of another, with the same pid"
 ok "$(echo a b c | js -e 'sys.writeAll(1, sys.readAll(0))' | wc.js | wc -c)" 30 "pipelines"
@@ -40,8 +40,8 @@ tree() {
   done | md5sum
 }
 i=0; while [ $i -lt 3000 ]; do echo "line $i of  some text"; i=$((i + 1)); done >text
-wc text >want; wc.js text >got; ok "$(cat got)" "$(cat want)" "wc of a file"
-wc.js <text >got; wc <text >want; ok "$(cat got)" "$(cat want)" "wc of standard input"
+busybox wc text >want; wc.js text >got; ok "$(cat got)" "$(cat want)" "wc of a file"
+wc.js <text >got; busybox wc <text >want; ok "$(cat got)" "$(cat want)" "wc of standard input"
 first=${FIRST:-1} last=$((${FIRST:-1} + ${SEEDS:-20} - 1))
 seed=$first
 while [ $seed -le $last ]; do
