@@ -8,8 +8,10 @@ mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t devpts pts /dev/pts
 mount -t tmpfs tmp /tmp
+# What the web page around the machine offers, if there is one: docs/embedding.md
+mkdir /page && mount -t page page /page 2>/dev/null || rmdir /page
 hostname jarvis
-export HOME=/ PATH=/bin:/sbin:/usr/bin:/usr/sbin TERM=${TERM:-vt100}
+export HOME=/ PATH=/bin:/sbin:/usr/bin:/usr/sbin:/page/bin TERM=${TERM:-vt100}
 echo "$(uname -srm), up $(cut -d' ' -f1 /proc/uptime)s"
 # setsid gives the shell a controlling terminal, so ^C works. Leaving the shell
 # powers off.

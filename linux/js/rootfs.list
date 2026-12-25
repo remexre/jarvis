@@ -1,4 +1,5 @@
 file /bin/js ${OUT}/js 0755 0 0
+file /bin/page ${OUT}/page 0755 0 0
 file /bin/replay ${OUT}/replay 0755 0 0
 file /bin/hello.js linux/js/hello.js 0755 0 0
 file /bin/wc.js linux/js/wc.js 0755 0 0

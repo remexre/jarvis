@@ -2,6 +2,7 @@
 // docs/js-processes.md documents it. The shape of this API is provisional.
 import * as P from "./protocol.mjs";
 import { ERRORS, SIGNALS, SYSCALLS } from "./numbers.mjs";
+import { toParent } from "./platform.mjs";
 
 const errorNames = new Map(Object.entries(ERRORS).map(([k, v]) => [v, k]));
 const signalNames = new Map(Object.entries(SIGNALS).map(([k, v]) => [v, k]).reverse());
@@ -22,6 +23,15 @@ export class SysError extends Error {
     this.errno = errno;
     this.code = code;
     this.syscall = call;
+  }
+}
+
+/** An error that a function of the page threw. `name` is its own. */
+export class PageError extends Error {
+  constructor({ name, message, code }) {
+    super(message);
+    this.name = name;
+    this.code = code;
   }
 }
 
@@ -354,7 +364,7 @@ export const sys = {
   env: {},
   errors: ERRORS,
   signals: SIGNALS,
-  O, S, PROT, MAP, SysError, Cap,
+  O, S, PROT, MAP, SysError, PageError, Cap,
 
   /**
    * Any system call, by name or number. Integers and strings pass as they are,
@@ -592,6 +602,69 @@ function statx(where) {
     atime: time(64), ctime: time(96), mtime: time(112), dev: [v.getUint32(136, true), v.getUint32(140, true)],
     isFile: (mode & S.IFMT) === S.IFREG, isDirectory: (mode & S.IFMT) === S.IFDIR,
   };
+}
+
+// --- the page ----------------------------------------------------------------
+
+const PAGEIOC_CALL = 0x5000; // drivers/misc/jarvis-page.c
+const inPage = (name) => (name.startsWith("/") ? name : `/page/${name}`);
+const awaited = new Map();
+let asked = 0;
+
+/** What the page around the machine offers, beyond files and commands. */
+sys.page = {
+  /**
+   * Calls a function of the page and returns its result. Both are passed as JSON.
+   * `name` is that of its command under /page. A signal does not end the wait: its
+   * handler runs, and then it goes on.
+   */
+  call(name, ...args) {
+    const path = inPage(name);
+    const file = sys.open(path);
+    let fd;
+    try {
+      fd = raw("ioctl", [file, PAGEIOC_CALL, 0]);
+    } catch (e) {
+      throw e.code === "ENOTTY" ? new TypeError(`${path} is not a command`) : e;
+    } finally {
+      sys.close(file);
+    }
+    try {
+      const json = encoder.encode(JSON.stringify(args));
+      const message = new Uint8Array(5 + json.length);
+      message[0] = P.CALL.charCodeAt(0);
+      new DataView(message.buffer).setUint32(1, json.length, true);
+      message.set(json, 5);
+      sys.writeAll(fd, message);
+      const answer = decoder.decode(sys.readAll(fd));
+      const value = answer.length > 1 ? JSON.parse(answer.slice(1)) : undefined;
+      if (answer[0] === P.THROWN) throw new PageError(value);
+      return value;
+    } finally {
+      sys.close(fd);
+    }
+  },
+  /** An object of the page's, from a file that it offers with object(). */
+  async take(name) {
+    const fd = sys.open(inPage(name));
+    try {
+      const ticket = sys.text(sys.readAll(fd));
+      const n = ++asked;
+      return await new Promise((done, fail) => {
+        awaited.set(n, { done, fail });
+        toParent({ type: "take", n, ticket });
+      });
+    } finally {
+      sys.close(fd);
+    }
+  },
+};
+/** The answer to a take(). */
+export function given({ n, value, error }) {
+  const { done, fail } = awaited.get(n);
+  awaited.delete(n);
+  if (error === undefined) done(value);
+  else fail(new PageError({ name: "PageError", message: error }));
 }
 
 /** Looks a program up in PATH, as a shell does. */

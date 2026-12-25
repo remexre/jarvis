@@ -2,6 +2,7 @@
 // and in Node. The page has to be cross-origin isolated: web/serve.mjs sends the
 // headers for that.
 import * as P from "./protocol.mjs";
+import { PageServer } from "./page.mjs";
 import { startWorker } from "./platform.mjs";
 
 export const BOOTARGS = "console=ttyS0 earlycon=sbi panic=-1";
@@ -13,6 +14,7 @@ export class Machine {
   /** Workers in use, by process, and one that has loaded already. */
   #procs = new Map();
   #spare;
+  #page;
 
   /**
    * @param {object} o
@@ -20,8 +22,14 @@ export class Machine {
    * @param {{firmware, kernel, initrd}} o.images bytes
    * @param {(data: Uint8Array) => void} o.onConsole
    * @param {(why: {code?, error?, steps?, ms?, busy?}) => void} o.onStop
+   * @param {object} o.page what the page offers to programs, for expose()
+   * @param {(error, path: string) => void} o.onPageError an error in a function of
+   *   a file, of which the program sees only a number. Goes to the browser's console
+   *   if left out.
    */
-  constructor({ wasm, images, args = "", ramMiB = 128, onConsole, onStop, onSpawn = () => {} }) {
+  constructor({ wasm, images, args = "", ramMiB = 128, onConsole, onStop, onSpawn = () => {}, page = {}, onPageError }) {
+    this.#page = new PageServer((m) => this.#post(m), onPageError);
+    this.expose(page);
     let over = false;
     const done = (why) => {
       if (over) return;
@@ -35,6 +43,7 @@ export class Machine {
         if (m.type === "console") onConsole(m.data);
         else if (m.type === "spawn") onSpawn(), this.#spawn(m);
         else if (m.type === "exit") this.#exit(m.id);
+        else if (m.type === "page") this.#page.handle(m);
         else if (m.type === "stopped") done(m);
       },
       (error) => done({ error: String(error?.stack ?? error) }),
@@ -58,31 +67,56 @@ export class Machine {
   }
   /** Ends everything at once. */
   terminate() {
+    this.#page.end();
     this.#worker.terminate();
     this.#spare?.worker.terminate();
     this.#spare = undefined;
-    for (const p of this.#procs.values()) p.worker.terminate();
+    for (const p of this.#procs.values()) p.life.abort(), p.worker.terminate();
     this.#procs.clear();
   }
+  /**
+   * Offers something to programs: `expose(path, thing)`, or `expose({ name: thing,
+   * ... })` for several. It appears under /page. docs/embedding.md says what a thing
+   * can be. Returns a function that takes it back.
+   */
+  expose(path, thing) {
+    if (typeof path === "string") return this.#page.expose(path, thing);
+    const undo = Object.entries(path).map(([k, v]) => this.#page.expose(k, v));
+    return () => undo.forEach((f) => f());
+  }
+  /** Takes back what is at a path. Returns whether there was anything. */
+  withdraw(path) {
+    return this.#page.withdraw(path);
+  }
+
   /** How many JavaScript processes there are. */
   get processes() {
     return this.#procs.size;
   }
 
   #proc() {
-    const p = {};
+    const p = { life: new AbortController() };
     const fail = (e) => {
       p.failed = String(e?.message ?? e);
       if (p.id) this.#post({ type: "crash", id: p.id, message: p.failed });
     };
-    p.worker = startWorker(new URL("./proc.mjs", import.meta.url), () => {}, fail);
+    p.worker = startWorker(new URL("./proc.mjs", import.meta.url), (m) => m.type === "take" && this.#take(p, m), fail);
     return p;
+  }
+  /** A process redeems the ticket that it read from the file of an object(). */
+  async #take(p, { ticket, n }) {
+    try {
+      const { value, moved } = await this.#page.take(ticket, p.life.signal);
+      p.worker.postMessage({ type: "given", n, value }, moved);
+    } catch (e) {
+      p.worker.postMessage({ type: "given", n, error: String(e?.message ?? e) });
+    }
   }
   #spawn({ id, sab }) {
     const p = this.#spare ?? this.#proc();
     p.id = id;
     if (p.failed) this.#post({ type: "crash", id, message: p.failed });
-    p.worker.postMessage({ sab, control: this.#control });
+    p.worker.postMessage({ type: "start", sab, control: this.#control });
     this.#procs.set(id, p);
     this.#spare = this.#proc();
   }
@@ -90,6 +124,7 @@ export class Machine {
     const p = this.#procs.get(id);
     this.#procs.delete(id);
     if (p) p.id = undefined; // its end is no news now
+    p?.life.abort();
     p?.worker.terminate();
   }
 }

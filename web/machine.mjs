@@ -1,5 +1,6 @@
 // The worker that runs the machine. It moves requests between the workers of
-// JavaScript processes and the guest, and sleeps when nobody needs it.
+// JavaScript processes and the guest, and between open files of /page and the page,
+// and sleeps when nobody needs it.
 // web/host.mjs starts it.
 import { Jarvis } from "./jarvis.mjs";
 import * as P from "./protocol.mjs";
@@ -25,15 +26,21 @@ onParentMessage((m) => {
   if (m.type === "type") typed.push(m.data);
   else if (m.type === "crash") crashes.push(m);
   else if (m.type === "stop") stopped = true;
+  else if (m.type === "page-reply" || m.type === "page-tree") replies.push(m);
   arrived();
 });
 let stopped = false;
 
-/** Channels in use, by number: { id, sab, words, bytes, started, waiting, quick, replied, crash } */
+/**
+ * Channels in use, by number. Those of JavaScript processes are { id, sab, words,
+ * bytes, started, waiting, quick, replied, crash }, and those of /page { id, page }.
+ */
 const channels = new Map();
+let processes = 0;
 /** Channel numbers get reused. These do not. */
 let ids = 0;
 const crashes = [];
+const replies = []; // from the page
 let j;
 
 async function boot({ wasm, images, args, ramMiB, sab }) {
@@ -47,7 +54,7 @@ async function boot({ wasm, images, args, ramMiB, sab }) {
     const bell = Atomics.load(control, P.BELL);
     if (Atomics.load(control, P.MESSAGES) !== seen) await messages();
     let events = pass();
-    const slice = channels.size ? SLICE_JS : SLICE;
+    const slice = processes ? SLICE_JS : SLICE;
     const now = performance.now();
     j.setTime(Math.floor((now - start) * 10_000));
     const ran = j.run(slice);
@@ -71,6 +78,36 @@ async function messages() {
   for (const data of typed.splice(0)) j.writeConsole(data);
   for (const { id, message } of crashes.splice(0))
     for (const c of channels.values()) if (c.id === id) c.crash = message;
+  for (const m of replies.splice(0)) reply(m);
+}
+
+/** Puts an answer of the page's where the driver of /page looks for it. */
+function reply({ id, what, ret, data }) {
+  for (const [ch, c] of channels) {
+    if (c.id !== id) continue;
+    const to = j.jsWindow(ch);
+    if (!what) {
+      to.set(data);
+      return j.raiseJs(ch, 0, data.length);
+    }
+    const head = new Int32Array(to.buffer, to.byteOffset, P.HEADER / 4);
+    if (data) to.set(data, P.HEADER);
+    const [at, done] = { read: [P.READ_RET, P.READ_DONE], write: [P.WRITE_RET, P.WRITE_DONE], commit: [P.COMMIT_RET, P.COMMIT_DONE] }[what];
+    head[at] = ret;
+    head[done] = 1;
+    return j.raiseJs(ch, 0, P.HEADER + (data?.length ?? 0));
+  }
+}
+/** Tells the page what a process wants from a file of its. */
+function ask(ch, c, bell) {
+  c.page = true;
+  const window = j.jsWindow(ch);
+  if (!window) return; // it has closed since
+  const what = { [P.RING_TREE]: "tree", [P.RING_READ]: "read", [P.RING_WRITE]: "write", [P.RING_COMMIT]: "commit" }[bell];
+  const head = new Uint32Array(window.buffer, window.byteOffset, P.HEADER / 4);
+  const at = P.HEADER + P.HALF;
+  const data = what === "write" ? window.slice(at, at + Math.min(head[P.WRITE_LEN], P.HALF)) : undefined;
+  toParent({ type: "page", what, id: c.id, node: head[P.NODE], how: head[P.HOW], pid: head[P.PID], data });
 }
 
 /** Hands waiting requests to the guest. Returns whether there were any. */
@@ -111,17 +148,24 @@ function take() {
     if (what === 0) {
       const c = channels.get(ch);
       channels.delete(ch);
-      if (c?.started) toParent({ type: "exit", id: c.id });
+      if (c?.page) toParent({ type: "page", what: "close", id: c.id });
+      if (c?.started) processes--, toParent({ type: "exit", id: c.id });
       continue;
     }
     if (what === 1) {
-      const sab = new SharedArrayBuffer(P.WINDOW);
-      const c = { id: ++ids, sab, words: new Int32Array(sab), bytes: new Uint8Array(sab), started: false, waiting: false, quick: false, replied: 0 };
-      channels.set(ch, c);
+      channels.set(ch, { id: ++ids });
       continue;
     }
     const c = channels.get(ch);
     if (!c) continue;
+    if (what > P.RING_TREE) {
+      ask(ch, c, what - 1);
+      continue;
+    }
+    if (!c.sab) {
+      const sab = new SharedArrayBuffer(P.WINDOW);
+      Object.assign(c, { sab, words: new Int32Array(sab), bytes: new Uint8Array(sab), started: false, waiting: false, quick: false, replied: 0 });
+    }
     if (what === 1 + P.RING_SIGNAL) {
       Atomics.store(c.words, P.SIGNAL, 1);
       continue;
@@ -145,6 +189,7 @@ function take() {
       }
     } else {
       c.started = true;
+      processes++;
       toParent({ type: "spawn", id: c.id, sab: c.sab });
     }
   }
