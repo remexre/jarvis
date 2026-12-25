@@ -437,7 +437,9 @@ export class PageServer {
   /** Changes that the guest has not been told of, and whether it can take them now. */
   #changes = [];
   #ready = false;
-  #tree; // the channel that it listens on
+  #tree; // the channel that it listens on, if it is mounted
+  /** Answers that wait until it has made the changes from before them. */
+  #held = [];
   #open = new Map();
   #tickets = new Map();
   onError;
@@ -540,7 +542,13 @@ export class PageServer {
         list(this.#root);
       }
       this.#ready = true;
-      return this.#flush(first);
+      this.#flush(first);
+      return this.#release();
+    }
+    if (what === "close" && id === this.#tree) {
+      this.#tree = undefined;
+      this.#ready = false;
+      return this.#release();
     }
     let f = this.#open.get(id);
     if (what === "close") {
@@ -549,13 +557,20 @@ export class PageServer {
     }
     if (!f) {
       const entry = this.#entries.get(node);
-      const reply = (what, ret, data) => this.#post({ type: "page-reply", id, what, ret, data });
+      const reply = (what, ret, data) => {
+        this.#held.push({ type: "page-reply", id, what, ret, data });
+        this.#release();
+      };
       // It can have gone between open() and now.
       if (!entry) return reply(what, -ERRORS.ENODEV);
       f = new (how & P.HOW_CALL ? Call : Stream)(entry, { how, pid }, reply, this);
       this.#open.set(id, f);
     }
     f.request(what, data);
+  }
+
+  #release() {
+    if (this.#ready || this.#tree === undefined) for (const m of this.#held.splice(0)) this.#post(m);
   }
 
   /** For object(): text that is worth the object for as long as the file is open. */

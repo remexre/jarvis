@@ -121,6 +121,7 @@ let
           ../../linux/cheri/rootfs.list
           ../../linux/js/rootfs.list
           ../../linux/js/check.sh
+          ../../linux/js/pagecheck.sh
           (lib.fileset.fileFilter (f: f.hasExt "js") ../../linux/js)
         ];
       };

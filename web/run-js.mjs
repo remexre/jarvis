@@ -1,9 +1,11 @@
 // Boots target/cheri under Node with JavaScript processes, which run in worker
 // threads, and the terminal as its console:
 //   node web/run-js.mjs [--ram MIB] [--type FILE] [--append ARGS] [--dir DIR]
-//                       [--disk FILE] [--no-disks]
+//                       [--disk FILE] [--no-disks] [--page MODULE]
 // --type types the lines of FILE, one at each shell prompt. Ctrl-] stops it.
+// --page plays the page: the module's offer(machine) can call machine.expose().
 import { readFile } from "node:fs/promises";
+import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { fileDisks } from "./file-disks.mjs";
 import { Machine } from "./host.mjs";
@@ -16,6 +18,7 @@ const { values: o } = parseArgs({
     dir: { type: "string", default: "target/cheri" },
     disk: { type: "string", multiple: true },
     "no-disks": { type: "boolean", default: false },
+    page: { type: "string" },
   },
 });
 const wasm = new URL("../target/wasm32-unknown-unknown/release/jarvis_wasm.wasm", import.meta.url);
@@ -54,6 +57,7 @@ const machine = new Machine({
     process.exit(code === 0 ? 0 : 1);
   },
 });
+if (o.page) (await import(pathToFileURL(o.page))).offer(machine);
 if (!lines) {
   if (raw) process.stdin.setRawMode(true);
   process.stdin.on("data", (k) => (raw && k.includes(0x1d) ? machine.stop() : machine.type(k)));
