@@ -1,3 +1,30 @@
+diff --git a/clang/include/clang/AST/APValue.h b/clang/include/clang/AST/APValue.h
+index f8233481aba548eec5d04826f451735da88bcd13..313daa5ec58e48f3f1616f59d022ba7a33ec0eb9 100644
+--- a/clang/include/clang/AST/APValue.h
++++ b/clang/include/clang/AST/APValue.h
+@@ -207,7 +207,12 @@ public:
+   class LValuePathEntry {
+     static_assert(sizeof(uintptr_t) <= sizeof(uint64_t),
+                   "pointer doesn't fit in 64 bits?");
+-    uint64_t Value;
++    // Comparing the whole of a pointer is fine: those to one object have the same
++    // bounds.
++    union {
++      uint64_t Value;
++      uintptr_t Pointer;
++    };
+ 
+   public:
+     LValuePathEntry() : Value() {}
+@@ -220,7 +225,7 @@ public:
+ 
+     BaseOrMemberType getAsBaseOrMember() const {
+       return BaseOrMemberType::getFromOpaqueValue(
+-          reinterpret_cast<void *>(Value));
++          reinterpret_cast<void *>(Pointer));
+     }
+     uint64_t getAsArrayIndex() const { return Value; }
+ 
 diff --git a/clang/include/clang/AST/Attr.h b/clang/include/clang/AST/Attr.h
 index 994f236337b99e7f703738d9062ef9c7c3115bd1..7664b44536f97c08293b6ce715f79b36cf76040b 100644
 --- a/clang/include/clang/AST/Attr.h
@@ -24,6 +51,71 @@ index 0252b25d8fe5dafae2555a4dcf244ddb7370cf89..136e5aaed6a9b278adbe9eb3bdd2a302
                    DiagnosticsEngine::ak_nameddecl);
    return PD;
  }
+diff --git a/clang/include/clang/AST/DeclAccessPair.h b/clang/include/clang/AST/DeclAccessPair.h
+index 4becfde963057247f8a5d56fe76a6fc548aa8a33..4ef223e02050459572be11cb9160ceb1d365f795 100644
+--- a/clang/include/clang/AST/DeclAccessPair.h
++++ b/clang/include/clang/AST/DeclAccessPair.h
+@@ -32,9 +32,17 @@ class DeclAccessPair {
+   /// 61 bit to store the pointer to a NamedDecl or the DeclID to
+   /// a NamedDecl. If the 3rd bit is set, storing the DeclID, otherwise
+   /// storing the pointer.
++#ifdef __CHERI_PURE_CAPABILITY__
++  // The address is in the lower half of a capability. An ID needs both halves.
++  union {
++    uint64_t ID;
++    uintptr_t Ptr;
++  };
++#else
+   llvm::support::detail::packed_endian_specific_integral<
+       uint64_t, llvm::endianness::native, alignof(void *)>
+       Ptr;
++#endif
+ 
+   enum { ASMask = 0x3, Mask = 0x7 };
+ 
+@@ -49,18 +57,30 @@ public:
+ 
+   static DeclAccessPair makeLazy(uint64_t ID, AccessSpecifier AS) {
+     DeclAccessPair p;
++#ifdef __CHERI_PURE_CAPABILITY__
++    p.ID = (ID << 3) | (0x1 << 2) | uint64_t(AS);
++#else
+     p.Ptr = (ID << 3) | (0x1 << 2) | uint64_t(AS);
++#endif
+     return p;
+   }
+ 
+   uint64_t getDeclID() const {
+     assert(isDeclID());
++#ifdef __CHERI_PURE_CAPABILITY__
++    return ID >> 3;
++#else
+     return (~Mask & Ptr) >> 3;
++#endif
+   }
+ 
+   NamedDecl *getDecl() const {
+     assert(!isDeclID());
++#ifdef __CHERI_PURE_CAPABILITY__
++    return reinterpret_cast<NamedDecl *>(Ptr & ~Mask);
++#else
+     return reinterpret_cast<NamedDecl*>(~Mask & Ptr);
++#endif
+   }
+   AccessSpecifier getAccess() const { return AccessSpecifier(ASMask & Ptr); }
+ 
+@@ -71,7 +91,11 @@ public:
+     set(getDecl(), AS);
+   }
+   void set(NamedDecl *D, AccessSpecifier AS) {
++#ifdef __CHERI_PURE_CAPABILITY__
++    Ptr = reinterpret_cast<uintptr_t>(D) | static_cast<size_t>(AS);
++#else
+     Ptr = uint64_t(AS) | reinterpret_cast<uint64_t>(D);
++#endif
+   }
+ 
+   operator NamedDecl*() const { return getDecl(); }
 diff --git a/clang/include/clang/AST/Expr.h b/clang/include/clang/AST/Expr.h
 index 43fd005631cc2f406bd24d433c1af3d3f1d82e97..61ccfa145a8c7ce9a09dc7028c68f88a443ddb07 100644
 --- a/clang/include/clang/AST/Expr.h
@@ -173,6 +265,87 @@ index c7a627600f3ccb81a0d5fcede01cd16d60dcabdd..1468aa1e8d722927dd928f56b7791688
      assert(getArgKind(Idx) != DiagnosticsEngine::ak_std_string &&
             "invalid argument accessor!");
      return DiagStorage.DiagArgumentsVal[Idx];
+diff --git a/clang/include/clang/Lex/ExternalPreprocessorSource.h b/clang/include/clang/Lex/ExternalPreprocessorSource.h
+index 51c11c3adf6e73b12b0cd2324a033e5ae9590075..ffd757a3ea85e7575aa068db8df275707a007c6f 100644
+--- a/clang/include/clang/Lex/ExternalPreprocessorSource.h
++++ b/clang/include/clang/Lex/ExternalPreprocessorSource.h
+@@ -50,31 +50,34 @@ public:
+ class LazyIdentifierInfoPtr {
+   // If the low bit is clear, a pointer to the IdentifierInfo. If the low
+   // bit is set, the upper 63 bits are the ID number.
+-  mutable uint64_t Ptr = 0;
++  mutable union {
++    uint64_t Num = 0;
++    uintptr_t Ptr;
++  };
+ 
+ public:
+   LazyIdentifierInfoPtr() = default;
+ 
+   explicit LazyIdentifierInfoPtr(const IdentifierInfo *Ptr)
+-      : Ptr(reinterpret_cast<uint64_t>(Ptr)) {}
++      : Ptr(reinterpret_cast<uintptr_t>(Ptr)) {}
+ 
+-  explicit LazyIdentifierInfoPtr(uint64_t ID) : Ptr((ID << 1) | 0x01) {
++  explicit LazyIdentifierInfoPtr(uint64_t ID) : Num((ID << 1) | 0x01) {
+     assert((ID << 1 >> 1) == ID && "ID must require < 63 bits");
+     if (ID == 0)
+-      Ptr = 0;
++      Num = 0;
+   }
+ 
+   LazyIdentifierInfoPtr &operator=(const IdentifierInfo *Ptr) {
+-    this->Ptr = reinterpret_cast<uint64_t>(Ptr);
++    this->Ptr = reinterpret_cast<uintptr_t>(Ptr);
+     return *this;
+   }
+ 
+   LazyIdentifierInfoPtr &operator=(uint64_t ID) {
+     assert((ID << 1 >> 1) == ID && "IDs must require < 63 bits");
+     if (ID == 0)
+-      Ptr = 0;
++      Num = 0;
+     else
+-      Ptr = (ID << 1) | 0x01;
++      Num = (ID << 1) | 0x01;
+ 
+     return *this;
+   }
+@@ -82,10 +85,10 @@ public:
+   /// Whether this pointer is non-NULL.
+   ///
+   /// This operation does not require the AST node to be deserialized.
+-  bool isValid() const { return Ptr != 0; }
++  bool isValid() const { return Num != 0; }
+ 
+   /// Whether this pointer is currently stored as ID.
+-  bool isID() const { return Ptr & 0x01; }
++  bool isID() const { return Num & 0x01; }
+ 
+   IdentifierInfo *getPtr() const {
+     assert(!isID());
+@@ -94,7 +97,7 @@ public:
+ 
+   uint64_t getID() const {
+     assert(isID());
+-    return Ptr >> 1;
++    return Num >> 1;
+   }
+ };
+ }
+diff --git a/clang/lib/AST/APValue.cpp b/clang/lib/AST/APValue.cpp
+index 0908dcd71672ebb4e5fbd310abf2ebcf8f6fc143..5aa81e562237ffbab9d8e00509415516849d500a 100644
+--- a/clang/lib/AST/APValue.cpp
++++ b/clang/lib/AST/APValue.cpp
+@@ -147,7 +147,7 @@ bool operator==(const APValue::LValueBase &LHS,
+ APValue::LValuePathEntry::LValuePathEntry(BaseOrMemberType BaseOrMember) {
+   if (const Decl *D = BaseOrMember.getPointer())
+     BaseOrMember.setPointer(D->getCanonicalDecl());
+-  Value = reinterpret_cast<uintptr_t>(BaseOrMember.getOpaqueValue());
++  Pointer = reinterpret_cast<uintptr_t>(BaseOrMember.getOpaqueValue());
+ }
+ 
+ void APValue::LValuePathEntry::Profile(llvm::FoldingSetNodeID &ID) const {
 diff --git a/clang/lib/Basic/Diagnostic.cpp b/clang/lib/Basic/Diagnostic.cpp
 index e33e843db6a44c52f8db5c421a68741a21a577a8..228513eee3b0ef2d4ade08a491228090e34e4549 100644
 --- a/clang/lib/Basic/Diagnostic.cpp

@@ -60,7 +60,8 @@ base() {
   for l in ncurses curses; do ln -sf libncursesw.a "$work/ncurses/root/usr/lib/lib$l.a"; done
   local curses=(CPPFLAGS="-I$work/ncurses/root/usr/include -I$work/ncurses/root/usr/include/ncursesw"
     LDFLAGS="-L$work/ncurses/root/usr/lib")
-  gnu bash --without-bash-malloc --with-curses "${curses[@]}" \
+  # Its generators for the build machine are not C23, which new compilers take them for.
+  gnu bash CC_FOR_BUILD="cc -std=gnu17" --without-bash-malloc --with-curses "${curses[@]}" \
     bash_cv_termcap_lib=libncursesw bash_cv_func_sigsetjmp=present bash_cv_getcwd_malloc=yes \
     bash_cv_job_control_missing=present bash_cv_sys_named_pipes=present bash_cv_wcontinued_broken=no \
     ac_cv_func_strtoimax=yes bash_cv_func_strtoimax=no bash_cv_printf_a_format=yes bash_cv_unusable_rtsigs=no
