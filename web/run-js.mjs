@@ -16,7 +16,7 @@ import { storeMount } from "./file-store.mjs";
 
 const { values: o } = parseArgs({
   options: {
-    ram: { type: "string", default: "128" },
+    ram: { type: "string", default: "256" },
     type: { type: "string" },
     append: { type: "string", default: "" },
     dir: { type: "string", default: "target/cheri" },
