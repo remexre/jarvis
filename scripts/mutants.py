@@ -20,6 +20,7 @@ MUTANTS = [
     ("exec.rs", "c.tag &= p & perm::C != 0;", "", "stores without C keep the tag"),
     ("exec.rs", "return trap(if load { cause::LOAD_ACCESS } else { cause::STORE_ACCESS }, va);", "return trap(if load { cause::LOAD_ALIGN } else { cause::STORE_ACCESS }, va);", "wrong cause for a misaligned LY"),
     ("exec.rs", "self.look_up();\n                }\n                Ok(())", "self.look_up();\n                }\n                self.reservation = None;\n                Ok(())", "stores cancel the reservation"),
+    ("exec.rs", "((v << up) as i32 >> up) as u32", "v", "LR.B and LR.H do not extend the sign"),
     ("bus.rs", "        self.tags[off >> 6] &= !(1 << ((off >> 3) & 7));\n", "", "integer stores leave tags set"),
     ("mmu.rs", "_ => !user || (sum && acc != Acc::Fetch),", "_ => !user || sum,", "SUM lets S fetch from user pages"),
     ("mmu.rs", "ctx = (self.csr.mstatus & (SUM | MXR)) >> 18 << 1", "ctx = (self.csr.mstatus & MXR) >> 18 << 1", "TLB ignores SUM"),
