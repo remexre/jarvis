@@ -16,9 +16,9 @@ With Nix, the page is `nix run . -- --mount ~/jarvis-home`.
 `web/run-js.mjs`. PATH is where the guest has it, `/mnt` if left out. There can be
 eight, on different paths.
 
-The page gets directories from the server that it came from, since Firefox does not
-let a page at the directories of its computer. So a page that is served from
-somewhere else has none.
+The page gets these directories from the server that it came from, so one that is served
+from somewhere else has none. What a page can do by itself is in
+[browser-files.md](browser-files.md).
 
 ## What the guest sees
 
@@ -50,8 +50,8 @@ What the host writes in the meantime shows
 - to a program that has it open as soon as anyone there opens it or looks at its
   size, as `tail -f` does.
 
-That needs `linux/files/linux.patch`. Linux's 9p client gets three things wrong,
-which showed up as wrong data here:
+That needs `linux/files/linux.patch`. Linux's 9p client gets three things wrong
+there, which showed up as wrong data here:
 
 1. **A file that is open already is opened again.** It kept its old size and old
    pages. A longer file came out cut short.
@@ -59,6 +59,15 @@ which showed up as wrong data here:
    "nothing beyond here" never moved.
 3. **A file is appended to.** The end of what was cached before stayed, zeroes
    included, for whoever had it mapped. This one needs no host.
+
+The patch also fixes three things that have nothing to do with the host:
+
+- **A write that fails halfway**, as on a full disk, was issued twice, which freed memory
+  that was in use, and at the wrong place in the file. It now returns what was written.
+- **Large writes** went out in messages of 4 KiB, whatever `msize` says. They are up to
+  128 KiB now, and `dd` five times as fast.
+- **The time of a file that was written to**, where attributes are cached
+  ([browser-files.md](browser-files.md)), was the guest's idea of it and not the server's.
 
 The stock kernel has no patches, so there `/init` mounts with `cache=none`: slower,
 and right except in mappings.
@@ -81,8 +90,8 @@ closing the page loses them.
    in a virtio queue   <-   passes them along       the page's server
 ```
 
-The device's tag is the path to mount it on, with `:ro` after it if so, and `/init`
-mounts every tag that it finds. The machine does not look into the messages: whoever
+The device's tag is the path to mount it on, with `:ro` after it if so, or `:own` if only
+the guest changes what is there, and `/init` mounts every tag that it finds. The machine does not look into the messages: whoever
 runs it takes them with `Board::p9_request` and answers with `Board::p9_complete`, in
 any order.
 
@@ -131,14 +140,14 @@ run to the next:
 
 | | native | Firefox 162 |
 |---|---|---|
-| Write 16 MiB, `dd bs=1M` | 0.35 s | 0.75 s |
-| Unpack a tar of 244 small files | 1.0 s | 4.4 s |
+| Write 16 MiB, `dd bs=1M` | 0.3 s | 0.9 s |
+| Unpack a tar of 244 files of 800 bytes | 2.8 s | 16 s |
 
-So a small file takes about 4 ms natively and 18 ms in the page. That is some dozen
-messages for each, one after the other: Linux asks for the attributes again at every
-step, since the host may have changed them. A cache that trusts attributes for a
-second would save about half of the messages, at the price of seeing the host's
-changes that much later. Nobody has built it.
+So a small file takes about 11 ms natively and 60 ms in the page. That is 48 messages for
+each, one after the other: Linux asks for names and attributes again at every step, since
+the host may have changed them. Keeping them for a second would save more than half, at
+the price of seeing the host's changes that much later. Nobody has built that. What
+[the browser keeps](browser-files.md) needs no such care, and is three times as fast.
 
 ## What has been checked
 

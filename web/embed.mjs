@@ -3,6 +3,7 @@ import { splitDisks } from "./disk.mjs";
 import { Machine } from "./host.mjs";
 
 export { Machine };
+export { browserFiles, canPickFolders, discardBrowserFiles, PickedFolders } from "./files.mjs";
 export { command, events, feed, file, object, value } from "./page.mjs";
 
 /**

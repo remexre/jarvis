@@ -88,14 +88,17 @@ scripts/check-linux.sh cheri
 scripts/check-sets.sh
 ```
 
-To keep files between runs, give the guest a directory of yours, on `/mnt` or where
-you say, and with `:ro` only to read:
+The page keeps `/home` in the browser between runs, and in Chromium its "files" menu can
+give the guest a folder of yours ([docs/browser-files.md](docs/browser-files.md)). From the
+command line, give it a directory on `/mnt` or where you say, and with `:ro` only to read
+([docs/host-files.md](docs/host-files.md)):
 
 ```sh
 target/release/jarvis-run linux --dir target/cheri --mount ~/jarvis-home --mount ~/src:/src:ro
 node web/serve.mjs --mount ~/jarvis-home     # the page
 scripts/check-files.sh            # tests that, on scratch directories
 scripts/check-files.sh firefox
+scripts/check-files.sh home       # what the browser keeps
 ```
 
 `cargo run --release -p jarvis-run --example trace -- target/cheri
@@ -175,8 +178,9 @@ packages.
 The checks are `rust` (`cargo test`), `guest`, `linux` and `cheri` (each kernel
 booted natively and in wasm, by `scripts/check-linux.sh`), `js` and `js-firefox`
 (`scripts/check-js.sh`), `page` and `page-firefox` (`scripts/check-page.sh`), `files` and
-`files-firefox` (`scripts/check-files.sh`), `terminal-firefox`
-(`scripts/check-terminal.sh`), and `sail` (5000 random programs in lockstep).
+`files-firefox`, `store`, `home-firefox` and `folder-chromium`
+(`scripts/check-files.sh`), `terminal-firefox` (`scripts/check-terminal.sh`),
+and `sail` (5000 random programs in lockstep).
 
 In CI:
 

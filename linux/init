@@ -8,6 +8,9 @@ mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t devpts pts /dev/pts
 mount -t tmpfs tmp /tmp
+# There is no clock chip. Whoever started the machine may say what time it was then.
+[ -z "$now" ] || date -s "@$((now + $(cut -d. -f1 /proc/uptime)))" >/dev/null
+unset now
 mount -t tmpfs run /run
 hostname jarvis
 echo root:x:0:0:root:/root:/bin/sh >/etc/passwd
@@ -29,19 +32,30 @@ fi
 
 # What the web page around the machine offers, if there is one: docs/embedding.md
 mkdir /page && mount -t page page /page 2>/dev/null || rmdir /page
-# Directories of the host, docs/host-files.md. A tag says where, and may say :ro.
-# Caching what is read is safe with our patches, which make the release end in +.
+# Directories of the host, docs/host-files.md. A tag says where, and may say :ro, or
+# :own if nobody but us changes what is there, as in docs/browser-files.md: then names
+# and attributes are cached too (3). Caching what is read is safe with our patches,
+# which make the release end in +.
 case $(uname -r) in *+) cache=readahead ;; *) cache=none ;; esac
 for t in /sys/bus/virtio/drivers/9pnet_virtio/virtio*/mount_tag; do
   [ -e "$t" ] || continue
   tag=$(tr -d '\0' <"$t")
-  dir=${tag%:ro}
-  mode=rw; [ "$dir" = "$tag" ] || mode=ro
+  mode=rw how=$cache
+  case $tag in
+    *:ro) mode=ro dir=${tag%:ro} ;;
+    *:own) dir=${tag%:own}; [ $cache = none ] || how=3 ;;
+    *) dir=$tag ;;
+  esac
   mkdir -p "$dir"
-  mount -t 9p -o "$mode,trans=virtio,cache=${p9cache:-$cache},msize=131072" "$tag" "$dir"
+  mount -t 9p -o "$mode,trans=virtio,cache=${p9cache:-$how},msize=131072" "$tag" "$dir"
 done
 
 export HOME=/root PATH=/usr/bin:/usr/sbin:/bin:/sbin:/page/bin TERM=${TERM:-vt100}
+# A shell starts where files are kept, if that is there.
+if grep -q " /home 9p rw" /proc/mounts; then
+  export HOME=/home
+  sed -i s,:/root:,:/home:, /etc/passwd
+fi
 cd
 echo "$(uname -srm), up $(cut -d' ' -f1 /proc/uptime)s"
 # The console that the kernel was told to use: ttyS0, or hvc0 in the page.

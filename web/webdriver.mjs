@@ -1,5 +1,6 @@
-// Serves the page and opens it in a real Firefox, for tests, by WebDriver. Needs
-// geckodriver on PATH, and Firefox where it looks for it, or in $FIREFOX.
+// Serves the page and opens it in a real browser, for tests, by WebDriver. Needs
+// geckodriver on PATH, and Firefox where it looks for it, or in $FIREFOX. Or, if
+// $CHROMIUM says where one is, chromedriver on PATH. $CHROMIUM_FLAGS are more for it.
 import { spawn } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 
@@ -37,21 +38,27 @@ export class Browser {
    * @param {object} o
    * @param {string[]} [o.mounts] directories, as for web/serve.mjs
    * @param {object} [o.prefs] for Firefox
+   * @param {string[]} [o.args] for Chromium
+   * @param {boolean} [o.headless]
    */
-  static async launch({ dir, terminal = "target/terminal", mounts = [], prefs = {} }) {
+  static async launch({ dir, terminal = "target/terminal", mounts = [], prefs = {}, args = [], headless = true }) {
     const b = new Browser();
     const server = new URL("serve.mjs", import.meta.url).pathname;
     const [, url] = await start("node", [server, "--port", "0", "--dir", dir, "--terminal", terminal, ...mounts.flatMap((m) => ["--mount", m])], /(http:\S+)\//);
     b.#url = url.replace("localhost", "127.0.0.1");
-    const driver = spawn("geckodriver", ["--port", String(b.#port), "--log", "fatal"], { stdio: ["ignore", "ignore", "inherit"] });
+    const { CHROMIUM, CHROMIUM_FLAGS, FIREFOX } = process.env;
+    const [program, options] = CHROMIUM ? ["chromedriver", [`--port=${b.#port}`, "--log-level=OFF"]] : ["geckodriver", ["--port", String(b.#port), "--log", "fatal"]];
+    const driver = spawn(program, options, { stdio: ["ignore", "ignore", "inherit"] });
     driver.on("error", () => {}); // said below
     kids.push(driver);
     for (let i = 0; !(await b.#wd("GET", "/status").catch(() => false)); i++) {
-      if (i === 100) throw new Error("geckodriver does not answer. Is it on PATH?");
+      if (i === 100) throw new Error(`${program} does not answer. Is it on PATH?`);
       await new Promise((r) => setTimeout(r, 100));
     }
-    const options = { args: ["-headless", "--width=1100", "--height=760"], prefs, ...(process.env.FIREFOX && { binary: process.env.FIREFOX }) };
-    const s = await b.#wd("POST", "/session", { capabilities: { alwaysMatch: { browserName: "firefox", "moz:firefoxOptions": options } } });
+    const wanted = CHROMIUM
+      ? { "goog:chromeOptions": { binary: CHROMIUM, args: [...(headless ? ["--headless=new"] : []), "--window-size=1100,860", "--no-first-run", ...(process.getuid() === 0 ? ["--no-sandbox"] : []), ...(CHROMIUM_FLAGS?.split(" ") ?? []), ...args] } }
+      : { browserName: "firefox", "moz:firefoxOptions": { args: [...(headless ? ["-headless"] : []), "--width=1100", "--height=760"], prefs, ...(FIREFOX && { binary: FIREFOX }) } };
+    const s = await b.#wd("POST", "/session", { capabilities: { alwaysMatch: wanted } });
     b.#session = `/session/${s.sessionId}`;
     b.name = `${s.capabilities.browserName} ${s.capabilities.browserVersion}`;
     return b;
@@ -68,17 +75,40 @@ export class Browser {
   }
 
   open(path) {
-    return this.#wd("POST", `${this.#session}/url`, { url: this.#url + path });
+    return this.#wd("POST", `${this.#session}/url`, { url: path.startsWith("/") ? this.#url + path : path });
   }
   /** Runs the body of a function in the page. It may return a promise. */
   js(script, ...args) {
     return this.#wd("POST", `${this.#session}/execute/sync`, { script, args });
+  }
+  /** Opens another tab and goes there, or goes to one, or closes this one. */
+  async tab(which) {
+    if (!which) which = (await this.#wd("POST", `${this.#session}/window/new`, { type: "tab" })).handle;
+    if (which === "close") await this.#wd("DELETE", `${this.#session}/window`);
+    else await this.#wd("POST", `${this.#session}/window`, { handle: which });
+    return which;
+  }
+  get thisTab() {
+    return this.#wd("GET", `${this.#session}/window`);
   }
   /** Presses keys, wherever the focus is, with some held down. */
   keys(text, ...held) {
     const press = [...text].flatMap((value) => [{ type: "keyDown", value }, { type: "keyUp", value }]);
     const mods = (type) => held.map((k) => ({ type, value: KEY[k] }));
     return this.#act({ type: "key", actions: [...mods("keyDown"), ...press, ...mods("keyUp")] });
+  }
+  /** Says yes to what the page asks with confirm(). */
+  accept() {
+    return this.#wd("POST", `${this.#session}/alert/accept`, {});
+  }
+  /** Clicks on an element, given by an expression in the page. */
+  async click(element) {
+    const e = await this.js(`return ${element}`);
+    await this.#wd("POST", `${this.#session}/element/${Object.values(e)[0]}/click`, {});
+  }
+  /** Runs a script in every page before its own. Only in Chromium. */
+  preload(source) {
+    return this.#wd("POST", `${this.#session}/goog/cdp/execute`, { cmd: "Page.addScriptToEvaluateOnNewDocument", params: { source } });
   }
   /** Drags the mouse from one point of the page to another. */
   drag([x0, y0], [x1, y1]) {

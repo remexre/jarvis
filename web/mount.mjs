@@ -1,5 +1,6 @@
 // Where the guest's mounts come from. A mount is an object with a `tag`, which is the
-// path that the guest mounts it on, with ":ro" after it if it is read-only, and
+// path that the guest mounts it on, with ":ro" after it if it is read-only, or ":own"
+// if only this guest changes what is in it, and
 // `request(message)`, which returns a promise of the answer to a 9P2000.L message.
 // docs/host-files.md has the rest.
 

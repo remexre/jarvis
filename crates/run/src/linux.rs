@@ -26,7 +26,7 @@ use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Kernel arguments. web/run-linux.mjs has the same.
 const BOOTARGS: &str = "console=ttyS0 earlycon=sbi panic=-1";
@@ -128,7 +128,10 @@ pub fn main(mut args: impl Iterator<Item = String>) -> i32 {
         lines: std::fs::read_to_string(&f).expect("--type FILE").lines().map(String::from).collect(),
         tail: vec![],
     });
-    let bootargs = format!("{BOOTARGS} {append}");
+    // For linux/init, unless every run should be the same.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let now = if counted { String::new() } else { format!(" now={now}") };
+    let bootargs = format!("{BOOTARGS}{now} {append}");
     let (firmware, kernel, initrd) = (read("fw_dynamic.bin"), read("Image"), read("rootfs.cpio"));
     if own_disks {
         let own = std::fs::read_dir(format!("{dir}/disks")).into_iter().flatten().flatten();
