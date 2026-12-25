@@ -105,10 +105,10 @@ index 0d37de0b045bd2bc5f52805aa9acc71eacc01a33..f596b38ccd28a16e5dc4b92f05b0726e
 +
  typedef union __riscv_mc_fp_state elf_fpregset_t;
 diff --git a/arch/riscv32/crt_arch.h b/arch/riscv32/crt_arch.h
-index 6b93fcfd1264463e6560a63b40050ffcdbd134e9..665a39ab67b37112d6b4ae10821a86d8ae4cc56e 100644
+index 6b93fcfd1264463e6560a63b40050ffcdbd134e9..2be68c990542eaa60c88c1f1d8d0e2bc0dfb4a8d 100644
 --- a/arch/riscv32/crt_arch.h
 +++ b/arch/riscv32/crt_arch.h
-@@ -1,3 +1,122 @@
+@@ -1,3 +1,124 @@
 +#ifdef __CHERI_PURE_CAPABILITY__
 +
 +#ifndef SHARED
@@ -185,10 +185,13 @@ index 6b93fcfd1264463e6560a63b40050ffcdbd134e9..665a39ab67b37112d6b4ae10821a86d8
 +#ifndef SHARED
 +
 +/*
++ * The global offset table holds nothing until this is done, so it must not be
++ * used here.
++ *
 + * The dummy argument allows the call above to re-use existing values
 + * in a1-a3 without moving them.
 + */
-+void
++__attribute__((nocaprelocs)) void
 +__cheri_init_static(int dummy, char **argv, char **envp, auxv_entry *auxv)
 +{
 +	void *rw = NULL, *rx = NULL;
@@ -223,7 +226,6 @@ index 6b93fcfd1264463e6560a63b40050ffcdbd134e9..665a39ab67b37112d6b4ae10821a86d8
 +	}
 +
 +	cheri_init_globals_3(rw, rx, rx);
-+	cheri_init_globals_cbuildcap(rw, rx, rx);
 +}
 +#endif
 +
@@ -231,7 +233,7 @@ index 6b93fcfd1264463e6560a63b40050ffcdbd134e9..665a39ab67b37112d6b4ae10821a86d8
  __asm__(
  ".section .sdata,\"aw\"\n"
  ".text\n"
-@@ -17,3 +136,4 @@ START ":\n"
+@@ -17,3 +138,4 @@ START ":\n"
  "andi sp, sp, -16\n\t"
  "tail " START "_c"
  );
@@ -410,6 +412,76 @@ index 2f0c41cfb987b3a48fa8b8bc2b4aa04c2b9cb4a5..7076a9f403a64b02edb0ce7b64d903f4
  		struct {
  			pid_t si_pid;
  			uid_t si_uid;
+diff --git a/include/sys/cheri.h b/include/sys/cheri.h
+index 93b643f5c71caced27200d6a39b0e884dadab81a..4b724e413d02b36e8db72744844cf3c82c730525 100644
+--- a/include/sys/cheri.h
++++ b/include/sys/cheri.h
+@@ -1,7 +1,7 @@
+ #ifndef _SYS_CHERI_H
+ #define _SYS_CHERI_H
+ 
+-#if defined(__riscv_zcheripurecap)
++#if defined(__riscv_zcheripurecap) || defined(__riscv_y)
+ #ifdef __CHERI_BW_CAP_PERMISSION_CAPABILITY__
+ #define CHERI_PERM_SW_VMEM    (1U << 16)
+ #else
+diff --git a/ldso/dlstart.c b/ldso/dlstart.c
+index b22e42c8a11f099902da914c10dee111caffde1e..0f9fbd4454762f5c2a45f01292e3c6214d8b957a 100644
+--- a/ldso/dlstart.c
++++ b/ldso/dlstart.c
+@@ -231,7 +231,7 @@ hidden void _dlstart_c(uintptr_t *sp, size_t *dynv_raw)
+ 	stage2_func dls2;
+ 	GETFUNCSYM(&dls2, __dls2, base+DYN_VAL(dyn[DT_PLTGOT]));
+ #if defined(__CHERI_PURE_CAPABILITY__)
+-#if !defined(__riscv_zcheripurecap)
++#if !defined(__riscv_zcheripurecap) && !defined(__riscv_y)
+ 	/* Already sealed in the zcheripurecap case. */
+ 	dls2 = __builtin_cheri_seal_entry(dls2);
+ #endif
+diff --git a/ldso/dynlink.c b/ldso/dynlink.c
+index ccf7bfc781317b7a6cefe5e6733c4fb49470b43c..67f129ac1731d2dc41804522195bb4b45a17f51a 100644
+--- a/ldso/dynlink.c
++++ b/ldso/dynlink.c
+@@ -604,7 +604,7 @@ static void do_relocs(struct dso *dso, size_t *rel, size_t rel_size, size_t stri
+ 					cap = __builtin_cheri_perms_and(cap_rx, 0);
+ 				} else if (ELF64_ST_TYPE(def.sym->st_info) == STT_FUNC) {
+ 					cap = __builtin_cheri_perms_and(cap_rx,
+-#if defined(__riscv_zcheripurecap)
++#if defined(__riscv_zcheripurecap) || defined(__riscv_y)
+ 						EXEC_CAP_PERMS | READ_CAP_PERMS);
+ #else
+ 						__CHERI_CAP_PERMISSION_GLOBAL__ | EXEC_CAP_PERMS | READ_CAP_PERMS);
+@@ -612,7 +612,7 @@ static void do_relocs(struct dso *dso, size_t *rel, size_t rel_size, size_t stri
+ 					cap = __builtin_cheri_seal_entry(cap + addend);
+ 				} else if (is_sym_in_writable_segment(def.dso, def.sym)) {
+ 					cap = __builtin_cheri_perms_and(cap_rw,
+-#if defined(__riscv_zcheripurecap)
++#if defined(__riscv_zcheripurecap) || defined(__riscv_y)
+ 					        READ_CAP_PERMS | WRITE_CAP_PERMS);
+ #else
+ 						__CHERI_CAP_PERMISSION_GLOBAL__ | READ_CAP_PERMS | WRITE_CAP_PERMS);
+@@ -622,7 +622,7 @@ static void do_relocs(struct dso *dso, size_t *rel, size_t rel_size, size_t stri
+ 					cap += addend;
+ 				} else {
+ 					cap = __builtin_cheri_perms_and(cap_rx,
+-#if defined(__riscv_zcheripurecap)
++#if defined(__riscv_zcheripurecap) || defined(__riscv_y)
+ 					        READ_CAP_PERMS);
+ #else
+ 						__CHERI_CAP_PERMISSION_GLOBAL__ | READ_CAP_PERMS);
+diff --git a/src/include/cheri_helpers.h b/src/include/cheri_helpers.h
+index 490ce007ead66277e1b1715bf59dbccbb57e90f5..aae593b49b2b4175fd82daa3f5d8113afafcca3e 100644
+--- a/src/include/cheri_helpers.h
++++ b/src/include/cheri_helpers.h
+@@ -31,7 +31,7 @@ inline void *restrict_bounds_to_tail(void *cap) {
+ #define MUSL_CAP_PROT_SEM (READ_CAP_PERMS | WRITE_CAP_PERMS | ROOT_CAP_PERMS)
+ #define MUSL_CAP_PROT_NONE (0)
+ 
+-#if defined(__riscv_zcheripurecap)
++#if defined(__riscv_zcheripurecap) || defined(__riscv_y)
+ #ifdef __CHERI_BW_CAP_PERMISSION_CAPABILITY__
+ #define __CHERI_CAP_PERMISSION_USER0__	(1u << 16)
+ #define __CHERI_CAP_PERMISSION_USER1__	(1u << 17)
 diff --git a/src/internal/atomic_builtins.h b/src/internal/atomic_builtins.h
 index 2ba52d9dc87dbb9fe5fcb5640b41713259cd2323..736b9aecc9ea7cf090069d99e54ad5e154a472f0 100644
 --- a/src/internal/atomic_builtins.h
@@ -456,6 +528,99 @@ index 2ba52d9dc87dbb9fe5fcb5640b41713259cd2323..736b9aecc9ea7cf090069d99e54ad5e1
  
  #define a_barrier a_barrier
  static inline void a_barrier() {
+diff --git a/src/internal/cap_perms.h b/src/internal/cap_perms.h
+index c5065a620e527615c268635175ee36d68c2c23b9..3da21837989f9cb71062b5da97424961b86dd5fa 100644
+--- a/src/internal/cap_perms.h
++++ b/src/internal/cap_perms.h
+@@ -2,7 +2,7 @@
+ #define CHERI_CAP_PERMS_DEFINITIONS
+ 
+ #ifndef __CHERI_CAP_PERMISSION_VMEM__
+-#if defined(__riscv_zcheripurecap)
++#if defined(__riscv_zcheripurecap) || defined(__riscv_y)
+ #ifdef __CHERI_BW_CAP_PERMISSION_CAPABILITY__
+ #define __CHERI_CAP_PERMISSION_VMEM__ (1U << 16)
+ #else
+@@ -22,7 +22,7 @@
+ /**
+  * ROOT_CAP_PERMS
+  */
+-#if defined(__riscv_zcheripurecap)
++#if defined(__riscv_zcheripurecap) || defined(__riscv_y)
+ #define ROOT_CAP_PERMS (__CHERI_CAP_PERMISSION_VMEM__)
+ #else
+ #define ROOT_CAP_PERMS \
+@@ -33,7 +33,7 @@
+ /**
+  * READ_CAP_PERMS
+  */
+-#if defined(__riscv_zcheripurecap)
++#if defined(__riscv_zcheripurecap) || defined(__riscv_y)
+ 
+ /*
+  * These are masks for acperm. __CHERI_CAP_PERMISSION_CAPABILITY_LEVEL__
+@@ -68,7 +68,7 @@
+ /**
+  * WRITE_CAP_PERMS
+  */
+-#if defined(__riscv_zcheripurecap)
++#if defined(__riscv_zcheripurecap) || defined(__riscv_y)
+ #ifdef __CHERI_BW_CAP_PERMISSION_CAPABILITY__
+ #define WRITE_CAP_PERMS \
+ 	(__CHERI_BW_CAP_PERMISSION_WRITE__ | \
+@@ -90,7 +90,7 @@
+ /**
+  * EXEC_CAP_PERMS
+  */
+-#if defined(__riscv_zcheripurecap)
++#if defined(__riscv_zcheripurecap) || defined(__riscv_y)
+ #ifdef __CHERI_BW_CAP_PERMISSION_CAPABILITY__
+ #define EXEC_CAP_PERMS \
+ 	(__CHERI_BW_CAP_PERMISSION_EXECUTE__ | \
+diff --git a/src/internal/caprelocs.h b/src/internal/caprelocs.h
+index af70504355ea4de4595734deb7a10de86fb18807..e5b4e50aec0ef23123303d017c44d98b9a6e0efe 100644
+--- a/src/internal/caprelocs.h
++++ b/src/internal/caprelocs.h
+@@ -1,7 +1,7 @@
+ #include <elf.h>
+ 
+ #if defined(__CHERI_PURE_CAPABILITY__)
+-#if defined(__riscv_zcheripurecap)
++#if defined(__riscv_zcheripurecap) || defined(__riscv_y)
+ 
+ #include "cheri_init_globals.h"
+ 
+@@ -67,7 +67,7 @@
+ 
+ #define CHERI_CAP(cap, addr) __builtin_cheri_address_set((cap), (addr))
+ 
+-#ifdef __riscv_zcheripurecap
++#if defined(__riscv_zcheripurecap) || defined(__riscv_y)
+ 
+ /* R_RISCV_CHERI_RELATIVE generated with --local-caprelocs=elf */
+ static inline void
+diff --git a/src/malloc/mallocng/meta.h b/src/malloc/mallocng/meta.h
+index 84022276cb6606a5b77055682fc6136971fc0a2f..109eb428f5c70a20f3f20b208acd09c4e7fc6bcb 100644
+--- a/src/malloc/mallocng/meta.h
++++ b/src/malloc/mallocng/meta.h
+@@ -99,7 +99,7 @@ void __free_slot(struct meta *g, int idx);
+ 
+ #ifdef __CHERI_PURE_CAPABILITY__
+ static const unsigned long USER_PTR_PERMS_REMOVED =
+-#ifdef __riscv_zcheripurecap
++#if defined(__riscv_zcheripurecap) || defined(__riscv_y)
+ #ifdef __CHERI_BW_CAP_PERMISSION_CAPABILITY__
+ 	__CHERI_BW_CAP_PERMISSION_ACCESS_SYSTEM_REGISTERS__ |
+ 	__CHERI_BW_CAP_PERMISSION_EXECUTE__;
+@@ -138,7 +138,7 @@ static inline void *expand_bounds(void *p) {
+ 
+ static inline void *restrict_user_ptr(void *p, size_t len) {
+ 	return __builtin_cheri_perms_and(__builtin_cheri_bounds_set(p, len),
+-#ifdef __riscv_zcheripurecap
++#if defined(__riscv_zcheripurecap) || defined(__riscv_y)
+ 		READ_CAP_PERMS | WRITE_CAP_PERMS);
+ #else
+ 		__CHERI_CAP_PERMISSION_GLOBAL__ | READ_CAP_PERMS | WRITE_CAP_PERMS);
 diff --git a/src/malloc/riscv32/lite_malloc.c b/src/malloc/riscv32/lite_malloc.c
 new file mode 100644
 index 0000000000000000000000000000000000000000..2448c20cb274e30ba9267a4a37be008bfda9f973
@@ -662,6 +827,179 @@ index c1caeab10409163eab1ddab459cb314a1188213a..00000000000000000000000000000000
 -
 -.hidden __sigsetjmp_tail
 -	tail __sigsetjmp_tail
+diff --git a/src/stdio/strfcap.c b/src/stdio/strfcap.c
+index 7b4d5e02776fdf3313f911cf8f325d7fd1592e48..1f850f1ecf49da5cf4747674ed97cba2983539b4 100644
+--- a/src/stdio/strfcap.c
++++ b/src/stdio/strfcap.c
+@@ -112,7 +112,7 @@ static char* write_attributes_to_buf(char* buf, char* buf_end, bool capsentry, b
+ 	return buf;
+ }
+ 
+-#if defined(__riscv_zcheripurecap) && !defined(__CHERI_BW_CAP_PERMISSION_CAPABILITY__)
++#if (defined(__riscv_zcheripurecap) || defined(__riscv_y)) && !defined(__CHERI_BW_CAP_PERMISSION_CAPABILITY__)
+ static const struct perm {
+ 	size_t mask;
+ 	const char set[2], unset[2];
+@@ -137,7 +137,7 @@ static const struct perm {
+ static size_t permissions_str_len(size_t perms)
+ {
+ 	size_t len = 0;
+-#if defined(__riscv_zcheripurecap)
++#if defined(__riscv_zcheripurecap) || defined(__riscv_y)
+ #ifdef __CHERI_BW_CAP_PERMISSION_CAPABILITY__
+ 	if ((perms & (__CHERI_BW_CAP_PERMISSION_WRITE__
+ 		      |  __CHERI_BW_CAP_PERMISSION_CAPABILITY__))
+@@ -171,7 +171,7 @@ static size_t permissions_str_len(size_t perms)
+ //Write capability permissions to string
+ static char* write_permissions_to_buf(char* buf, char* buf_end, size_t perms)
+ {
+-#if defined(__riscv_zcheripurecap)
++#if defined(__riscv_zcheripurecap) || defined(__riscv_y)
+ #ifdef __CHERI_BW_CAP_PERMISSION_CAPABILITY__
+ 	if ((perms & (__CHERI_BW_CAP_PERMISSION_WRITE__
+ 		      |  __CHERI_BW_CAP_PERMISSION_CAPABILITY__))
+@@ -224,7 +224,7 @@ static size_t spec_str_length_by_type(char type, size_t base, const void* cap)
+ 	bool cap_tag = __builtin_cheri_tag_get(cap);
+ 	bool cap_null_derived = !cap_tag && __builtin_cheri_equal_exact(cap, (uintcap_t)(ptraddr_t)cap);
+ 	bool cap_sealed = __builtin_cheri_sealed_get(cap);
+-#if defined(__riscv_zcheripurecap)
++#if defined(__riscv_zcheripurecap) || defined(__riscv_y)
+ #ifdef __CHERI_BW_CAP_PERMISSION_EXECUTE__
+ 	bool cap_sentry = cap_sealed && (cap_perms & __CHERI_BW_CAP_PERMISSION_EXECUTE__);
+ #else
+@@ -351,7 +351,7 @@ ssize_t strfcap(char *restrict buf, size_t maxsize, const char *restrict format,
+ 	bool cap_tag = __builtin_cheri_tag_get(cap);
+ 	bool cap_null_derived = !cap_tag && __builtin_cheri_equal_exact(cap, (uintcap_t)(ptraddr_t)cap);
+ 	bool cap_sealed = __builtin_cheri_sealed_get(cap);
+-#if defined(__riscv_zcheripurecap)
++#if defined(__riscv_zcheripurecap) || defined(__riscv_y)
+ #ifdef __CHERI_BW_CAP_PERMISSION_EXECUTE__
+ 	bool cap_sentry = cap_sealed && (cap_perms & __CHERI_BW_CAP_PERMISSION_EXECUTE__);
+ #else
+diff --git a/src/stdio/vfprintf.c b/src/stdio/vfprintf.c
+index 932637b408169d282c5c04130ba991eccf0f09f7..b7c8e938496fc98d1b13cc2eb0e6e1b43b38aa92 100644
+--- a/src/stdio/vfprintf.c
++++ b/src/stdio/vfprintf.c
+@@ -484,7 +484,7 @@ static int fmt_cap(FILE *f, const void *cap, unsigned fmt) {
+ 		*--z = 'i';
+ 	}
+ 
+-#if !defined(__riscv_zcheripurecap)
++#if !defined(__riscv_zcheripurecap) && !defined(__riscv_y)
+ 	if (fmt) {
+ 		if (!(perms & __CHERI_CAP_PERMISSION_GLOBAL__)) {
+ #if 0
+@@ -505,7 +505,7 @@ static int fmt_cap(FILE *f, const void *cap, unsigned fmt) {
+ 	}
+ #endif
+ 
+-#if defined(__riscv_zcheripurecap)
++#if defined(__riscv_zcheripurecap) || defined(__riscv_y)
+ 	if (!tag || is_sealed) {
+ #else
+ 	if (!tag || is_sealed || (fmt && !(perms & __CHERI_CAP_PERMISSION_GLOBAL__))) {
+@@ -541,7 +541,7 @@ static int fmt_cap(FILE *f, const void *cap, unsigned fmt) {
+ 	 * be chained together.
+ 	 */
+ 	if (fmt) {
+-#if defined(__riscv_zcheripurecap)
++#if defined(__riscv_zcheripurecap) || defined(__riscv_y)
+ #ifdef __CHERI_BW_CAP_PERMISSION_ACCESS_SYSTEM_REGISTERS__
+ 		if (perms & __CHERI_BW_CAP_PERMISSION_ACCESS_SYSTEM_REGISTERS__)
+ #else
+@@ -605,7 +605,7 @@ static int fmt_cap(FILE *f, const void *cap, unsigned fmt) {
+ 
+ 	/* Permissions */
+ 	unsigned perms_macros[] =  {
+-#if defined(__riscv_zcheripurecap)
++#if defined(__riscv_zcheripurecap) || defined(__riscv_y)
+ #ifdef __CHERI_BW_CAP_PERMISSION_CAPABILITY__
+ 				    __CHERI_BW_CAP_PERMISSION_CAPABILITY__ | __CHERI_BW_CAP_PERMISSION_WRITE__,
+ 				    __CHERI_BW_CAP_PERMISSION_CAPABILITY__ | __CHERI_BW_CAP_PERMISSION_READ__,
+diff --git a/src/string/riscv32/memcpy.c b/src/string/riscv32/memcpy.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..95f173cd3626e464490df3972edf24625400968a
+--- /dev/null
++++ b/src/string/riscv32/memcpy.c
+@@ -0,0 +1,36 @@
++#include <string.h>
++#include <stdint.h>
++
++#ifdef __CHERI_PURE_CAPABILITY__
++/*
++ * Capabilities, tags included, survive a copy between places that are equally
++ * aligned. Whole capability-sized words go through capability registers.
++ */
++typedef uintptr_t __attribute__((__may_alias__)) word;
++#define WS sizeof(word)
++
++void *memcpy(void *restrict dest, const void *restrict src, size_t n)
++{
++	unsigned char *d = dest;
++	const unsigned char *s = src;
++
++	if (((size_t)d ^ (size_t)s) % WS == 0) {
++		for (; (size_t)d % WS && n; n--) *d++ = *s++;
++		for (; n>=4*WS; s+=4*WS, d+=4*WS, n-=4*WS) {
++			word a = ((const word *)s)[0], b = ((const word *)s)[1];
++			word c = ((const word *)s)[2], e = ((const word *)s)[3];
++			((word *)d)[0] = a; ((word *)d)[1] = b;
++			((word *)d)[2] = c; ((word *)d)[3] = e;
++		}
++		for (; n>=WS; s+=WS, d+=WS, n-=WS) *(word *)d = *(const word *)s;
++	} else if (((size_t)d ^ (size_t)s) % 4 == 0) {
++		typedef uint32_t __attribute__((__may_alias__)) u32;
++		for (; (size_t)d % 4 && n; n--) *d++ = *s++;
++		for (; n>=4; s+=4, d+=4, n-=4) *(u32 *)d = *(const u32 *)s;
++	}
++	for (; n; n--) *d++ = *s++;
++	return dest;
++}
++#else
++#include "../memcpy.c"
++#endif
+diff --git a/src/string/riscv32/memmove.c b/src/string/riscv32/memmove.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..e812764ae383df9cad83fa5bfceb303a9a2d7f38
+--- /dev/null
++++ b/src/string/riscv32/memmove.c
+@@ -0,0 +1,36 @@
++#include <string.h>
++#include <stdint.h>
++
++#ifdef __CHERI_PURE_CAPABILITY__
++typedef uintptr_t __attribute__((__may_alias__)) word;
++#define WS sizeof(word)
++
++/* Keeps capabilities as memcpy does. */
++void *memmove(void *dest, const void *src, size_t n)
++{
++	unsigned char *d = dest;
++	const unsigned char *s = src;
++
++	if ((size_t)d == (size_t)s) return dest;
++	/* memcpy goes forward and loads each block before it stores it, but only
++	 * whole blocks: stay clear of it when the two overlap. */
++	if ((size_t)s - (size_t)d - n <= -2*n) return memcpy(d, s, n);
++
++	if ((size_t)d < (size_t)s) {
++		if (((size_t)d ^ (size_t)s) % WS == 0) {
++			for (; (size_t)d % WS && n; n--) *d++ = *s++;
++			for (; n>=WS; s+=WS, d+=WS, n-=WS) *(word *)d = *(const word *)s;
++		}
++		for (; n; n--) *d++ = *s++;
++	} else {
++		if (((size_t)d ^ (size_t)s) % WS == 0) {
++			for (; ((size_t)d+n) % WS && n; n--) d[n-1] = s[n-1];
++			for (; n>=WS; n-=WS) *(word *)(d+n-WS) = *(const word *)(s+n-WS);
++		}
++		for (; n; n--) d[n-1] = s[n-1];
++	}
++	return dest;
++}
++#else
++#include "../memmove.c"
++#endif
 diff --git a/src/thread/riscv32/__set_thread_area.S b/src/thread/riscv32/__set_thread_area.S
 new file mode 100644
 index 0000000000000000000000000000000000000000..fb804f41a16e3bc07e988ef28a6e51c923025d5c
@@ -926,3 +1264,68 @@ index 079d1ba01646b2b0cb638419ef07c3bb329e80d6..00000000000000000000000000000000
 -	ret
 -__cp_cancel:
 -	tail __cancel
+diff --git a/src/time/timer_gettime.c b/src/time/timer_gettime.c
+index f87ed613348f7847ea57339d0ecd32c240fc8b72..d2d3cd03aef6e3e617a3afde269f52df4dcc7329 100644
+--- a/src/time/timer_gettime.c
++++ b/src/time/timer_gettime.c
+@@ -2,6 +2,12 @@
+ #include <limits.h>
+ #include "pthread_impl.h"
+ 
++#ifdef __CHERI_PURE_CAPABILITY__
++#define TIMER_ID(t) timer
++#else
++#define TIMER_ID(t) (t)
++#endif
++
+ int timer_gettime(timer_t t, struct itimerspec *val)
+ {
+ #ifdef __CHERI_PURE_CAPABILITY__
+@@ -25,11 +31,11 @@ int timer_gettime(timer_t t, struct itimerspec *val)
+ #ifdef SYS_timer_gettime64
+ 	int r = -ENOSYS;
+ 	if (sizeof(time_t) > 4)
+-		r = __syscall(SYS_timer_gettime64, t, val);
++		r = __syscall(SYS_timer_gettime64, TIMER_ID(t), val);
+ 	if (SYS_timer_gettime == SYS_timer_gettime64 || r!=-ENOSYS)
+ 		return __syscall_ret(r);
+ 	long val32[4];
+-	r = __syscall(SYS_timer_gettime, t, val32);
++	r = __syscall(SYS_timer_gettime, TIMER_ID(t), val32);
+ 	if (!r) {
+ 		val->it_interval.tv_sec = val32[0];
+ 		val->it_interval.tv_nsec = val32[1];
+diff --git a/src/time/timer_settime.c b/src/time/timer_settime.c
+index 78b6c4f1b49dd950cc2fb3284de118fa7cf4d063..e83ac876c26ff3e964219a60e5ee537d241e0645 100644
+--- a/src/time/timer_settime.c
++++ b/src/time/timer_settime.c
+@@ -2,6 +2,12 @@
+ #include <limits.h>
+ #include "pthread_impl.h"
+ 
++#ifdef __CHERI_PURE_CAPABILITY__
++#define TIMER_ID(t) timer
++#else
++#define TIMER_ID(t) (t)
++#endif
++
+ #define IS32BIT(x) !((x)+0x80000000ULL>>32)
+ 
+ int timer_settime(timer_t t, int flags, const struct itimerspec *restrict val, struct itimerspec *restrict old)
+@@ -30,14 +36,14 @@ int timer_settime(timer_t t, int flags, const struct itimerspec *restrict val, s
+ 	int r = -ENOSYS;
+ 	if (SYS_timer_settime == SYS_timer_settime64
+ 	    || !IS32BIT(is) || !IS32BIT(vs) || (sizeof(time_t)>4 && old))
+-		r = __syscall(SYS_timer_settime64, t, flags,
++		r = __syscall(SYS_timer_settime64, TIMER_ID(t), flags,
+ 			((long long[]){is, ins, vs, vns}), old);
+ 	if (SYS_timer_settime == SYS_timer_settime64 || r!=-ENOSYS)
+ 		return __syscall_ret(r);
+ 	if (!IS32BIT(is) || !IS32BIT(vs))
+ 		return __syscall_ret(-ENOTSUP);
+ 	long old32[4];
+-	r = __syscall(SYS_timer_settime, t, flags,
++	r = __syscall(SYS_timer_settime, TIMER_ID(t), flags,
+ 		((long[]){is, ins, vs, vns}), old32);
+ 	if (!r && old) {
+ 		old->it_interval.tv_sec = old32[0];

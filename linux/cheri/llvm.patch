@@ -1,3 +1,18 @@
+diff --git a/llvm/lib/CodeGen/SelectionDAG/LegalizeIntegerTypes.cpp b/llvm/lib/CodeGen/SelectionDAG/LegalizeIntegerTypes.cpp
+index 6308e0c2292e924680191c985372925c992b9fee..e3ba5d549fc35b87ee6a6f2e2b9d8295ecaeb3ab 100644
+--- a/llvm/lib/CodeGen/SelectionDAG/LegalizeIntegerTypes.cpp
++++ b/llvm/lib/CodeGen/SelectionDAG/LegalizeIntegerTypes.cpp
+@@ -4862,7 +4862,9 @@ void DAGTypeLegalizer::ExpandIntRes_ShiftThroughStack(SDNode *N, SDValue &Lo,
+   Align StackAlign = DAG.getReducedAlign(StackSlotVT, /*UseABI=*/false);
+   SDValue StackPtr =
+       DAG.CreateStackTemporary(StackSlotVT.getStoreSize(), StackAlign);
+-  EVT PtrTy = StackPtr.getValueType();
++  // The type of an offset from the slot, which is not a capability.
++  EVT PtrTy = TLI.getPointerRangeTy(DAG.getDataLayout(),
++                                    DAG.getDataLayout().getAllocaAddrSpace());
+   SDValue Ch = DAG.getEntryNode();
+ 
+   MachinePointerInfo StackPtrInfo = MachinePointerInfo::getFixedStack(
 diff --git a/llvm/lib/CodeGen/SelectionDAG/SelectionDAGBuilder.cpp b/llvm/lib/CodeGen/SelectionDAG/SelectionDAGBuilder.cpp
 index eb2fb65708b0e38db9e90cdd20dc2859d5dc53b0..a6f01e76524da3022ade9778ba088bc2a6e77eaa 100644
 --- a/llvm/lib/CodeGen/SelectionDAG/SelectionDAGBuilder.cpp
@@ -24,3 +39,15 @@ index eb2fb65708b0e38db9e90cdd20dc2859d5dc53b0..a6f01e76524da3022ade9778ba088bc2
      return;
    }
    EVT PtrMemVT =
+diff --git a/llvm/lib/Target/RISCV/RISCVInstrInfoY.td b/llvm/lib/Target/RISCV/RISCVInstrInfoY.td
+index 9a8d8b149471793446dc78b09ef849e7c19bd4df..d9cc6aecd49024ea1c0b755f8beb913fc2256939 100644
+--- a/llvm/lib/Target/RISCV/RISCVInstrInfoY.td
++++ b/llvm/lib/Target/RISCV/RISCVInstrInfoY.td
+@@ -383,6 +383,7 @@ def : PatYgpr<int_cheri_cap_type_get, YTYPER>;
+ // in DAG-to-DAG or similar as != 0.
+ def : PatYgpr<riscv_cap_sealed_get, YTYPER>;
+ def : PatYgpr<int_cheri_cap_high_get, YHIR>;
++def : PatYgpr<int_cheri_cap_copy_from_high, YHIR>;
+ 
+ //
+ // Miscellaneous Instructions to Handle Capability Data

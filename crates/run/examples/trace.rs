@@ -114,7 +114,7 @@ fn main() {
             println!("{done}: {was:?} cause {cause} tval {:#x} at {}", cpu.csr.stval, syms.at(pc.addr));
             continue;
         }
-        let user = matches!(cause, 13 | 15) && cpu.csr.stval < 0x9c00_0000;
+        let user = matches!(cause, 13 | 15) && cpu.csr.stval < 0x9c80_0000;
         let user = user || (cause >= 32 && syms.at(pc.addr).starts_with("__cheri_usercopy"));
         if (usual || user) && !hit {
             continue;
@@ -127,6 +127,15 @@ fn main() {
         println!("pcc  {}\nddc  {}", cap(&cpu, pc), cap(&cpu, cpu.csr.ddc));
         for i in 1..32 {
             println!("{:4} {}  {}", NAMES[i], cap(&cpu, cpu.x[i]), if cpu.x[i].addr > 0x8000_0000 { syms.at(cpu.x[i].addr) } else { String::new() });
+        }
+        for r in [10, 11, 12] {
+            for i in 0..if hit { 6 } else { 0 } {
+                let va = (cpu.x[r].addr & !7).wrapping_add(8 * i);
+                if let Some(off) = walk(&cpu, va).and_then(|pa| cpu.bus.ram.offset(pa, 8)) {
+                    let (bits, tag) = cpu.bus.ram.load_cap(off);
+                    println!("  {} {va:08x}: {:016x} {}", NAMES[r], bits, cap(&cpu, Cap::from_bits(bits, tag)));
+                }
+            }
         }
         for k in nj.saturating_sub(48)..nj {
             let (a, b, d) = jumps[k % 48];
@@ -161,5 +170,17 @@ fn step(cpu: &mut Cpu<Board>, done: u64) {
             }
         }
         cpu.update_irqs();
+    }
+}
+
+/// Where the page tables put `va`.
+fn walk(cpu: &Cpu<Board>, va: u32) -> Option<u32> {
+    let pte = |pa: u32| cpu.bus.ram.offset(pa, 4).map(|o| cpu.bus.ram.load(o, 4));
+    let top = pte((cpu.csr.satp << 12) + (va >> 22) * 4)?;
+    if top & 0xf == 1 {
+        let leaf = pte((top >> 10 << 12) + (va >> 12 & 0x3ff) * 4)?;
+        (leaf & 1 != 0).then_some((leaf >> 10 << 12) + (va & 0xfff))
+    } else {
+        (top & 1 != 0).then_some((top >> 10 << 12) + (va & 0x3f_ffff))
     }
 }

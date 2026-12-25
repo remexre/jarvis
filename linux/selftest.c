@@ -50,6 +50,10 @@ static uint32_t mix(uint32_t x) {
   return x;
 }
 
+#ifdef __CHERI_PURE_CAPABILITY__
+// It makes pointers out of integers. linux/cheri/abitest.c has what applies.
+static void faults(void) {}
+#else
 static void faults(void) {
   catch(SIGSEGV); catch(SIGBUS); catch(SIGILL); catch(SIGTRAP);
   volatile int *null = (int *)16;
@@ -96,6 +100,7 @@ static void faults(void) {
   int s = TRY(__asm__ volatile("lw t0, 0(%0)" :: "r"(q + PAGE - 2) : "t0"));
   check(s == SIGSEGV && got_addr == q + PAGE, "the same with half of it unmapped");
 }
+#endif
 
 static void paging(void) {
   // Far more pages than the TLB holds, touched in a scattered order.

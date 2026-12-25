@@ -1475,6 +1475,28 @@ index d17a897bf2a877afc9f00d96aa55e0b6cf2693c7..146216f724cab7f96a2cf51cb1679bc0
  		else							\
  			__put_user_nocheck(*((type *)(src)),		\
  				(__force __user type *)(dst), err_label);\
+diff --git a/arch/riscv/include/asm/user_ptr.h b/arch/riscv/include/asm/user_ptr.h
+index f3e17385faad9aa8dd1e5fe7b7c2d1880c675433..130995d0a301df60f27f7ef70f657b1d22f32ec0 100644
+--- a/arch/riscv/include/asm/user_ptr.h
++++ b/arch/riscv/include/asm/user_ptr.h
+@@ -21,6 +21,17 @@ user_ptr_perms_t arch_user_ptr_owning_perms_from_prot(int prot, unsigned long vm
+ 	if (prot & PROT_EXEC) {
+ 		if (cheri_perms_get(regs->epc) & CHERI_PERM_SYSTEM_REGS)
+ 			perms |= CHERI_PERM_SYSTEM_REGS;
++#if defined(__riscv_y) && __riscv_xlen == 32
++		/*
++		 * RV32LYA has no execute permission without either W or all of
++		 * R, C and LM. Asking for less would yield data-only pointers.
++		 * The page tables still say what can be read, and nothing but
++		 * the pages' own contents can put a tag in read-only memory.
++		 */
++		if (!(prot & PROT_WRITE))
++			perms |= CHERI_PERM_LOAD | CHERI_PERM_CAP |
++				 CHERI_PERM_MUTABLE_LOAD;
++#endif
+ 	}
+ 
+ 	return perms;
 diff --git a/arch/riscv/include/uapi/asm/elf.h b/arch/riscv/include/uapi/asm/elf.h
 index ea8556f458bac1daad33b36aff7e5dba31c4e221..6a46331060bc824979a0147bf51aabcf4df44541 100644
 --- a/arch/riscv/include/uapi/asm/elf.h
@@ -2024,7 +2046,7 @@ index 1b8d3425c4b88cb152d19cc64b6cacd060eff005..20c845c62835a2713762e665d93b77da
  test_kprobes_c_jalr_addr:
  	c.jalr CREG(a0)
 diff --git a/arch/riscv/kernel/traps.c b/arch/riscv/kernel/traps.c
-index dbdaf9bf712d80cc8c841b19b35e8f97ab5876c2..5a32d29c20dc270407365ba0fabf8e191e857718 100644
+index dbdaf9bf712d80cc8c841b19b35e8f97ab5876c2..ab1ff7b5e46bbf43cef85ee0635032c944d33f48 100644
 --- a/arch/riscv/kernel/traps.c
 +++ b/arch/riscv/kernel/traps.c
 @@ -497,6 +497,41 @@ asmlinkage void handle_bad_stack(struct pt_regs *regs)
@@ -2078,7 +2100,21 @@ index dbdaf9bf712d80cc8c841b19b35e8f97ab5876c2..5a32d29c20dc270407365ba0fabf8e19
  void __always_inline __do_trap_cheri(struct pt_regs *regs, unsigned long xtval2)
  {
  	/* Among other things this handles CHERI faults during usercopy. */
-@@ -566,8 +603,12 @@ void __always_inline __do_trap_cheri(struct pt_regs *regs, unsigned long xtval2)
+@@ -543,11 +580,8 @@ void __always_inline __do_trap_cheri(struct pt_regs *regs, unsigned long xtval2)
+ 			return;
+ 	}
+ 
+-	if (!user_mode(regs) || show_unhandled_signals) {
+-		/*
+-		 * FIXCHERI: For the time being print information about
+-		 * FIXCHERI: most CHERI faults.
+-		 */
++	/* do_trap() reports a fault that user space has no handler for. */
++	if (!user_mode(regs)) {
+ 		pr_err("===== CHERI exception: %#p %pS\n",
+ 		       (void *)regs->epc, (void *)regs->epc);
+ 		pr_err("===== CHERI exception: addr=%#lx xtval2=%#lx (%s, %s)\n",
+@@ -566,8 +600,12 @@ void __always_inline __do_trap_cheri(struct pt_regs *regs, unsigned long xtval2)
  asmlinkage __visible __trap_section
  void do_trap_cheri(struct pt_regs *regs)
  {
@@ -3045,6 +3081,19 @@ index 842f932e2c2bc0bcf587e9260f6ca7899d7ce8dd..b1704e3a8de4cda812cc723ef7fef3c6
  #pragma pack(1)
  #endif
  
+diff --git a/include/linux/futex.h b/include/linux/futex.h
+index 0195ddbde3f3dadd831eee12f20ef390d3f474cf..6d252d6d09e752d243e8a5df5dabb2fdc3843fb4 100644
+--- a/include/linux/futex.h
++++ b/include/linux/futex.h
+@@ -40,7 +40,7 @@ union futex_key {
+ 		u64 mmaddr;
+ 		unsigned long address;
+ 		unsigned int offset;
+-		/* unsigned int node; */
++		unsigned int __node;	/* both.node; keeps mm clear of it */
+ 		struct mm_struct *mm;
+ 	} private;
+ 	struct {
 diff --git a/include/linux/mm.h b/include/linux/mm.h
 index 7abe4310997322fcc030a4c533d80bccc2aadef7..47a966473869fb44ff0233853421b98ce2f527f3 100644
 --- a/include/linux/mm.h

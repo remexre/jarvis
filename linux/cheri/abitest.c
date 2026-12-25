@@ -47,13 +47,13 @@ static void show(const char *what, const void *p) {
 }
 // A system call without libc in between, keeping whole capabilities.
 static intptr_t sys(long n, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f) {
-  register uintptr_t a7 __asm__("a7") = n;
-  register uintptr_t a0 __asm__("a0") = a;
-  register uintptr_t a1 __asm__("a1") = b;
-  register uintptr_t a2 __asm__("a2") = c;
-  register uintptr_t a3 __asm__("a3") = d;
-  register uintptr_t a4 __asm__("a4") = e;
-  register uintptr_t a5 __asm__("a5") = f;
+  register uintptr_t a7 __asm__("ca7") = n;
+  register uintptr_t a0 __asm__("ca0") = a;
+  register uintptr_t a1 __asm__("ca1") = b;
+  register uintptr_t a2 __asm__("ca2") = c;
+  register uintptr_t a3 __asm__("ca3") = d;
+  register uintptr_t a4 __asm__("ca4") = e;
+  register uintptr_t a5 __asm__("ca5") = f;
   __asm__ volatile("ecall" : "+C"(a0) : "C"(a7), "C"(a1), "C"(a2), "C"(a3), "C"(a4), "C"(a5) : "memory");
   return a0;
 }
@@ -139,7 +139,8 @@ static void memory(void) {
   size_t big = 0x101000;
   char *q = map(big, PROT_READ | PROT_WRITE);
   show("mmap 1M+4K", q);
-  check(tag(q) && base(q) == addr(q) && len(q) >= big && len(q) < big + 0x2000, "a large length rounds up");
+  check(tag(q) && base(q) == addr(q) && len(q) == __builtin_cheri_round_representable_length(big),
+        "a large length rounds up to what a capability can bound");
   check(munmap(q, big) == 0, "munmap() by the owner");
   check(munmap(untag(p), PAGE) == -1 && errno == EINVAL, "munmap() needs a valid capability");
   check(munmap(keep(p, ~VMEM), PAGE) == -1 && errno == EINVAL, "with VMEM");
@@ -166,6 +167,13 @@ static void memory(void) {
   check(munmap(moved, 8 * PAGE) == 0 && TRY(*(volatile char *)moved) == SIGSEGV, "gone after munmap()");
 }
 
+// Whether a mapping keeps the tag of a capability stored in it.
+static int report(const char *what, void *volatile *p, void *q) {
+  int s = TRY(p[0] = q), t = !s && tag(p[0]);
+  printf("     %s: %s, perms %x\n", what, s ? "storing a tag faults" : t ? "holds tags" : "drops tags", perms(p) & 0x700ff);
+  return t;
+}
+
 static void tags(void) {
   int fd[2], st;
   void *buf[2] = {&fd, &st}, *out[2] = {&fd, &st};
@@ -173,7 +181,7 @@ static void tags(void) {
   check(write(fd[1], buf, sizeof buf) == 16 && read(fd[0], out, 16) == 16 && addr(out[0]) == addr(&fd)
         && !tag(out[0]) && !tag(out[1]), "tags do not go through a pipe");
   void **m = (void **)map(PAGE, PROT_READ | PROT_WRITE);
-  m[0] = &st; m[1] = main;
+  m[0] = &st; m[1] = (void *)printf;
   pid_t pid = fork();
   if (!pid) {
     int ok = tag(m[0]) && tag(m[1]);
@@ -183,18 +191,16 @@ static void tags(void) {
   m[3] = m[0];
   waitpid(pid, &st, 0);
   check(st == 0 && tag(m[0]) && tag(m[1]) && tag(m[3]), "tags survive fork and copy on write");
-  void **sh = mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-  int s = TRY(sh[0] = &st);
-  printf("     shared anonymous memory: %s, perms %x\n", s ? "storing a tag faults" : tag(sh[0]) ? "holds tags" : "drops tags", perms(sh));
+  void *volatile *sh = mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  report("shared anonymous memory", sh, &st);
   int f = open("/tmp/abi", O_RDWR | O_CREAT | O_TRUNC, 0600);
   if (f < 0 || ftruncate(f, PAGE)) exit(2);
-  void **fs = mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0);
-  s = TRY(fs[0] = &st);
-  printf("     shared file mapping: %s, perms %x\n", s ? "storing a tag faults" : tag(fs[0]) ? "holds tags" : "drops tags", perms(fs));
-  void **fp = mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE, f, 0);
-  s = TRY(fp[0] = &st);
-  printf("     private file mapping: %s, perms %x\n", s ? "storing a tag faults" : tag(fp[0]) ? "holds tags" : "drops tags", perms(fp));
-  check(!(tag(fs) && !s && tag(fs[0]) && !(perms(fs) & C)), "no tags without the C permission");
+  void *volatile *fs = mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0);
+  check(!(perms(fs) & C) && !report("shared file mapping", fs, &st), "a shared file mapping holds no tags");
+  void *volatile *fp = mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE, f, 0);
+  check(perms(fp) & C && report("private file mapping", fp, &st), "a private one does");
+  char *code = mmap(0, PAGE, PROT_READ | PROT_EXEC, MAP_SHARED, f, 0);
+  check(tag(code) && (perms(code) & (R | X)) == (R | X), "PROT_EXEC gives X");
   close(f);
   // Pointers the kernel only keeps come back whole.
   int ep = epoll_create1(0);
@@ -233,7 +239,7 @@ static void signals(void) {
   sa.sa_sigaction = skip;
   sigaction(SIGSEGV, &sa, 0);
   char *q = bound(p, 8);
-  register uintptr_t live __asm__("s2") = P(p);
+  register uintptr_t live __asm__("cs2") = P(p);
   got_code = 0;
   __asm__ volatile(".option push; .option norvc; sb zero, 8(%1); .option pop" : "+C"(live) : "C"(q) : "memory");
   printf("     out of bounds: si_code %d, si_addr %08x\n", got_code, addr(got_addr));
