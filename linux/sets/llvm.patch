@@ -1390,18 +1390,10 @@ index 3fbe436dfafede95d4e0db54a9477a9ca5f9c1c2..0ceae094d0b42da7e1a146c79c1de561
  /// Report that MinSize doesn't fit into this vector's size type. Throws
  /// std::length_error or calls report_fatal_error.
 diff --git a/llvm/lib/Support/Unix/Signals.inc b/llvm/lib/Support/Unix/Signals.inc
-index 0c819f4a399af2edf4cfb12b2fe7a8011a01514a..d436e8ecdc5b422757a7af65417a0d572f5bd899 100644
+index 0c819f4a399af2edf4cfb12b2fe7a8011a01514a..977b97b156518b1cc29cdd466cfe3149c18a54fb 100644
 --- a/llvm/lib/Support/Unix/Signals.inc
 +++ b/llvm/lib/Support/Unix/Signals.inc
-@@ -293,6 +293,7 @@ static void CreateSigAltStack() {}
- #endif
- 
- static void RegisterHandlers() { // Not signal-safe.
-+  if (getenv("NOSIG")) return; // XXX debug
-   // The mutex prevents other threads from registering handlers while we're
-   // doing it. We also have to protect the handlers and their count because
-   // a signal handler could fire while we're registering handlers.
-@@ -417,7 +418,7 @@ static void SignalHandler(int Sig, siginfo_t *Info, void *) {
+@@ -417,7 +417,7 @@ static void SignalHandler(int Sig, siginfo_t *Info, void *) {
      raise(Sig);
  #endif
  
