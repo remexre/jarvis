@@ -188,6 +188,12 @@ let handleOf;
 let channel;
 const PERMISSIONS = { W: 1, LM: 2, C: 0x20, VMEM: 0x40, ASR: 1 << 16, X: 1 << 17, R: 1 << 18 };
 
+// Capabilities that nobody dropped, by handle. This runs between turns of the event
+// loop, so never in the middle of a request, and never in a program that does not
+// wait for anything.
+const lost = new FinalizationRegistry((handle) => release(handle));
+const release = (handle) => channel.call({ op: P.DROP, name: "drop", args: [handle] });
+
 export class Cap {
   #handle;
   static {
@@ -204,6 +210,7 @@ export class Cap {
     this.valid = (w[5] & 1) !== 0;
     this.sealed = (w[5] & 2) !== 0;
     Object.freeze(this);
+    lost.register(this, this.#handle, this);
   }
   /** For a system call: the memory from `offset` on, with bounds if given a length. */
   at(offset, length) {
@@ -240,7 +247,9 @@ export class Cap {
   }
   /** Forgets it. The memory stays mapped. */
   drop() {
-    if (this.#handle) channel.call({ op: P.DROP, name: "drop", args: [this.#handle] });
+    if (!this.#handle) return;
+    lost.unregister(this);
+    release(this.#handle);
     this.#handle = 0;
   }
   [Symbol.dispose ?? Symbol("dispose")]() {
@@ -284,7 +293,8 @@ class Channel {
       w[P.NR] = nr;
       w[P.FLAGS] = flags | (cap ? P.RETURNS_CAP : 0) | (clip ? P.CLIP : 0);
       // Whatever has been caught so far comes back with this request.
-      Atomics.store(w, P.SIGNAL, 0);
+      // Except with a DROP, which leaves signals for the next one.
+      if (op !== P.DROP) Atomics.store(w, P.SIGNAL, 0);
       this.turn();
       // Read everything now: handlers make requests too.
       const ret = w[P.RET];
