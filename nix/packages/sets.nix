@@ -33,7 +33,7 @@ let
       cp -r ${lib.fileset.toSource {
         root = ../..;
         fileset = lib.fileset.unions ([
-          ../../scripts/build-sets.sh
+          ../../linux/sets/step.sh
           (../../linux/sets + "/${name}.sh")
         ] ++ files);
       }} tree
@@ -42,7 +42,7 @@ let
       mkdir -p $OUT/dl $OUT/sets-build
       ln -s ${sysroot} $OUT/sysroot
       ${setup}
-      bash tree/scripts/build-sets.sh ${name}
+      bash tree/linux/sets/step.sh ${name}
     '';
     installPhase = install;
   } // attrs);
@@ -96,7 +96,7 @@ rec {
     cp -r $OUT/sets/tools $out/set
   '';
   # The C++ libraries, and `c++` beside the sysroot's `cc`.
-  cheri-cxx = step "cxx" [ ] { LLVM_GUEST = guest-llvm-source; } "export CXX_PREFIX=$out" "";
+  cheri-cxx = step "cxx" [ ] { LLVM_GUEST = guest-llvm-source; } "export CXX_PREFIX=$out" "true";
   # clang and lld that run in the guest. As much work as cheri-llvm.
   guest-llvm = step "compiler" [ ] {
     LLVM_GUEST = guest-llvm-source;

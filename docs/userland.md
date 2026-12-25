@@ -62,8 +62,9 @@ The page can't read an image a little at a time from a server that knows nothing
 it, so `scripts/split-disks.mjs` cuts the images into pieces of 1 MiB, packed, and
 named by their contents. The page fetches a piece when the guest reads from it, and
 the next one ahead of time. The browser caches them for good, since a piece never
-changes. A visitor who does not compile never fetches the compiler, and one who starts none
-of the tools fetches 0.5 MB of them, the table of files.
+changes. A visitor who does not compile, and who starts none of the tools, fetches only
+the table of files of each, 0.5 MB. The first `cc` fetches most of the compiler, about
+40 MB.
 
 `/init` puts each disk on `/run/sets/NAME`, and all of them, one over the other, on
 `/usr`. The top layer is in memory, so `/usr` can be written to, until the machine

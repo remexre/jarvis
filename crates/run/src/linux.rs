@@ -129,8 +129,8 @@ pub fn main(mut args: impl Iterator<Item = String>) -> i32 {
         tail: vec![],
     });
     // For linux/init, unless every run should be the same.
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let now = if counted { String::new() } else { format!(" now={now}") };
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+    let now = if counted { String::new() } else { format!(" now={now:.3}") };
     let bootargs = format!("{BOOTARGS}{now} {append}");
     let (firmware, kernel, initrd) = (read("fw_dynamic.bin"), read("Image"), read("rootfs.cpio"));
     if own_disks {
