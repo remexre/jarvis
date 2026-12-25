@@ -39,9 +39,11 @@ done
 
 export HOME=/ PATH=/usr/bin:/usr/sbin:/bin:/sbin TERM=${TERM:-vt100}
 echo "$(uname -srm), up $(cut -d' ' -f1 /proc/uptime)s"
+# The console that the kernel was told to use: ttyS0, or hvc0 in the page.
 # setsid gives the shell a controlling terminal, so ^C works. Leaving the shell
 # powers off.
+tty=$(cat /sys/class/tty/console/active)
 if [ -x /usr/bin/bash ]; then SHELL=/usr/bin/bash; else SHELL=/bin/sh; fi
-export SHELL
-setsid -c $SHELL -i </dev/ttyS0 >/dev/ttyS0 2>&1
+export SHELL PS1='\w \$ '
+setsid -c $SHELL -i <"/dev/$tty" >"/dev/$tty" 2>&1
 poweroff -f

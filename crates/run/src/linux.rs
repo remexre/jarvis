@@ -167,6 +167,7 @@ pub fn main(mut args: impl Iterator<Item = String>) -> i32 {
         js: false,
         seed,
         disks: &sizes,
+        console: None,
         mounts: &tags,
     };
     let mut cpu = boot::linux(ram << 20, Config::default(), &image).unwrap_or_else(|e| {

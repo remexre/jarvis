@@ -25,6 +25,7 @@ onParentMessage((m) => {
   if (m.type === "boot") return void boot(m).catch((e) => toParent({ type: "stopped", error: String(e?.stack ?? e) }));
   seen = (seen + 1) | 0;
   if (m.type === "type") typed.push(m.data);
+  else if (m.type === "resize") size = m.size;
   else if (m.type === "crash") crashes.push(m);
   else if (m.type === "disk") read.push(m);
   else if (m.type === "mount") answers.push(m);
@@ -32,6 +33,7 @@ onParentMessage((m) => {
   arrived();
 });
 let stopped = false;
+let size; // the console's, if it has changed
 
 /** Channels in use, by number: { id, sab, words, bytes, started, waiting, quick, replied, crash } */
 const channels = new Map();
@@ -40,9 +42,9 @@ let ids = 0;
 const crashes = [];
 let j;
 
-async function boot({ wasm, images, args, ramMiB, disks, mounts, sab }) {
+async function boot({ wasm, images, args, ramMiB, disks, mounts, console, sab }) {
   control = new Int32Array(sab);
-  j = await Jarvis.createLinux(wasm, { ...images, args, ramMiB, disks, mounts, js: true });
+  j = await Jarvis.createLinux(wasm, { ...images, args, ramMiB, disks, mounts, console, js: true });
   toParent({ type: "started" });
   const start = performance.now();
   let steps = 0;
@@ -74,6 +76,8 @@ async function boot({ wasm, images, args, ramMiB, disks, mounts, sab }) {
 /** Lets this worker's event loop turn until every posted message has come. */
 async function messages() {
   while (Atomics.load(control, P.MESSAGES) !== seen) await new Promise((done) => (arrived = done));
+  if (size) j.resizeConsole(size.cols, size.rows);
+  size = undefined;
   for (const data of typed.splice(0)) j.writeConsole(data);
   for (const m of read.splice(0)) j.completeDisk(m, m.data);
   for (const m of answers.splice(0)) j.completeMessage(m, m.answer);

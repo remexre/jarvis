@@ -30,7 +30,7 @@ fn ticks(t: Duration) -> u64 {
 
 /// Pass on what the guest printed, and return it.
 fn flush_console(cpu: &mut Cpu<Board>) -> Vec<u8> {
-    let out = std::mem::take(&mut cpu.bus.uart.tx);
+    let out = cpu.bus.take_output();
     if !out.is_empty() {
         let mut o = std::io::stdout();
         let _ = o.write_all(&out).and_then(|()| o.flush());

@@ -17,11 +17,15 @@ export class Jarvis {
    * A machine about to boot Linux. All but `args` are bytes; `initrd` may be
    * left out. `js` adds a JavaScript port, for web/machine.mjs to serve, and
    * `disks`, a list of { name, size }, disks whose requests nextDiskRequest() returns.
-   * `mounts` is a list of tags, for file systems and nextMessage(). `seed`, 32 bytes,
-   * is where the guest's random numbers start.
+   * `mounts` is a list of tags, for file systems and nextMessage(), and `console` =
+   * { cols, rows } a virtio console of that size, hvc0 to Linux. `seed`, 32 bytes, is
+   * where the guest's random numbers start.
    * @param {BufferSource | WebAssembly.Module} wasm
    */
-  static async createLinux(wasm, { firmware, kernel, initrd = new Uint8Array(), args = "", ramMiB = 128, js = false, seed = crypto.getRandomValues(new Uint8Array(32)), disks = [], mounts = [] }) {
+  static async createLinux(wasm, {
+    firmware, kernel, initrd = new Uint8Array(), args = "", ramMiB = 128, js = false,
+    seed = crypto.getRandomValues(new Uint8Array(32)), disks = [], mounts = [], console = { cols: 0, rows: 0 },
+  }) {
     const j = await Jarvis.create(wasm, { ramMiB: 1 });
     const x = j.#x;
     x.jarvis_destroy(j.#h);
@@ -33,7 +37,8 @@ export class Jarvis {
       j.#bytes(at, p.length).set(p);
       return [at, p.length];
     });
-    j.#h = x.jarvis_create_linux(ramMiB, ...refs.slice(0, 4).flat(), js, refs[4][0], ...refs.slice(5).flat());
+    j.#h = x.jarvis_create_linux(
+      ramMiB, ...refs.slice(0, 4).flat(), js, refs[4][0], ...refs.slice(5).flat(), console.cols, console.rows);
     for (const r of refs) x.jarvis_free(...r);
     if (j.#h === 0) throw new Error("the kernel is not a RISC-V Image, or RAM is too small");
     return j;
@@ -85,15 +90,24 @@ export class Jarvis {
     return c < 0 ? undefined : c;
   }
   readConsole() {
-    const chunks = [];
-    const p = this.#x.jarvis_alloc(4096);
-    for (let n; (n = this.#x.jarvis_console_read(this.#h, p, 4096)) > 0; )
-      chunks.push(...this.#bytes(p, n));
-    this.#x.jarvis_free(p, 4096);
-    return Uint8Array.from(chunks);
+    const SIZE = 1 << 14;
+    let out = new Uint8Array();
+    const p = this.#x.jarvis_alloc(SIZE);
+    for (let n; (n = this.#x.jarvis_console_read(this.#h, p, SIZE)) > 0; ) {
+      const all = new Uint8Array(out.length + n);
+      all.set(out);
+      all.set(this.#bytes(p, n), out.length);
+      out = all;
+    }
+    this.#x.jarvis_free(p, SIZE);
+    return out;
   }
   writeConsole(data) {
     this.#with(data, (p, n) => this.#x.jarvis_console_write(this.#h, p, n));
+  }
+  /** Tells the guest the new size of a virtio console. */
+  resizeConsole(cols, rows) {
+    this.#x.jarvis_console_resize(this.#h, cols, rows);
   }
   /**
    * The next event of the JavaScript port: its channel, and `what`: 0 for a

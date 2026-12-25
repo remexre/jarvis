@@ -1,7 +1,7 @@
 # The tests, as packages that build if they pass. Each has the transcript in it.
 {
   lib, runCommand, nodejs, firefox-unwrapped, geckodriver, rust,
-  jarvis-run, jarvis-wasm, jarvis-cosim, sail-stock, guest-programs, linux-images, cheri-images,
+  jarvis-run, jarvis-terminal, jarvis-wasm, jarvis-cosim, sail-stock, guest-programs, linux-images, cheri-images,
 }:
 
 let
@@ -29,10 +29,12 @@ let
   boot = [
     ../../scripts/check-linux.sh
     ../../linux/check.txt
+    ../../web/file-disks.mjs
     ../../web/jarvis.mjs
     ../../web/run-linux.mjs
   ];
   js = [ ../../scripts/check-js.sh ../../web ];
+  terminal = [ ../../scripts/check-terminal.sh ../../web ];
   files = [ ../../scripts/check-files.sh ../../web ];
 in
 {
@@ -81,6 +83,7 @@ in
     images = cheri-images;
     inputs = [ geckodriver ];
   } ''
+    ln -s ${jarvis-terminal} target/terminal
     export HOME=$PWD FIREFOX=${lib.getExe firefox-unwrapped} TIMEOUT=1800
     bash scripts/check-files.sh firefox
     cp target/cheri/files-*.txt $out/
@@ -98,9 +101,24 @@ in
     images = cheri-images;
     inputs = [ geckodriver ];
   } ''
+    ln -s ${jarvis-terminal} target/terminal
     export HOME=$PWD FIREFOX=${lib.getExe firefox-unwrapped} TIMEOUT=1800
     bash scripts/check-js.sh firefox
     cp target/cheri/js-*.txt $out/
+  '';
+
+  # Keys, mouse and clipboard in the page's terminal.
+  terminal-firefox = check "terminal-firefox" {
+    files = terminal;
+    native = false;
+    dir = "cheri";
+    images = cheri-images;
+    inputs = [ geckodriver ];
+  } ''
+    ln -s ${jarvis-terminal} target/terminal
+    export HOME=$PWD FIREFOX=${lib.getExe firefox-unwrapped}
+    bash scripts/check-terminal.sh --shots $out
+    cp target/cheri/terminal.txt $out/
   '';
 } // lib.optionalAttrs (sail-stock != null) {
   # Random programs in lockstep with the unmodified Sail model.

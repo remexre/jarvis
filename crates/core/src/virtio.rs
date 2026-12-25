@@ -68,6 +68,8 @@ pub struct Virtio {
     pub accepted: u64,
     /// The device's configuration, in words from offset 0x100. Only word access works.
     pub config: Vec<u32>,
+    /// Counts changes to it.
+    generation: u32,
     queues: Vec<Queue>,
     status: u32,
     interrupt: u32,
@@ -102,6 +104,7 @@ impl Virtio {
             features: features | VERSION_1,
             accepted: 0,
             config,
+            generation: 0,
             queues: vec![Queue::default(); queues],
             status: 0,
             interrupt: 0,
@@ -109,6 +112,25 @@ impl Virtio {
             driver_word: 0,
             queue: 0,
             epoch: 0,
+        }
+    }
+
+    /// A driver has set the device up, and has done nothing senseless since.
+    pub fn running(&self) -> bool {
+        self.status & (DRIVER_OK | NEEDS_RESET) == DRIVER_OK
+    }
+
+    /// Changes the configuration and, if it is not the same, tells the driver.
+    pub fn set_config(&mut self, config: Vec<u32>) {
+        if self.config != config {
+            self.config = config;
+            self.config_changed();
+        }
+    }
+    pub fn config_changed(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        if self.running() {
+            self.interrupt |= 2;
         }
     }
 
@@ -128,6 +150,7 @@ impl Virtio {
             0x044 => self.queues.get(self.queue).is_some_and(|q| q.ready) as u32,
             0x060 => self.interrupt,
             0x070 => self.status,
+            0x0fc => self.generation,
             _ if off % 4 != 0 || off >= Self::SIZE => return None,
             0x100.. => self.config.get((off as usize - 0x100) / 4).copied().unwrap_or(0),
             _ => 0,
@@ -174,10 +197,10 @@ impl Virtio {
     /// The next buffers that the driver has made available in a queue. What is not
     /// a chain of buffers in RAM stops the device until the driver resets it.
     pub fn next(&mut self, queue: usize, ram: &Ram) -> Option<Chain> {
-        let q = self.queues.get_mut(queue)?;
-        if !q.ready || self.status & (DRIVER_OK | NEEDS_RESET) != DRIVER_OK {
+        if !self.running() {
             return None;
         }
+        let q = self.queues.get_mut(queue).filter(|q| q.ready)?;
         if half(ram, q.avail.wrapping_add(2))? == q.seen {
             return None;
         }
@@ -235,6 +258,15 @@ impl Virtio {
     /// Gives buffers back, with how many bytes the device wrote to them. After this
     /// the host must call [`crate::Cpu::update_irqs`], unless it is in a store.
     pub fn finish(&mut self, queue: usize, chain: Chain, written: u32, ram: &mut Ram) {
+        // The driver may ask not to be interrupted.
+        let avail = self.queues[queue].avail;
+        if self.live(&chain) && half(ram, avail).is_some_and(|flags| flags & 1 == 0) {
+            self.interrupt |= 1;
+        }
+        self.finish_quietly(queue, chain, written, ram);
+    }
+    /// The same without an interrupt, for a driver that is known to look by itself.
+    pub fn finish_quietly(&mut self, queue: usize, chain: Chain, written: u32, ram: &mut Ram) {
         if !self.live(&chain) {
             return;
         }
@@ -244,9 +276,5 @@ impl Virtio {
         ram.write(slot.wrapping_add(4), &written.to_le_bytes());
         q.done = q.done.wrapping_add(1);
         ram.write(q.used.wrapping_add(2), &q.done.to_le_bytes());
-        // The driver may ask not to be interrupted.
-        if half(ram, q.avail).is_some_and(|flags| flags & 1 == 0) {
-            self.interrupt |= 1;
-        }
     }
 }

@@ -1,5 +1,6 @@
 //! Physical memory. The hart only sees this trait; `None` is an access fault.
 
+use crate::console::Console;
 use crate::disk::{Disk, Request};
 use crate::jsport::JsPort;
 use crate::p9::{self, P9};
@@ -231,9 +232,11 @@ pub struct Board {
     pub ram: Ram,
     pub clint: Clint,
     pub plic: Plic,
-    /// The console. `tx` is what the guest wrote. After the host adds to `rx`
-    /// it must call [`crate::Cpu::update_irqs`].
+    /// The serial port. `tx` is what the guest wrote.
     pub uart: Uart,
+    /// A better console, if this machine has one. Firmware and early boot
+    /// messages still come from the serial port.
+    pub console: Option<Console>,
     /// The JavaScript port, if this machine has one. After the host raises a
     /// channel it must call [`Board::js_raise`].
     pub js: Option<JsPort>,
@@ -265,6 +268,9 @@ pub const DISKS: usize = 8;
 pub const P9_BASE: u32 = 0x1004_0000;
 pub const P9_IRQ: u32 = 24;
 pub const MOUNTS: usize = 8;
+pub const CONSOLE_BASE: u32 = 0x1005_0000;
+/// The virtio console's PLIC source.
+pub const CONSOLE_IRQ: u32 = 12;
 pub const POWEROFF_BASE: u32 = 0x1001_0000;
 pub const RAM_BASE: u32 = 0x8000_0000;
 /// Rate of `mtime`, as the device tree gives it.
@@ -286,6 +292,7 @@ impl Board {
             clint: Clint::default(),
             plic: Plic::default(),
             uart: Uart::default(),
+            console: None,
             js: None,
             disks: vec![],
             mounts: vec![],
@@ -296,7 +303,10 @@ impl Board {
 
     fn update_lines(&mut self) {
         let js = self.js.as_ref().is_some_and(|js| js.irq());
-        self.plic.lines = (self.uart.irq() as u32) << UART_IRQ | (js as u32) << JS_IRQ;
+        let console = self.console.as_ref().is_some_and(|c| c.irq());
+        self.plic.lines = (self.uart.irq() as u32) << UART_IRQ
+            | (js as u32) << JS_IRQ
+            | (console as u32) << CONSOLE_IRQ;
         for (n, d) in self.disks.iter().enumerate() {
             self.plic.lines |= (d.irq() as u32) << (DISK_IRQ + n as u32);
         }
@@ -305,10 +315,30 @@ impl Board {
         }
     }
 
-    /// Queue console input.
+    /// Queue console input, for the virtio console if there is one. After this
+    /// the host must call [`crate::Cpu::update_irqs`].
     pub fn type_in(&mut self, bytes: &[u8]) {
-        self.uart.rx.extend(bytes);
+        match &mut self.console {
+            Some(c) => c.type_in(bytes, &mut self.ram),
+            None => self.uart.rx.extend(bytes),
+        }
         self.update_lines();
+    }
+    /// Take what the guest wrote to its consoles.
+    pub fn take_output(&mut self) -> Vec<u8> {
+        let mut out = std::mem::take(&mut self.uart.tx);
+        if let Some(c) = &mut self.console {
+            out.append(&mut c.tx);
+        }
+        out
+    }
+    /// Tell the guest the size of its console, if it has one that can change.
+    /// After this the host must call [`crate::Cpu::update_irqs`].
+    pub fn resize_console(&mut self, cols: u16, rows: u16) {
+        if let Some(c) = &mut self.console {
+            c.resize(cols, rows);
+            self.update_lines();
+        }
     }
 
     /// The host has written `len` bytes at `off` in a channel's window and wants
@@ -367,6 +397,9 @@ impl Board {
         if let (true, Some(d)) = (word, self.disks.get(disk_at(pa))) {
             return d.load(pa % Disk::SIZE);
         }
+        if let (Some(c), 0..Console::SIZE) = (&self.console, pa.wrapping_sub(CONSOLE_BASE)) {
+            return c.load(pa - CONSOLE_BASE, size);
+        }
         if let Some(m) = self.mounts.get(mount_at(pa)) {
             return m.load(pa % P9::SIZE, size);
         }
@@ -393,6 +426,11 @@ impl Board {
             self.update_lines();
         } else if let Some(d) = self.disks.get_mut(disk_at(pa)).filter(|_| word) {
             d.store(pa % Disk::SIZE, val, &mut self.ram)?;
+            self.update_lines();
+        } else if let (true, Some(c), 0..Console::SIZE) =
+            (word, &mut self.console, pa.wrapping_sub(CONSOLE_BASE))
+        {
+            c.store(pa - CONSOLE_BASE, val, &mut self.ram)?;
             self.update_lines();
         } else if let Some(m) = self.mounts.get_mut(mount_at(pa)).filter(|_| word) {
             m.store(pa % P9::SIZE, val, &self.ram)?;
