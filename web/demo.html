@@ -42,12 +42,13 @@
   #try button { font: .85rem/1.5 ui-monospace, monospace; border-color: transparent; padding: .2rem .4rem; margin-left: -.4rem; text-align: left; overflow-wrap: anywhere; }
   #try button:hover { border-color: var(--line); }
   section { min-width: 0; }
-  dialog { color: inherit; background: var(--card); border: 1px solid var(--strong); border-radius: 6px; padding: 1.2rem 1.5rem; max-width: 24rem; inset: 4rem auto auto 0; margin: 0 2rem; }
-  dialog p { margin: 0 0 1rem; font-size: 1.1rem; }
+  dialog { color: inherit; background: var(--card); border: 1px solid var(--strong); border-radius: 6px; padding: 1rem 1.2rem; position: static; width: auto; margin: 0 0 1.25rem; }
+  dialog p { margin: 0 0 .75rem; font-size: 1.1rem; }
 </style>
 <main>
   <section id="card">
     <h1 id="title">A page with a computer in it</h1>
+    <dialog id="ask"><p></p><button value="yes">Yes</button> <button value="no">No</button></dialog>
     <label for="hue">Hue <code>/page/hue</code></label>
     <input id="hue" type="range" min="0" max="359" value="210">
     <label for="note">Note <code>/page/note</code></label>
@@ -64,7 +65,6 @@
     <ul id="try"></ul>
   </section>
 </main>
-<dialog id="ask"><p></p><button value="yes">Yes</button> <button value="no">No</button></dialog>
 
 <script type="module">
   import { boot, command, events, object, value } from "./embed.mjs";
