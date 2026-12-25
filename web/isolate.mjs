@@ -17,7 +17,12 @@ const fail = (why) => {
  *   and jarvis's files have to be in its directory or below.
  */
 export async function isolate({ worker = "isolate-worker.js" } = {}) {
-  if (globalThis.crossOriginIsolated) return sessionStorage.removeItem(TRIED);
+  if (globalThis.crossOriginIsolated)
+    try {
+      return sessionStorage.removeItem(TRIED);
+    } catch {
+      return; // the browser gives the site no storage, and then this has none either
+    }
   if (!/^https?:$/.test(location.protocol)) fail("It has to come from a web server.");
   if (!isSecureContext) fail("It has to come over https, or from localhost.");
   if (window !== window.top) fail("It is in a frame, and the page around it has to be cross-origin isolated too. It may work in a tab of its own.");
