@@ -23,7 +23,7 @@ export class Jarvis {
    * @param {BufferSource | WebAssembly.Module} wasm
    */
   static async createLinux(wasm, {
-    firmware, kernel, initrd = new Uint8Array(), args = "", ramMiB = 128, js = false,
+    firmware, kernel, initrd = new Uint8Array(), args = "", ramMiB = 256, js = false,
     seed = crypto.getRandomValues(new Uint8Array(32)), disks = [], mounts = [], console = { cols: 0, rows: 0 },
   }) {
     const j = await Jarvis.create(wasm, { ramMiB: 1 });

@@ -16,7 +16,7 @@ const SLICE = 100_000;
 
 const { values: o } = parseArgs({
   options: {
-    ram: { type: "string", default: "128" },
+    ram: { type: "string", default: "256" },
     "max-steps": { type: "string", default: "Infinity" },
     counted: { type: "boolean", default: false },
     type: { type: "string" },

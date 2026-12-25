@@ -27,7 +27,7 @@
     const machine = await boot({
       terminal: term,
       mounts: [...mounts, ...(files?.mounts ?? [])],
-      ramMiB: Number(query.get("ram") ?? 128),
+      ramMiB: Number(query.get("ram") ?? 256),
       args: query.get("append") ?? "",
       onStop: (why) => status(why.error ?? `stopped with code ${why.code}`),
     });

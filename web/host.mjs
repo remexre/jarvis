@@ -35,7 +35,7 @@ export class Machine {
    *   a file, of which the program sees only a number. Goes to the browser's console
    *   if left out.
    */
-  constructor({ wasm, images, disks = [], mounts = [], args = "", ramMiB = 128, size = { cols: 80, rows: 24 }, onConsole = () => {}, onStop = () => {}, onSpawn = () => {}, page = {}, onPageError }) {
+  constructor({ wasm, images, disks = [], mounts = [], args = "", ramMiB = 256, size = { cols: 80, rows: 24 }, onConsole = () => {}, onStop = () => {}, onSpawn = () => {}, page = {}, onPageError }) {
     this.#page = new PageServer((m) => this.#post(m), onPageError);
     this.expose(page);
     let over = false;

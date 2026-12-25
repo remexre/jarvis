@@ -200,6 +200,8 @@ pub fn decode(insn: u32, int_mode: bool, cheri: bool) -> Op {
         // FENCE, FENCE.I. There is one hart, and it sees every store at once.
         0x0f if f3 <= 1 => op(Nop, 0),
         0x2f if f3 == 2 => based(whole(Amo)),
+        // LR and SC of a byte or half: with bounds, they can't be made from LR.W.
+        0x2f if f3 < 2 && matches!(insn >> 27, 2 | 3) => based(whole(Amo)),
         0x73 => whole(System),
         0x7b if cheri => match (f3, f7, rs2) {
             (1, ..) => based(op(Ly, imm_i(insn))),
@@ -216,28 +218,39 @@ pub fn decode(insn: u32, int_mode: bool, cheri: bool) -> Op {
 }
 
 const PAGE_OPS: usize = 2048;
-const SLOTS: usize = 1024;
+/// 16 KiB each, taken as code runs. A large program has a few thousand hot pages.
+const SLOTS: usize = 4096;
+/// All pages that RAM can have, at 0x8000_0000.
+const PAGES: usize = 1 << 19;
 
 /// Decoded instructions, by physical page and the pointer mode that they were
 /// decoded for.
 pub(crate) struct CodeCache {
+    /// The slot of each page, counted from 1, or 0.
+    slots: Box<[u16]>,
     /// Which page and mode a slot has, or 0.
-    keys: Box<[u32]>,
+    keys: Vec<u32>,
     ops: Vec<Op>,
+    /// The slot to take over next, once there are SLOTS.
+    next: usize,
 }
 
 impl CodeCache {
     pub fn new() -> Self {
-        CodeCache { keys: vec![0; SLOTS].into(), ops: vec![] }
+        CodeCache { slots: vec![0; PAGES].into(), keys: vec![], ops: vec![], next: 0 }
+    }
+    fn page(pa: u32) -> usize {
+        (pa >> 12) as usize % PAGES
     }
     pub fn flush(&mut self) {
+        self.slots.fill(0);
         self.keys.fill(0);
     }
     /// Forgets the instructions of the page at a physical address.
     pub fn forget(&mut self, page: u32) {
-        let k = &mut self.keys[(page >> 12) as usize % SLOTS];
-        if *k >> 12 == page >> 12 {
-            *k = 0;
+        let s = std::mem::take(&mut self.slots[Self::page(page)]);
+        if s != 0 {
+            self.keys[s as usize - 1] = 0;
         }
     }
     /// The slot of the page at `pa`. `mode` is less than 4. The page has to be RAM.
@@ -245,20 +258,38 @@ impl CodeCache {
     pub fn slot<B: Bus>(&mut self, pa: u32, mode: u32, bus: &mut B) -> usize {
         let key = pa & !0xfff | mode << 1 | 1;
         // Two modes of a page are never wanted at the same time.
-        let slot = (pa >> 12) as usize % SLOTS;
-        if self.keys[slot] != key {
-            self.claim(slot, key, bus);
+        let s = self.slots[Self::page(pa)] as usize;
+        if s != 0 && self.keys[s - 1] == key {
+            return (s - 1) * PAGE_OPS;
         }
-        slot * PAGE_OPS
+        self.claim(key, bus) * PAGE_OPS
     }
     #[cold]
-    fn claim<B: Bus>(&mut self, slot: usize, key: u32, bus: &mut B) {
-        if self.ops.is_empty() {
-            self.ops = vec![Op::BLANK; SLOTS * PAGE_OPS];
-        }
+    fn claim<B: Bus>(&mut self, key: u32, bus: &mut B) -> usize {
+        let slot = match self.slots[Self::page(key)] as usize {
+            0 if self.keys.len() < SLOTS => {
+                // The whole reservation at once: no copying, and it costs nothing
+                // until it is used.
+                self.ops.reserve_exact(SLOTS * PAGE_OPS - self.ops.len());
+                self.ops.resize(self.ops.len() + PAGE_OPS, Op::BLANK);
+                self.keys.push(0);
+                self.keys.len() - 1
+            }
+            0 => {
+                let s = self.next;
+                self.next = (s + 1) % SLOTS;
+                if self.keys[s] != 0 {
+                    self.slots[Self::page(self.keys[s])] = 0;
+                }
+                s
+            }
+            s => s - 1,
+        };
+        self.slots[Self::page(key)] = slot as u16 + 1;
         self.keys[slot] = key;
         self.ops[slot * PAGE_OPS..][..PAGE_OPS].fill(Op::BLANK);
         bus.watch_code(key & !0xfff);
+        slot
     }
     #[inline(always)]
     pub fn get(&self, at: usize) -> Op {

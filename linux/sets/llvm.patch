@@ -129,6 +129,46 @@ index 43fd005631cc2f406bd24d433c1af3d3f1d82e97..61ccfa145a8c7ce9a09dc7028c68f88a
    return DB;
  }
  
+diff --git a/clang/include/clang/AST/ExternalASTSource.h b/clang/include/clang/AST/ExternalASTSource.h
+index 8fc490b1d8471fe1e23499de8f0d299d4ed6f963..903b638dd44a7a7a3426cb43d160be1677687d69 100644
+--- a/clang/include/clang/AST/ExternalASTSource.h
++++ b/clang/include/clang/AST/ExternalASTSource.h
+@@ -357,7 +357,15 @@ struct LazyOffsetPtr {
+   /// If the low bit is clear, a pointer to the AST node. If the low
+   /// bit is set, the upper 63 bits are the offset.
+   static constexpr size_t DataSize = std::max(sizeof(uint64_t), sizeof(T *));
++#ifdef __CHERI_PURE_CAPABILITY__
++  // An array of bytes is passed to functions in integer registers, which drops
++  // the tag.
++  mutable uintptr_t __attribute__((may_alias)) Storage = 0;
++  static_assert(sizeof(Storage) == DataSize);
++#define Data (reinterpret_cast<unsigned char *>(&Storage))
++#else
+   alignas(uint64_t) alignas(T *) mutable unsigned char Data[DataSize] = {};
++#endif
+ 
+   unsigned char GetLSB() const {
+     return Data[llvm::sys::IsBigEndianHost ? DataSize - 1 : 0];
+@@ -378,9 +386,9 @@ struct LazyOffsetPtr {
+ 
+ public:
+   LazyOffsetPtr() = default;
+-  explicit LazyOffsetPtr(T *Ptr) : Data() { SetPtr(Ptr); }
++  explicit LazyOffsetPtr(T *Ptr) { SetPtr(Ptr); }
+ 
+-  explicit LazyOffsetPtr(uint64_t Offset) : Data() {
++  explicit LazyOffsetPtr(uint64_t Offset) {
+     assert((Offset << 1 >> 1) == Offset && "Offsets must require < 63 bits");
+     if (Offset == 0)
+       SetPtr(nullptr);
+@@ -438,6 +446,7 @@ public:
+     return &GetPtr();
+   }
+ };
++#undef Data
+ 
+ /// A lazy value (of type T) that is within an AST node of type Owner,
+ /// where the value might change in later generations of the external AST
 diff --git a/clang/include/clang/AST/NestedNameSpecifier.h b/clang/include/clang/AST/NestedNameSpecifier.h
 index 952c79753d10a454c71495645619e051d13476a6..c678b646c533032470d31a07115fd28cff5e3b47 100644
 --- a/clang/include/clang/AST/NestedNameSpecifier.h
@@ -155,6 +195,76 @@ index 14588a723eb807139be3e0e0088cb0715df98834..39f01ab02bcc529cb97b207aa5bfc754
                    DiagnosticsEngine::ak_qualtype);
    return PD;
  }
+diff --git a/clang/include/clang/AST/TypeLoc.h b/clang/include/clang/AST/TypeLoc.h
+index 4f13a868a9dce59dc08119717e8f0a58f7083205..b683bb7db6ef85c2bf50039d768565480213d400 100644
+--- a/clang/include/clang/AST/TypeLoc.h
++++ b/clang/include/clang/AST/TypeLoc.h
+@@ -23,6 +23,7 @@
+ #include "clang/Basic/SourceLocation.h"
+ #include "clang/Basic/Specifiers.h"
+ #include "llvm/ADT/ArrayRef.h"
++#include "llvm/Support/Alignment.h"
+ #include "llvm/Support/Casting.h"
+ #include "llvm/Support/Compiler.h"
+ #include "llvm/Support/MathExtras.h"
+@@ -294,8 +295,7 @@ public:
+   UnqualTypeLoc getUnqualifiedLoc() const {
+     unsigned align =
+         TypeLoc::getLocalAlignmentForType(QualType(getTypePtr(), 0));
+-    auto dataInt = reinterpret_cast<uintptr_t>(Data);
+-    dataInt = llvm::alignTo(dataInt, align);
++    auto dataInt = llvm::alignAddr(Data, llvm::Align(align));
+     return UnqualTypeLoc(getTypePtr(), reinterpret_cast<void*>(dataInt));
+   }
+ 
+@@ -448,9 +448,9 @@ protected:
+   }
+ 
+   void *getNonLocalData() const {
+-    auto data = reinterpret_cast<uintptr_t>(Base::Data);
+-    data += asDerived()->getLocalDataSize();
+-    data = llvm::alignTo(data, getNextTypeAlign());
++    auto data = llvm::alignAddr(static_cast<char *>(Base::Data) +
++                                    asDerived()->getLocalDataSize(),
++                                llvm::Align(getNextTypeAlign()));
+     return reinterpret_cast<void*>(data);
+   }
+ 
+diff --git a/clang/include/clang/AST/VTableBuilder.h b/clang/include/clang/AST/VTableBuilder.h
+index a5de41dbc22f14b66c644b0ae6d2525bdf146ca3..432e213131ade2fd4648ce5929ce73cd3a9e8618 100644
+--- a/clang/include/clang/AST/VTableBuilder.h
++++ b/clang/include/clang/AST/VTableBuilder.h
+@@ -205,7 +205,7 @@ private:
+ 
+     assert((Ptr & 7) == 0 && "Pointer not sufficiently aligned!");
+ 
+-    Value = Ptr | ComponentKind;
++    this->Ptr = Ptr | ComponentKind;
+   }
+ 
+   CharUnits getOffset() const {
+@@ -219,7 +219,7 @@ private:
+     assert((getKind() == CK_RTTI || isFunctionPointerKind()) &&
+            "Invalid component kind!");
+ 
+-    return static_cast<uintptr_t>(Value & ~7ULL);
++    return Ptr & ~static_cast<uintptr_t>(7);
+   }
+ 
+   /// The kind is stored in the lower 3 bits of the value. For offsets, we
+@@ -227,7 +227,11 @@ private:
+   /// so we store the offset in the lower part of the 61 bits that remain.
+   /// (The reason that we're not simply using a PointerIntPair here is that we
+   /// need the offsets to be 64-bit, even when on a 32-bit machine).
+-  int64_t Value;
++  /// A capability doesn't survive being held in an int64_t.
++  union {
++    int64_t Value;
++    uintptr_t Ptr;
++  };
+ };
+ 
+ class VTableLayout {
 diff --git a/clang/include/clang/Basic/AttributeCommonInfo.h b/clang/include/clang/Basic/AttributeCommonInfo.h
 index dd0aad05e3ffa149fd84804f6378c076f2da950b..98ce485e299025c74b7515280ef15c10d0da72c7 100644
 --- a/clang/include/clang/Basic/AttributeCommonInfo.h
@@ -365,6 +475,104 @@ index 0908dcd71672ebb4e5fbd310abf2ebcf8f6fc143..5aa81e562237ffbab9d8e00509415516
  }
  
  void APValue::LValuePathEntry::Profile(llvm::FoldingSetNodeID &ID) const {
+diff --git a/clang/lib/AST/NestedNameSpecifier.cpp b/clang/lib/AST/NestedNameSpecifier.cpp
+index db1ad8956518956fe9b7a97cce9d8b33b82c56b7..3460a6377f64530ffcb1166f29ffc1adf39f4caf 100644
+--- a/clang/lib/AST/NestedNameSpecifier.cpp
++++ b/clang/lib/AST/NestedNameSpecifier.cpp
+@@ -380,6 +380,10 @@ NestedNameSpecifierLoc::getLocalDataLength(NestedNameSpecifier *Qualifier) {
+     break;
+   }
+ 
++#ifdef __CHERI_PURE_CAPABILITY__
++  // See SaveColonColonLoc().
++  Length = llvm::alignTo(Length, alignof(void *));
++#endif
+   return Length;
+ }
+ 
+@@ -481,6 +485,17 @@ static void SaveSourceLocation(SourceLocation Loc, char *&Buffer,
+          BufferCapacity);
+ }
+ 
++/// Save the location of the '::', which ends the data of one component.
++static void SaveColonColonLoc(SourceLocation Loc, char *&Buffer,
++                              unsigned &BufferSize, unsigned &BufferCapacity) {
++  SaveSourceLocation(Loc, Buffer, BufferSize, BufferCapacity);
++#ifdef __CHERI_PURE_CAPABILITY__
++  // A pointer keeps its tag only at an aligned address.
++  if (BufferSize % alignof(void *))
++    SaveSourceLocation(SourceLocation(), Buffer, BufferSize, BufferCapacity);
++#endif
++}
++
+ /// Save a pointer to the given buffer.
+ static void SavePointer(void *Ptr, char *&Buffer, unsigned &BufferSize,
+                         unsigned &BufferCapacity) {
+@@ -553,7 +568,7 @@ void NestedNameSpecifierLocBuilder::Extend(ASTContext &Context, TypeLoc TL,
+ 
+   // Push source-location info into the buffer.
+   SavePointer(TL.getOpaqueData(), Buffer, BufferSize, BufferCapacity);
+-  SaveSourceLocation(ColonColonLoc, Buffer, BufferSize, BufferCapacity);
++  SaveColonColonLoc(ColonColonLoc, Buffer, BufferSize, BufferCapacity);
+ }
+ 
+ void NestedNameSpecifierLocBuilder::Extend(ASTContext &Context,
+@@ -565,7 +580,7 @@ void NestedNameSpecifierLocBuilder::Extend(ASTContext &Context,
+ 
+   // Push source-location info into the buffer.
+   SaveSourceLocation(IdentifierLoc, Buffer, BufferSize, BufferCapacity);
+-  SaveSourceLocation(ColonColonLoc, Buffer, BufferSize, BufferCapacity);
++  SaveColonColonLoc(ColonColonLoc, Buffer, BufferSize, BufferCapacity);
+ }
+ 
+ void NestedNameSpecifierLocBuilder::Extend(ASTContext &Context,
+@@ -577,7 +592,7 @@ void NestedNameSpecifierLocBuilder::Extend(ASTContext &Context,
+ 
+   // Push source-location info into the buffer.
+   SaveSourceLocation(NamespaceLoc, Buffer, BufferSize, BufferCapacity);
+-  SaveSourceLocation(ColonColonLoc, Buffer, BufferSize, BufferCapacity);
++  SaveColonColonLoc(ColonColonLoc, Buffer, BufferSize, BufferCapacity);
+ }
+ 
+ void NestedNameSpecifierLocBuilder::Extend(ASTContext &Context,
+@@ -588,7 +603,7 @@ void NestedNameSpecifierLocBuilder::Extend(ASTContext &Context,
+ 
+   // Push source-location info into the buffer.
+   SaveSourceLocation(AliasLoc, Buffer, BufferSize, BufferCapacity);
+-  SaveSourceLocation(ColonColonLoc, Buffer, BufferSize, BufferCapacity);
++  SaveColonColonLoc(ColonColonLoc, Buffer, BufferSize, BufferCapacity);
+ }
+ 
+ void NestedNameSpecifierLocBuilder::MakeGlobal(ASTContext &Context,
+@@ -597,7 +612,7 @@ void NestedNameSpecifierLocBuilder::MakeGlobal(ASTContext &Context,
+   Representation = NestedNameSpecifier::GlobalSpecifier(Context);
+ 
+   // Push source-location info into the buffer.
+-  SaveSourceLocation(ColonColonLoc, Buffer, BufferSize, BufferCapacity);
++  SaveColonColonLoc(ColonColonLoc, Buffer, BufferSize, BufferCapacity);
+ }
+ 
+ void NestedNameSpecifierLocBuilder::MakeSuper(ASTContext &Context,
+@@ -608,7 +623,7 @@ void NestedNameSpecifierLocBuilder::MakeSuper(ASTContext &Context,
+ 
+   // Push source-location info into the buffer.
+   SaveSourceLocation(SuperLoc, Buffer, BufferSize, BufferCapacity);
+-  SaveSourceLocation(ColonColonLoc, Buffer, BufferSize, BufferCapacity);
++  SaveColonColonLoc(ColonColonLoc, Buffer, BufferSize, BufferCapacity);
+ }
+ 
+ void NestedNameSpecifierLocBuilder::MakeTrivial(ASTContext &Context,
+@@ -646,8 +661,8 @@ void NestedNameSpecifierLocBuilder::MakeTrivial(ASTContext &Context,
+     }
+ 
+     // Save the location of the '::'.
+-    SaveSourceLocation(Stack.empty()? R.getEnd() : R.getBegin(),
+-                       Buffer, BufferSize, BufferCapacity);
++    SaveColonColonLoc(Stack.empty()? R.getEnd() : R.getBegin(),
++                      Buffer, BufferSize, BufferCapacity);
+   }
+ }
+ 
 diff --git a/clang/lib/Basic/Diagnostic.cpp b/clang/lib/Basic/Diagnostic.cpp
 index e33e843db6a44c52f8db5c421a68741a21a577a8..228513eee3b0ef2d4ade08a491228090e34e4549 100644
 --- a/clang/lib/Basic/Diagnostic.cpp
@@ -588,6 +796,44 @@ index fbc48af79da1ea1dd9d4a11ffb7d6aa294a6056a..38fe9ca4f3a4035a6d5b35f4f13c9593
    };
  
    struct RawValueTag {
+diff --git a/llvm/include/llvm/ADT/PointerIntPair.h b/llvm/include/llvm/ADT/PointerIntPair.h
+index 56cc2c0c32015fec4b880738620b8082ceba23fb..8f71e6a501d0aef0f55929358094e6a618a2fe29 100644
+--- a/llvm/include/llvm/ADT/PointerIntPair.h
++++ b/llvm/include/llvm/ADT/PointerIntPair.h
+@@ -34,6 +34,25 @@ template <typename Ptr> struct PunnedPointer {
+   static_assert(std::is_trivially_copy_constructible<Ptr>::value, "");
+   static_assert(std::is_trivially_move_constructible<Ptr>::value, "");
+ 
++#ifdef __CHERI_PURE_CAPABILITY__
++  // An array of bytes is passed to functions in integer registers, which drops
++  // the tag.
++  explicit constexpr PunnedPointer(intptr_t i = 0) : Data(i) {}
++  constexpr intptr_t asInt() const { return Data; }
++  constexpr operator intptr_t() const { return Data; }
++  constexpr PunnedPointer &operator=(intptr_t V) {
++    Data = V;
++    return *this;
++  }
++  Ptr *getPointerAddress() { return reinterpret_cast<Ptr *>(&Data); }
++  const Ptr *getPointerAddress() const {
++    return reinterpret_cast<const Ptr *>(&Data);
++  }
++
++private:
++  typedef intptr_t __attribute__((may_alias)) IntPtr;
++  IntPtr Data;
++#else
+   explicit constexpr PunnedPointer(intptr_t i = 0) { *this = i; }
+ 
+   constexpr intptr_t asInt() const {
+@@ -54,6 +73,7 @@ template <typename Ptr> struct PunnedPointer {
+ 
+ private:
+   alignas(Ptr) unsigned char Data[sizeof(Ptr)];
++#endif
+ };
+ } // namespace detail
+ 
 diff --git a/llvm/include/llvm/ADT/PointerSumType.h b/llvm/include/llvm/ADT/PointerSumType.h
 index 57f045035a7847f91fab250570960ef9fc8e7601..06d61d83a6f903246e9e32c380ea0fe939400aae 100644
 --- a/llvm/include/llvm/ADT/PointerSumType.h
@@ -1049,6 +1295,22 @@ index 9df4efd8e0853b729f530ff54f88bb391a5430e1..dc0c2129199df9a881052800ce519d94
  #include "llvm/ProfileData/MIBEntryDef.inc"
  #undef MIBEntryDef
      if (AccessHistogramSize > 0) {
+diff --git a/llvm/include/llvm/Support/Alignment.h b/llvm/include/llvm/Support/Alignment.h
+index 61f8febe882fd179f8291cf836d3abed1ad4c8a0..d5580ba0fba7decd7347e7f4cc9e262755b6289f 100644
+--- a/llvm/include/llvm/Support/Alignment.h
++++ b/llvm/include/llvm/Support/Alignment.h
+@@ -189,7 +189,10 @@ inline uintptr_t alignAddr(const void *Addr, Align Alignment) {
+   assert(static_cast<uintptr_t>(ArithAddr + Alignment.value() - 1) >=
+              ArithAddr &&
+          "Overflow");
+-  return alignTo(ArithAddr, Alignment);
++  // Only the distance goes through uint64_t, which can't hold a capability.
++  return ArithAddr + static_cast<size_t>(
++                         alignTo(static_cast<size_t>(ArithAddr), Alignment) -
++                         static_cast<size_t>(ArithAddr));
+ }
+ 
+ /// Returns the offset to the next integer (mod 2**64) that is greater than
 diff --git a/llvm/include/llvm/Support/SwapByteOrder.h b/llvm/include/llvm/Support/SwapByteOrder.h
 index e6d4c26838c6a79e909ec19952ba36c665cc7bff..9336102d4114a52b38768222d78a294a2429c23d 100644
 --- a/llvm/include/llvm/Support/SwapByteOrder.h
@@ -1140,6 +1402,33 @@ index 0c819f4a399af2edf4cfb12b2fe7a8011a01514a..977b97b156518b1cc29cdd466cfe3149
    // Re-raising a signal via `raise` loses the original siginfo. Recent
    // versions of linux (>= 3.9) support processes sending a signal to itself
    // with arbitrary signal information using a syscall. If this syscall is
+diff --git a/llvm/lib/Target/RISCV/RISCVInstrInfoXCheri.td b/llvm/lib/Target/RISCV/RISCVInstrInfoXCheri.td
+index d0b374a5a2c2c57ab06ac173d58affe130a7a597..419f3c618919c282e36d3729a94f8b88cb17e2d6 100644
+--- a/llvm/lib/Target/RISCV/RISCVInstrInfoXCheri.td
++++ b/llvm/lib/Target/RISCV/RISCVInstrInfoXCheri.td
+@@ -2001,7 +2001,7 @@ defm : PseudoCmpXchgPat<"atomic_cmp_swap_cap", PseudoCmpXchgCap, CLenVT, GPCR>;
+ 
+ /// Capability Mode Instructions
+ 
+-multiclass CheriLdPat<PatFrag LoadOp, RVInst Inst, ValueType ReturnVt = XLenVT> {
++multiclass CheriLdPat<SDPatternOperator LoadOp, RVInst Inst, ValueType ReturnVt = XLenVT> {
+   def : Pat<(ReturnVt (LoadOp (CapRegImm GPCR:$rs1, simm12:$imm12))),
+             (Inst GPCR:$rs1, simm12:$imm12)>;
+ }
+@@ -2290,8 +2290,11 @@ let Predicates = [HasYOrZCheriPurecapOrCheri, HasStdExtA, IsCapMode] in {
+ // Fences will be inserted for atomic load/stores according to the logic in
+ // RISCVTargetLowering::{emitLeadingFence,emitTrailingFence}.
+ 
+-defm : CheriLdPat<atomic_load_8,  CLB>;
+-defm : CheriLdPat<atomic_load_16, CLH>;
++// An unsigned load has to be one: nothing else clears the upper bits.
++defm : CheriLdPat<atomic_load_asext_8,  CLB>;
++defm : CheriLdPat<atomic_load_zext_8,   CLBU>;
++defm : CheriLdPat<atomic_load_asext_16, CLH>;
++defm : CheriLdPat<atomic_load_zext_16,  CLHU>;
+ defm : CheriLdPat<atomic_load_32, CLW>;
+ 
+ defm : CheriAtomicStPat<atomic_store_8,  CSB, GPR, XLenVT>;
 diff --git a/llvm/lib/Target/RISCV/RISCVInstrInfoY.td b/llvm/lib/Target/RISCV/RISCVInstrInfoY.td
 index d9cc6aecd49024ea1c0b755f8beb913fc2256939..740db65106db6713e0112a2f35b4f132b3001b2a 100644
 --- a/llvm/lib/Target/RISCV/RISCVInstrInfoY.td

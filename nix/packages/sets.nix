@@ -106,7 +106,7 @@ rec {
     export NATIVE_TBLGEN=${tblgen}/bin
   '' "install -D $OUT/sets-build/compiler/bin/llvm -t $out/bin";
   # The same with headers and libraries.
-  guest-dev = step "dev" [ ../../linux/sets/clang.cfg ] { LLVM_GUEST = guest-llvm-source; } ''
+  guest-dev = step "dev" [ ../../linux/sets/clang.cfg (../../linux/sets + "/clang++.cfg") ] { LLVM_GUEST = guest-llvm-source; } ''
     ln -s ${cheri-cxx} $OUT/cxx
     mkdir -p $OUT/sets-build/{compiler/bin,ncurses}
     ln -s ${guest-llvm}/bin/llvm $OUT/sets-build/compiler/bin/
@@ -118,7 +118,7 @@ rec {
   # Images of them, whole and in the pieces that a page fetches.
   cheri-disks = step "disks" [ ../../scripts/split-disks.mjs ] {
     nativeBuildInputs = [ erofs-utils nodejs-slim ];
-    SETS = "base tools";
+    SETS = "base tools"; # and dev, once its build has been tried
   } ''
     mkdir $OUT/sets
     ln -s ${guest-base}/set $OUT/sets/base

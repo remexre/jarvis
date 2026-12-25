@@ -19,7 +19,10 @@ EOF
 cc -o hello hello.c && ./hello
 ```
 
-`cc`, `clang`, `c++` and `clang++` need no options: `/usr/bin/clang.cfg` has them. Use
+`cc`, `clang`, `c++` and `clang++` need no options: `/usr/bin/clang.cfg` and
+`clang++.cfg` have them. The latter leaves out the headers that libc++ includes only
+because programs used to rely on it, which halves the time for `<iostream>`; a program
+that misses one wants `-U_LIBCPP_REMOVE_TRANSITIVE_INCLUDES`. Use
 `make` as usual; `CC` is `cc`. There are no shared libraries. To keep your work, do it
 in `/home` in the page, which the browser keeps ([browser-files.md](browser-files.md)), or
 in a directory of the host ([host-files.md](host-files.md)).
@@ -29,7 +32,25 @@ is vim. Nothing is configured, so git asks who you are before the first commit: 
 --global user.name` and `user.email`. That goes to `~/.gitconfig`, so in the page it is
 kept, as `/home` is.
 
-**The dev disk is not in the images yet.** Its compiler is still being built and tried.
+**The dev disk is not in the Nix images yet.** `scripts/build-sets.sh` makes it.
+
+### How long it takes
+
+The guest runs about 100 million instructions a second, and clang is a big program. On
+the machine that these were measured on (a cloud VM, 4 cores), with nothing in the
+cache at first:
+
+| | native | Firefox 162 |
+|---|---|---|
+| `hello.c`, the first time | 2.1 s | 3.3 s |
+| `hello.c`, compiled and linked | 1.5 s | 1.9 s |
+| a C file of 1,500 lines, `-O0` / `-O2` | 7 / 19 s | 9 / 23 s |
+| C++ with `<iostream>` | 25 s | 34 s |
+| Lua 5.4, 24,500 lines, `-O2` | 4 min 30 s | |
+| C++20 with `<regex>` and ten other headers, `-O2 -g` | 3 min 40 s | |
+
+Building in a directory of the host is as fast. The guest has 256 MiB of memory for
+this; more is `--ram` or `?ram=`.
 
 ## Disks
 
@@ -82,14 +103,26 @@ The guest's clang is as much work to build as the one that builds it.
 
 ## What had to change
 
-- **LLVM** to run purecap: `linux/sets/llvm.patch`. Mostly pointers that were kept in
-  integers of another type, such as the arguments of clang's messages, which are
-  `uint64_t`. Also one fix that the guest's compiler has and the cross compiler does
-  not, so as not to make everybody build that again: the bounds of variable length
-  arrays. The cross compiler asks for exact bounds, and where the capability format
-  cannot express them, the array has no tag. It starts at 513 bytes. `cc` in the
-  sysroot rounds up what goes into `alloca()`, and `musl.patch` does so for musl's own
-  arrays. A program cross-compiled with a large variable length array still crashes.
+- **LLVM** to run purecap: `linux/sets/llvm.patch`. Nearly all of it is pointers that
+  lose their tag: they were kept in integers of another type, such as the arguments of
+  clang's messages, which are `uint64_t`, or at unaligned addresses, or in an array of
+  bytes. That last one is subtle. An array of 8 aligned bytes can hold a capability, and
+  copies of it in memory keep the tag, but as an argument it travels in two integer
+  registers. LLVM's tagged pointers, `PointerIntPair`, were made that way.
+- **LLVM's code for small atomics.** Reading an `_Atomic unsigned char` or `short` gave a
+  number with the wrong sign, in purecap code only. The guest's compiler has the fix.
+  The cross compiler does not, so as not to make everybody build it again. As far as
+  we know, nothing that it builds here minds.
+- **The hart** has `lr.b`, `lr.h`, `sc.b` and `sc.h`, which LLVM uses for those atomics.
+- **Variable length arrays.** Another fix that only the guest's compiler has. The cross
+  compiler asks for exact bounds, and where the capability format cannot express them,
+  the array has no tag. It starts at 513 bytes. `cc` in the sysroot rounds up what goes
+  into `alloca()`, and `musl.patch` does so for musl's own arrays. A program
+  cross-compiled with a large variable length array still crashes.
+- **Where a program is loaded.** The kernel reserves the whole range of a program at once,
+  with bounds that are rounded outwards. For one of more than about 2 MB at the usual
+  address, that would begin at 0, which may not be mapped. So the linker puts programs at
+  4 MB.
 - **Gnulib's `rawmemchr` and `memchr`**, which read whole words, past the end of the string.
   The second crashed `grep` for some patterns such as `left +│`. musl's own look at the
   bounds.
