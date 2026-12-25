@@ -17,14 +17,15 @@ export class Jarvis {
    * A machine about to boot Linux. All but `args` are bytes; `initrd` may be
    * left out. `js` adds a JavaScript port, for web/machine.mjs to serve, and
    * `disks`, a list of { name, size }, disks whose requests nextDiskRequest() returns.
-   * `mounts` is a list of tags, for file systems and nextMessage().
+   * `mounts` is a list of tags, for file systems and nextMessage(). `seed`, 32 bytes,
+   * is where the guest's random numbers start.
    * @param {BufferSource | WebAssembly.Module} wasm
    */
-  static async createLinux(wasm, { firmware, kernel, initrd = new Uint8Array(), args = "", ramMiB = 128, js = false, disks = [], mounts = [] }) {
+  static async createLinux(wasm, { firmware, kernel, initrd = new Uint8Array(), args = "", ramMiB = 128, js = false, seed = crypto.getRandomValues(new Uint8Array(32)), disks = [], mounts = [] }) {
     const j = await Jarvis.create(wasm, { ramMiB: 1 });
     const x = j.#x;
     x.jarvis_destroy(j.#h);
-    const parts = [firmware, kernel, initrd, new TextEncoder().encode(args)];
+    const parts = [firmware, kernel, initrd, new TextEncoder().encode(args), seed];
     parts.push(new TextEncoder().encode(disks.map((d) => `${Math.floor(d.size / 512)} ${d.name}\n`).join("")));
     parts.push(new TextEncoder().encode(mounts.join("\n")));
     const refs = parts.map((p) => {
@@ -32,7 +33,7 @@ export class Jarvis {
       j.#bytes(at, p.length).set(p);
       return [at, p.length];
     });
-    j.#h = x.jarvis_create_linux(ramMiB, ...refs.slice(0, 4).flat(), js, ...refs.slice(4).flat());
+    j.#h = x.jarvis_create_linux(ramMiB, ...refs.slice(0, 4).flat(), js, refs[4][0], ...refs.slice(5).flat());
     for (const r of refs) x.jarvis_free(...r);
     if (j.#h === 0) throw new Error("the kernel is not a RISC-V Image, or RAM is too small");
     return j;

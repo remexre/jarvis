@@ -152,12 +152,20 @@ pub fn main(mut args: impl Iterator<Item = String>) -> i32 {
         })
     }).collect();
     let tags: Vec<&str> = mounts.iter().map(|m| &m.tag[..]).collect();
+    let mut seed = [0; 32];
+    if !counted {
+        if let Err(e) = File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut seed)) {
+            eprintln!("/dev/urandom: {e}");
+            std::process::exit(2);
+        }
+    }
     let image = Linux {
         firmware: &firmware,
         kernel: &kernel,
         initrd: &initrd,
         bootargs: bootargs.trim(),
         js: false,
+        seed,
         disks: &sizes,
         mounts: &tags,
     };

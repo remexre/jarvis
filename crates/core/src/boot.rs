@@ -17,6 +17,9 @@ pub struct Linux<'a> {
     pub bootargs: &'a str,
     /// Give the machine a JavaScript port, for a host that can run one.
     pub js: bool,
+    /// Where the guest's random numbers start. It has no other source, and without this
+    /// it would wait for one. The same seed makes the same run.
+    pub seed: [u8; 32],
     /// Names and sizes, in sectors, of the disks to give the machine. The host answers
     /// for what is on them.
     pub disks: &'a [(&'a str, u32)],
@@ -45,7 +48,7 @@ pub fn linux(ram: u32, cfg: Config, l: &Linux) -> Result<Cpu<Board>, &'static st
     }
     let (fdt_at, initrd_at) = (fdt_at as u32, initrd_at as u32);
     let initrd = (!l.initrd.is_empty()).then_some((initrd_at, initrd_at + l.initrd.len() as u32));
-    let tree = fdt::board(ram, l.bootargs, initrd, l.js, l.disks.len(), l.mounts.len());
+    let tree = fdt::board(ram, l.bootargs, &l.seed, initrd, l.js, l.disks.len(), l.mounts.len());
     // struct fw_dynamic_info: magic "OSBI", version 2, next address, next mode
     // (S), options, boot hart. It goes after the tree.
     let info: Vec<u8> =

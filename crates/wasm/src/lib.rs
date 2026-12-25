@@ -42,7 +42,7 @@ pub extern "C" fn jarvis_create(ram_mib: u32) -> *mut Machine {
 }
 /// A machine about to boot Linux: OpenSBI's fw_dynamic.bin, a RISC-V Image, a
 /// cpio archive (or nothing), and UTF-8 boot arguments. Null if they do not
-/// fit in RAM or the kernel is not an Image. `js` adds a JavaScript port, which
+/// fit in RAM or the kernel is not an Image. `seed` is for the guest's random numbers. `js` adds a JavaScript port, which
 /// the host then has to serve. `disks` is text, with a line for each disk: its
 /// size in sectors of 512 bytes, a space, and its name. `mounts` is the same for file
 /// systems, with their tags.
@@ -58,6 +58,7 @@ pub unsafe extern "C" fn jarvis_create_linux(
     args: *const u8,
     args_len: usize,
     js: bool,
+    seed: *const [u8; 32],
     disks: *const u8,
     disks_len: usize,
     mounts: *const u8,
@@ -82,6 +83,7 @@ pub unsafe extern "C" fn jarvis_create_linux(
         initrd: bytes(initrd, initrd_len),
         bootargs,
         js,
+        seed: *seed,
         disks: &disks,
         mounts: &mounts,
     };

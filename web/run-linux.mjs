@@ -33,7 +33,7 @@ const [module, firmware, kernel, initrd] = await Promise.all([
 ]);
 const args = `${BOOTARGS} ${o.append}`.trim();
 const disks = fileDisks(o.disk, o["no-disks"] ? undefined : o.dir);
-const j = await Jarvis.createLinux(module, { firmware, kernel, initrd, args, ramMiB: Number(o.ram), disks });
+const j = await Jarvis.createLinux(module, { firmware, kernel, initrd, args, ramMiB: Number(o.ram), disks, ...(o.counted && { seed: new Uint8Array(32) }) });
 
 // Lines to type, each once the output ends in a shell prompt.
 const lines = o.type === undefined ? undefined : (await readFile(o.type, "utf8")).split("\n");

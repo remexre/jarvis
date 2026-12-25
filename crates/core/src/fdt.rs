@@ -69,10 +69,19 @@ impl Writer {
     }
 }
 
-/// The tree for a board with `ram` bytes of RAM. `initrd` is a physical
+/// The tree for a board with `ram` bytes of RAM. `seed` is for the
+/// guest's random numbers. `initrd` is a physical
 /// address range; `js` is whether there is a JavaScript port, `disks` how many
 /// disks and `mounts` how many file systems there are.
-pub fn board(ram: u32, bootargs: &str, initrd: Option<(u32, u32)>, js: bool, disks: usize, mounts: usize) -> Vec<u8> {
+pub fn board(
+    ram: u32,
+    bootargs: &str,
+    seed: &[u8],
+    initrd: Option<(u32, u32)>,
+    js: bool,
+    disks: usize,
+    mounts: usize,
+) -> Vec<u8> {
     const CPU_INTC: u32 = 1;
     const PLIC: u32 = 2;
     const SYSCON: u32 = 3;
@@ -84,6 +93,7 @@ pub fn board(ram: u32, bootargs: &str, initrd: Option<(u32, u32)>, js: bool, dis
         w.str("model", "jarvis v1");
         w.node("chosen", |w| {
             w.str("bootargs", bootargs);
+            w.bytes("rng-seed", seed);
             w.str("stdout-path", &format!("/soc/serial@{UART_BASE:x}"));
             if let Some((start, end)) = initrd {
                 w.cells("linux,initrd-start", &[start]);
