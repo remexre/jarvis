@@ -34,13 +34,16 @@ export function guest(b) {
     await prompt();
   }
   const type = (line) => b.js("machine.type(new TextEncoder().encode(arguments[0] + '\\r'))", line);
-  /** Runs a command in the guest, and returns what it prints, but not the kernel's messages. */
+  /**
+   * Runs a command in the guest, and returns what it prints, but not the kernel's messages,
+   * nor what bash tells the terminal about pasting.
+   */
   async function sh(line, seconds) {
     const { length } = await log();
     await type(line);
     await until(line, async () => (await log()).length > length + line.length, seconds);
     await prompt(seconds);
-    const out = (await log()).slice(length).replaceAll("\r", "").replace(/^\[ *\d+\.\d+\] .*\n/gm, "");
+    const out = (await log()).slice(length).replace(/\r|\x1b\[\?2004[hl]/g, "").replace(/^\[ *\d+\.\d+\] .*\n/gm, "");
     return out.slice(out.indexOf("\n") + 1, out.lastIndexOf("\n") + 1).trim();
   }
 

@@ -18,7 +18,8 @@ grep -q "pagecheck: 0 failed" "$out"
 [ "${1:-node}" = firefox ] || exit 0
 
 out=$dir/page-demo.txt
-node web/browser.mjs linux/js/demo.txt --dir "$dir" --path /demo.html --timeout "${TIMEOUT:-300}" | tr -d '\r' | tee "$out"
+node web/browser.mjs linux/js/demo.txt --dir "$dir" --path /demo.html --timeout "${TIMEOUT:-300}" | tr -d '\r' |
+  sed -u 's/\x1b\[?2004[hl]//g' | tee "$out"  # bash turns bracketed paste on and off
 expect() { grep -qxF -- "$1" "$out" || { echo "the demo did not say: $1"; exit 1; }; }
 expect "A page with a computer in it"
 expect "page: Hello from the shell/Hello from the shell"
