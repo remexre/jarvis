@@ -130,6 +130,11 @@ static void pointers(void) {
         "a string that runs past its bounds");
   close(fd[0]); close(fd[1]);
   free(buf);
+  // Bounds for this much need an alignment of 2 MB, which is more than musl's 16-bit offsets reach.
+  size_t big = 129 << 20;
+  if ((buf = malloc(big))) buf[big - 1] = 'x'; // there may not be as much memory
+  check(!buf || (len(buf) >= big && buf[big - 1] == 'x'), "malloc() of 129 MB");
+  free(buf);
 }
 
 static void memory(void) {
