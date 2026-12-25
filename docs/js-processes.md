@@ -104,7 +104,8 @@ through that file, and does not ask for a capability.
 
 **This is not a browser sandbox.** The program can call `fetch`, use
 IndexedDB, or start workers, like any script of the page's origin. Capabilities limit
-what it can do in the guest.
+what it can do in the guest. What it cannot reach is the page itself, with its document
+and its variables, except for [what the page offers](embedding.md).
 
 ### Where buffers live
 
@@ -150,6 +151,7 @@ seconds. `web/sys.mjs` is the reference.
 | Signals | `signal(name, f or "ignore" or "default", { restart })`, `checkSignals` |
 | Time | `sleep`, `now(clock)` |
 | Memory | `mmap`, `munmap`, and a `Cap`'s `narrow`, `read`, `write`, `load`, `store`, `at`, `drop` |
+| The page | `page.call`, `page.take`: see [embedding.md](embedding.md#from-javascript-processes) |
 | Anything else | `syscall(name, ...args)`, and `syscallCap` for calls that return a pointer |
 
 `console.log` writes to descriptor 1 and `console.error` to 2.

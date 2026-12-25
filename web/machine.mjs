@@ -90,6 +90,7 @@ function reply({ id, what, ret, data }) {
   for (const [ch, c] of channels) {
     if (c.id !== id) continue;
     const to = j.jsWindow(ch);
+    if (!to) return;
     if (!what) {
       to.set(data);
       return j.raiseJs(ch, 0, data.length);

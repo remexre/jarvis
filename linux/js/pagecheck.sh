@@ -37,7 +37,7 @@ head -c 300000 /dev/urandom >$t; cat $t >/page/exact; cat /page/exact | cmp - $t
 ok "$(cat /page/big | wc -c)" 1000000 "a megabyte"
 ok "$(dd if=/page/big bs=1000 count=3 2>/dev/null | md5sum)" "$(cat /page/big | head -c 3000 | md5sum)" "in small reads"
 head -c 150000 $t >/page/sink; ok "$? $(cat /page/sunk)" "0 150000" "write() gets it as it comes"
-cat $t >/page/sink 2>$t.err; ok "$? $(grep -c 'No space' $t.err)" "1 1" "and can refuse"
+cat $t >/page/sink 2>$t.err; ok "$? $(grep -c 'No space' $t.err)" "1 1" "and can refuse"; rm $t.err
 sh -c 'exec >/page/once; echo partial; kill -9 $$'; ok "$(log)" "" "a process that is killed sets nothing"
 
 # Streams.
@@ -70,6 +70,12 @@ yes | head -n 2 >/dev/null; ok $? 0 "a closed pipe ends it"
 forever & a=$!; usleep 200000; kill -9 $a; wait $a; ok "$? $(log)" "137 forever: aborted" "kill -9 in the middle of a call"
 later 300 & later 300 & wait; ok "$(ls -l /page/bin/later | cut -c1-10)" "-r-xr-xr-x" "two at once"
 page /page/text 2>/dev/null; ok $? 126 "a file is not a command"
+
+# Every open file has a channel, of which there are 64.
+i=0; while [ $i -lt 70 ]; do cat /page/never 2>>$t.err & i=$((i + 1)); done
+usleep 500000; ok "$(grep -c 'temporarily unavailable' $t.err)" 7 "63 files at once, and no more"
+kill $(jobs -p); wait; ok "$(cat /page/readonly)" 42 "and they come back"
+log >/dev/null
 
 # What the page takes back.
 cat /page/gone 2>$t & a=$!; usleep 100000; withdraw gone; wait $a

@@ -1,0 +1,280 @@
+# jarvis in a page of your own
+
+A page can boot jarvis and offer it things: a heading, a stream of clicks, a function.
+They appear under `/page` in the guest, as files and commands, so that a shell, a C
+program and a [JavaScript process](js-processes.md) all use them the same way.
+
+```html
+<h1 id="title">Hello</h1>
+<script type="module">
+  import { boot, value, events, command } from "./jarvis/embed.mjs";
+
+  const machine = await boot({
+    images: "images",
+    terminal, // yours, or leave it out
+    page: {
+      title: value({ get: () => title.textContent, set: (s) => { title.textContent = s; } }),
+      clicks: events(document, "click", (e) => `${e.clientX} ${e.clientY}`),
+      bin: {
+        highlight(selector) {
+          const found = document.querySelectorAll(selector);
+          found.forEach((e) => e.classList.add("highlight"));
+          return `${found.length} found`;
+        },
+      },
+    },
+  });
+</script>
+```
+
+```sh
+~ # cat /page/title
+Hello
+~ # date > /page/title
+~ # highlight 'a[href^=http]'
+12 found
+~ # while read x y; do echo "$x across"; done < /page/clicks
+```
+
+`web/demo.html` is a page like that. After `scripts/build-cheri.sh`, run
+`node web/serve.mjs` and open `/demo.html` at the address it prints; with Nix, `nix run`
+and the same.
+
+Programs see what the page offers and nothing else of it. **That is not a security
+boundary.** It is a matter of tidiness: a JavaScript process is a worker of the page's
+own origin, and can `fetch` whatever the page can. Do not run programs that you would
+not run as a script of the page.
+
+## What a page needs
+
+- **The files:** `web/*.mjs`, in one directory, on the page's own origin, because
+  browsers start workers from nowhere else. They need no bundler.
+- **The images,** in one directory: `jarvis_wasm.wasm`, `fw_dynamic.bin`, `Image`,
+  `rootfs.cpio`, and `disks/` if there are any. `web/serve.mjs` shows where each comes
+  from.
+- **Two headers** on the page and on the `.mjs` files, for shared memory:
+
+  ```
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp
+  ```
+
+  They have side effects. Images, scripts and frames from other origins load only if
+  those agree, by CORS or a `Cross-Origin-Resource-Policy` header. The page also loses
+  `window.opener`. A page in a frame needs the headers on every page around it.
+
+## `boot(options)`
+
+Fetches the images, boots, and resolves to a `Machine` when it starts to run. The first
+prompt comes a second or two later. It rejects if a file is missing or the page is not
+cross-origin isolated.
+
+| Option | |
+|---|---|
+| `images` | the directory, relative to the page. `"images"` if left out |
+| `terminal` | an object with `write(bytes)` and `onData(f)`, where `f` takes text or bytes. That is what xterm.js and its likes have. Leave it out for a machine without a console to look at |
+| `page` | what to offer: an object of names and things |
+| `ramMiB`, `args` | 128, and more kernel arguments, such as `"quiet"` |
+| `disks` | read-only disks, if not those in `images/disks`. See `web/disk.mjs` |
+| `onConsole(bytes)` | console output, whether or not there is a terminal |
+| `onPageError(error, path)` | an error in a function of a file. It goes to `console.error` if left out |
+
+| `Machine` | |
+|---|---|
+| `expose(path, thing)` | offers something more, in place of what was at that path. Returns a function that takes it back |
+| `expose({ name: thing })` | the same for several |
+| `withdraw(path)` | takes back a file or a whole directory |
+| `type(text)` | types at the console |
+| `stop()` | pulls the plug. `poweroff` in the guest is the orderly way |
+| `terminate()` | the same, also if the machine no longer answers |
+| `stopped` | a promise of `{ code }` after a power-off, or `{ error }` |
+
+A page that shows and hides parts of itself can offer what belongs to each part while it
+is there: `const undo = machine.expose("bin/zoom", zoom)`. A command that is started after
+`expose()` returns finds it.
+
+## What to offer
+
+| Thing | In the guest |
+|---|---|
+| `{ ... }` | a directory. Commands in `/page/bin` are in `PATH` |
+| `value({ get, set })` | a file with one value, as a line of text |
+| `file({ get, set })`, `file({ get, write })` | a file, byte for byte |
+| `events(target, type, format)` | a file that goes on: a line for each event |
+| `feed()` | the same for what the page passes to its `push()` |
+| `(...args) => result` | a command that prints its result, and a function for JavaScript |
+| `command(f)` | a command with standard input and output |
+| `object(f)` | a JavaScript object, for JavaScript processes |
+
+All functions may be async. Those of files and commands get a **context** with `signal`, an
+`AbortSignal` that fires when the process closes the file, ends or is killed, and `pid`.
+
+### Values and files
+
+`get(context)` runs when somebody starts to read. What it returns is text, bytes, a `Blob`,
+or anything else as JSON. If it returns an async iterable, such as an async generator, or
+a `ReadableStream`, the file goes on until that ends. The next item is asked for when the
+one before has been read.
+
+`value()` adds the newline that a line needs, and takes one away before `set(text)`.
+`set()` is called for every `write()`, with all that was written since the file was opened,
+so `echo purple > /page/hue` fails at once if `set()` throws.
+
+`file()` adds and removes nothing. `set(text, { bytes })` is called once, when the last
+process that has the file open closes it, and not if a signal killed that process. If
+it throws, `close()` fails, and most shells do not look at that. `write(bytes)` gets the
+data as it comes instead, and the writer waits for it.
+
+`>>` works where there is a `get`: `set()` gets the old text with the new behind it.
+
+Without `get`, the file cannot be read, and without `set` or `write`, not written, not
+even by root. Files have no size: `ls` shows 0, and an editor that trusts that thinks
+they are empty. They cannot be sought in, like a pipe.
+
+### Streams of events
+
+`events(target, type, format)` listens while somebody reads. `format(event)` returns the
+line, or `undefined` to leave the event out. `type` may be an array.
+
+```js
+keys: events(document, "keydown", (e) => (e.ctrlKey ? undefined : e.key)),
+```
+
+`feed()` is for everything else. Every reader gets every line that is pushed after its
+first read. Nothing is dropped for a slow reader: the lines wait in the page's memory.
+
+```js
+const news = feed();
+await boot({ page: { news } });
+socket.onmessage = (m) => news.push(m.data);
+```
+
+### Functions
+
+A plain function gets the arguments of its command as strings. What it returns is printed
+as a line; an iterator or a stream is printed as it goes, and `undefined` not at all. If it
+throws, the message goes to standard error and the status is 1.
+
+```js
+bin: {
+  add: (a, b) => Number(a) + Number(b),
+  async *countdown(n) { for (; n > 0; n--) yield n, await sleep(1000); },
+}
+```
+
+`command(f)` is for one that reads input or needs more control. `f` gets the context
+with, besides,
+
+- `argv`, with the command first, `cwd` and `env`
+- `stdin`: an async iterable of bytes, with `text()`, `bytes()`, and `lines()`, an async
+  iterable of strings
+- `stdout` and `stderr`, with `write(text or bytes)`, whose promise resolves when the
+  process has taken it
+
+and returns the exit status, or nothing for 0.
+
+```js
+bin: {
+  // cat README.md | render
+  render: command(async ({ stdin }) => { preview.innerHTML = marked(await stdin.text()); }),
+  // confirm "Delete it?" && rm x
+  confirm: command(({ argv }) => (confirm(argv.slice(1).join(" ")) ? 0 : 1)),
+}
+```
+
+A command takes input only when `f` asks for it, so one in the body of a `while read` loop
+leaves the rest for the loop.
+
+### Objects
+
+`object(f)` hands a JavaScript process a `MessagePort`, an `OffscreenCanvas`, a `File`, or
+anything else that `postMessage()` can carry. `f` runs for each process that asks. It gets
+`pid`, a `signal` that fires when the process ends, and `transfer(x)`, which marks what has
+to move and not be copied, and returns it.
+
+```js
+canvas: object(({ transfer }) => transfer(element.transferControlToOffscreen())),
+```
+
+## From JavaScript processes
+
+Files are files: `sys.readFile("/page/title")`, `sys.open()`, `sys.poll()`. And commands are
+programs, for `sys.spawn()`. Besides, there is
+
+- **`sys.page.call(name, ...args)`**, which calls a plain function and returns its result.
+  It is synchronous, like all of `sys`. Arguments and result go through JSON, so numbers
+  stay numbers. What the page throws is thrown as a `sys.PageError` with its `name` and
+  `message`.
+- **`await sys.page.take(name)`**, which gets an `object()`.
+
+```js
+#!/bin/js
+const n = sys.page.call("bin/add", 1, 2);
+const canvas = await sys.page.take("canvas");
+```
+
+A blocking call and the event loop do not mix: while a program is in `call()`, `read()` or
+`sleep()`, no message arrives on a port that it took. `/bin/life.js` draws on the demo's
+canvas.
+
+## When things go wrong
+
+| | |
+|---|---|
+| The page is slow | The process sleeps in its system call. There is no timeout. ^C and `timeout` work, and the page hears by `signal` |
+| `get`, `set` or `write` throws | The call fails. An error whose `code` is a name like `"EACCES"` gives that one. `NotAllowedError` and `NotFoundError` of the browser give `EACCES` and `ENOENT`. All others give `EIO`, and go to `onPageError` |
+| A signal with a handler, or ^C at a shell's `read` | The call returns `EINTR`, or starts again. Nothing of a stream is lost: a line that was on its way is there for the next read |
+| The process is killed | `signal` fires. A write that the page has already been given is not taken back |
+| The page takes something back | Whoever has it open gets `ENODEV`, from calls that wait too, and `signal` fires. New ones find nothing |
+| The page navigates away or is closed | The machine goes with it, like all workers of a page |
+| Too much at once | An open file of `/page`, a command that runs and a JavaScript process take one channel each, and `/page` itself takes one. There are 64, and then opening fails with `EAGAIN` |
+
+## How it works
+
+`/page` is a file system in the kernel, `drivers/misc/jarvis-page.c` in
+`linux/js/linux.patch`, mounted by `/init`. It uses the same device as `/dev/js`: each open
+file is a channel with a 64 KiB window of its own, half for each direction. A read rings
+the bell and sleeps, the machine's worker posts a message to the page, `web/page.mjs`
+there calls the function, and the answer comes back the same way with an interrupt.
+
+So nothing waits on the page but the process that asked. A synchronous call from
+JavaScript needs nothing new either: it is a system call, and those already block.
+
+The page sends the names whenever they change. After `expose()`, its answers to processes
+wait until the kernel has made the change, so a command that offers a file has done so
+when it exits.
+
+A file of a command holds `#!/bin/page`, so the kernel runs `/bin/page FILE ARG...`
+(`linux/js/page.c`). An `ioctl` on the file gives it a descriptor for one call. Over that,
+the page sends one message at a time: write this to standard output, read some input, exit.
+A C program can make the same `ioctl`, or run the command.
+
+An object cannot go through a file. The file has a ticket in it, a random name, that the
+worker shows to the page for the object, for as long as it has the file open. So the
+file's permissions and mount still decide who gets it.
+
+COST
+
+## What was tested
+
+`scripts/check-page.sh firefox` runs `linux/js/pagecheck.sh` in the guest, against a page
+that offers what `web/pagetest.mjs` does, and then the demo, where it types commands and
+looks at the page after each. Without `firefox`, it runs the first part under Node.
+
+Not tested: other browsers, `boot()` in a page that is itself in a frame, and a stream that runs for
+hours.
+
+## Provisional choices
+
+These are the ones that would be hard to change once pages and scripts depend on them.
+
+1. **Files and commands under `/page`,** and not a call in `sys` alone. That is what makes
+   it work for the shell and for C.
+2. **`/page/bin` is in `PATH`, last,** so a page cannot replace a program of the guest.
+3. **`value()` sets on every write, `file()` once at the end.** The first can report
+   errors to a shell. The second never shows the page half a document.
+4. **A plain function gets strings from a shell and JSON values from JavaScript.** The
+   same function serves both, and has to convert if it cares.
+5. **JSON for `sys.page.call()`,** so no bytes, dates or cycles. Those are for `object()`
+   and files.
+6. **The terminal is `write()` and `onData()`,** and says nothing of its size.
