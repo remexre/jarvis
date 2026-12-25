@@ -630,6 +630,62 @@ index 0000000000000000000000000000000000000000..2448c20cb274e30ba9267a4a37be008b
 +#ifndef __CHERI_PURE_CAPABILITY__
 +#include "../lite_malloc.c"
 +#endif
+diff --git a/src/process/execl.c b/src/process/execl.c
+index 5ee5c81e357c0756cb30bb4bb43c9adb6d35ae20..ca9b31b72eaf4a969e24571b78e23dec08003479 100644
+--- a/src/process/execl.c
++++ b/src/process/execl.c
+@@ -10,7 +10,8 @@ int execl(const char *path, const char *argv0, ...)
+ 	va_end(ap);
+ 	{
+ 		int i;
+-		char *argv[argc+1];
++		/* clang 21 needs a size that bounds can express. */
++		char *argv[__builtin_cheri_round_representable_length((argc+1)*sizeof(char *))/sizeof(char *)];
+ 		va_start(ap, argv0);
+ 		argv[0] = (char *)argv0;
+ 		for (i=1; i<argc; i++)
+diff --git a/src/process/execle.c b/src/process/execle.c
+index 37ca50349ac21db3d4789688046e31da0b16b57a..523764b45f44c39d609c7b66757b9d9e6aeffaec 100644
+--- a/src/process/execle.c
++++ b/src/process/execle.c
+@@ -10,7 +10,8 @@ int execle(const char *path, const char *argv0, ...)
+ 	va_end(ap);
+ 	{
+ 		int i;
+-		char *argv[argc+1];
++		/* clang 21 needs a size that bounds can express. */
++		char *argv[__builtin_cheri_round_representable_length((argc+1)*sizeof(char *))/sizeof(char *)];
+ 		char **envp;
+ 		va_start(ap, argv0);
+ 		argv[0] = (char *)argv0;
+diff --git a/src/process/execlp.c b/src/process/execlp.c
+index 5eed886e716fa9721bf953b877df19a89bd5718f..3ae0da2a1db87b11649636b154861fd90368b5df 100644
+--- a/src/process/execlp.c
++++ b/src/process/execlp.c
+@@ -10,7 +10,8 @@ int execlp(const char *file, const char *argv0, ...)
+ 	va_end(ap);
+ 	{
+ 		int i;
+-		char *argv[argc+1];
++		/* clang 21 needs a size that bounds can express. */
++		char *argv[__builtin_cheri_round_representable_length((argc+1)*sizeof(char *))/sizeof(char *)];
+ 		va_start(ap, argv0);
+ 		argv[0] = (char *)argv0;
+ 		for (i=1; i<argc; i++)
+diff --git a/src/process/execvp.c b/src/process/execvp.c
+index ef3b9dd598fc57ab8f257c4043c9f00c62000234..367e4bf2062000b83713ea8b3e81c2129a5dfbd4 100644
+--- a/src/process/execvp.c
++++ b/src/process/execvp.c
+@@ -27,7 +27,8 @@ int __execvpe(const char *file, char *const argv[], char *const envp[])
+ 	l = strnlen(path, PATH_MAX-1)+1;
+ 
+ 	for(p=path; ; p=z) {
+-		char b[l+k+1];
++		/* clang 21 needs a size that bounds can express. */
++		char b[__builtin_cheri_round_representable_length(l+k+1)];
+ 		z = __strchrnul(p, ':');
+ 		if (z-p >= l) {
+ 			if (!*z++) break;
 diff --git a/src/process/riscv32/vfork.S b/src/process/riscv32/vfork.S
 new file mode 100644
 index 0000000000000000000000000000000000000000..9c0e595e7ddab06efe6b0ba21f2c99908c10f8e9
@@ -877,10 +933,21 @@ index 7b4d5e02776fdf3313f911cf8f325d7fd1592e48..1f850f1ecf49da5cf4747674ed97cba2
  	bool cap_sentry = cap_sealed && (cap_perms & __CHERI_BW_CAP_PERMISSION_EXECUTE__);
  #else
 diff --git a/src/stdio/vfprintf.c b/src/stdio/vfprintf.c
-index 932637b408169d282c5c04130ba991eccf0f09f7..b7c8e938496fc98d1b13cc2eb0e6e1b43b38aa92 100644
+index 932637b408169d282c5c04130ba991eccf0f09f7..9ccbcd6e559c3112dc91d305f2522d36a6681b4b 100644
 --- a/src/stdio/vfprintf.c
 +++ b/src/stdio/vfprintf.c
-@@ -484,7 +484,7 @@ static int fmt_cap(FILE *f, const void *cap, unsigned fmt) {
+@@ -194,7 +194,9 @@ static int fmt_fp(FILE *f, long double y, int w, int p, int fl, int t, int ps)
+ 	int max_mant_slots = 1 + (max_mant_dig-29+7)/8 + 1;
+ 	int max_exp_slots = (max_exp+max_mant_dig+28+8)/9;
+ 	int bufsize = max_mant_slots + max_exp_slots;
+-	uint32_t big[bufsize];
++	/* clang 21 leaves a variable length array whose size no bounds can
++	 * express without a tag. Round the size up. */
++	uint32_t big[__builtin_cheri_round_representable_length(bufsize*sizeof(uint32_t))/sizeof(uint32_t)];
+ 	uint32_t *a, *d, *r, *z;
+ 	int e2=0, e, i, j, l;
+ 	char buf[9+LDBL_MANT_DIG/4], *s;
+@@ -484,7 +486,7 @@ static int fmt_cap(FILE *f, const void *cap, unsigned fmt) {
  		*--z = 'i';
  	}
  
@@ -889,7 +956,7 @@ index 932637b408169d282c5c04130ba991eccf0f09f7..b7c8e938496fc98d1b13cc2eb0e6e1b4
  	if (fmt) {
  		if (!(perms & __CHERI_CAP_PERMISSION_GLOBAL__)) {
  #if 0
-@@ -505,7 +505,7 @@ static int fmt_cap(FILE *f, const void *cap, unsigned fmt) {
+@@ -505,7 +507,7 @@ static int fmt_cap(FILE *f, const void *cap, unsigned fmt) {
  	}
  #endif
  
@@ -898,7 +965,7 @@ index 932637b408169d282c5c04130ba991eccf0f09f7..b7c8e938496fc98d1b13cc2eb0e6e1b4
  	if (!tag || is_sealed) {
  #else
  	if (!tag || is_sealed || (fmt && !(perms & __CHERI_CAP_PERMISSION_GLOBAL__))) {
-@@ -541,7 +541,7 @@ static int fmt_cap(FILE *f, const void *cap, unsigned fmt) {
+@@ -541,7 +543,7 @@ static int fmt_cap(FILE *f, const void *cap, unsigned fmt) {
  	 * be chained together.
  	 */
  	if (fmt) {
@@ -907,7 +974,7 @@ index 932637b408169d282c5c04130ba991eccf0f09f7..b7c8e938496fc98d1b13cc2eb0e6e1b4
  #ifdef __CHERI_BW_CAP_PERMISSION_ACCESS_SYSTEM_REGISTERS__
  		if (perms & __CHERI_BW_CAP_PERMISSION_ACCESS_SYSTEM_REGISTERS__)
  #else
-@@ -605,7 +605,7 @@ static int fmt_cap(FILE *f, const void *cap, unsigned fmt) {
+@@ -605,7 +607,7 @@ static int fmt_cap(FILE *f, const void *cap, unsigned fmt) {
  
  	/* Permissions */
  	unsigned perms_macros[] =  {

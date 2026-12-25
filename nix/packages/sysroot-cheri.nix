@@ -30,8 +30,10 @@ stdenv.mkDerivation {
     cp -r --no-preserve=mode ${headers}/include/. $out/include/
     cat >$out/cc <<END
     #!${runtimeShell}
-    # clang for purecap programs on musl. It links static ones.
+    # clang for purecap programs on musl. It links static ones. This clang leaves
+    # alloca(n) without a tag if no bounds can express n, so round n up.
     flags="${flags} -fuse-ld=lld -Wno-unused-command-line-argument
+      -D__builtin_alloca(n)=__builtin_alloca(__builtin_cheri_round_representable_length(n))
       -nostdinc -isystem $out/include -isystem $resource"
     for a; do
       case \$a in -c|-S|-E|-M|-MM|-r|-nostdlib|-Wl,-r) exec ${llvm}/bin/clang \$flags "\$@";; esac

@@ -146,8 +146,10 @@ sysroot() {
   cp -r "$OUT/headers/usr/include/." "$sys/include/"
   cat >"$sys/cc" <<END
 #!/bin/sh
-# clang for purecap programs on musl. It links static ones.
+# clang for purecap programs on musl. It links static ones. This clang leaves
+# alloca(n) without a tag if no bounds can express n, so round n up.
 flags="--target=riscv32-unknown-linux-musl ${march[*]} -mno-relax -fuse-ld=lld
+  -D__builtin_alloca(n)=__builtin_alloca(__builtin_cheri_round_representable_length(n))
   -Wno-unused-command-line-argument -nostdinc -isystem $sys/include -isystem $cheri_h"
 for a; do
   case \$a in -c|-S|-E|-M|-MM|-r|-nostdlib|-Wl,-r) exec $bin/clang \$flags "\$@";; esac
