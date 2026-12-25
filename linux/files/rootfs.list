@@ -1,0 +1,2 @@
+file /bin/filetest ${OUT}/filetest 0755 0 0
+file /bin/filecheck linux/files/check.sh 0755 0 0

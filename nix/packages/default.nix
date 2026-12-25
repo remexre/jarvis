@@ -77,11 +77,16 @@ let
       patches = [ ../../linux/cheri/opensbi.patch ];
       llvm = cheri-llvm;
     };
-    # With the drivers of /dev/js and /page.
+    # With the drivers of /dev/js and /page, and fixes for 9p.
     cheri-kernel = callPackage ./kernel.nix {
       name = "cheri-kernel-7.1";
       src = sources.cheri-linux;
-      patches = [ ../../linux/cheri/linux.patch ../../linux/js/linux.patch ../../linux/js/hvc.patch ];
+      patches = [
+        ../../linux/cheri/linux.patch
+        ../../linux/js/linux.patch
+        ../../linux/js/hvc.patch
+        ../../linux/files/linux.patch
+      ];
       configs = [
         ../../linux/jarvis.config
         ../../linux/cheri/jarvis-cheri.config
@@ -122,15 +127,18 @@ let
           ../../linux/js/rootfs.list
           ../../linux/js/check.sh
           ../../linux/js/pagecheck.sh
+          ../../linux/files/rootfs.list
+          ../../linux/files/check.sh
           (lib.fileset.fileFilter (f: f.hasExt "js") ../../linux/js)
         ];
       };
-      lists = [ "rootfs.list" "cheri/rootfs.list" "js/rootfs.list" ];
+      lists = [ "rootfs.list" "cheri/rootfs.list" "js/rootfs.list" "files/rootfs.list" ];
       programs = {
         busybox = "${cheri-busybox}/busybox";
         js = js-stub;
         page = cheri-program ../../linux/js/page.c;
         abitest = cheri-program ../../linux/cheri/abitest.c;
+        filetest = cheri-program ../../linux/files/filetest.c;
         bench = cheri-program ../../linux/js/bench.c;
         layout = cheri-program ../../linux/cheri/layout.c;
         replay = cheri-program ../../linux/js/replay.c;
@@ -145,7 +153,7 @@ let
   jarvis = rec {
     jarvis-run = rust {
       name = "jarvis-run";
-      crates = [ "core" "run" ];
+      crates = [ "9p" "core" "run" ];
     };
     jarvis-cosim = rust {
       name = "jarvis-cosim";
