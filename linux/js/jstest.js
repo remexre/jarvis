@@ -174,6 +174,18 @@ function capabilities() {
   const full = thrown(() => { for (;; n++) many.push(m.narrow(0, 8)); });
   check(full === "EMFILE" && n > 900, `a process can hold about a thousand (${n})`);
   many.forEach((c) => c.drop());
+  // Signals wait while a capability is dropped, since garbage collection does that.
+  let seen = 0;
+  sys.signal("SIGUSR1", () => seen++);
+  const late = m.narrow(0, 8);
+  const sender = sys.spawn("sh", ["sh", "-c", `usleep 100000; kill -USR1 ${sys.getpid()}`]);
+  for (const t = performance.now(); performance.now() - t < 400; );
+  late.drop();
+  const early = seen;
+  sys.getpid();
+  check(early === 0 && seen === 1, "drop() runs no handlers, and the next call does");
+  sys.wait(sender);
+  sys.signal("SIGUSR1", "default");
   sys.munmap(m);
   check(thrown(() => m.read(0, 1)) === "EFAULT", "unmapped memory is EFAULT");
   check(thrown(() => m.load(0)) === "EFAULT", "also for load()");
@@ -182,6 +194,29 @@ function capabilities() {
   const text = parseInt(map, 16);
   check(thrown(() => sys.syscall("munmap", text, PAGE)) === "EINVAL", "a program cannot unmap its stub by address");
   check(thrown(() => sys.mmap(PAGE, PROT.READ, MAP.PRIVATE | MAP.ANONYMOUS | MAP.FIXED, -1, 0, text)) === "ERESERVATION", "nor map over it");
+}
+
+async function garbage() {
+  // Nobody can ask for a collection, so make some and wait. These never fit at once.
+  const m = sys.mmap(PAGE);
+  const kept = m.narrow(8, 8, "R");
+  m.write(8, "kept");
+  let made = 0;
+  const lose = (n) => { for (let i = 0; i < n; i++, made++) m.narrow(0, 8); };
+  const end = performance.now() + 20_000;
+  while (made < 3000 && performance.now() < end) {
+    try {
+      lose(100);
+    } catch (e) {
+      if (e.code !== "EMFILE") throw e;
+      const junk = []; // small objects: V8 is slow to react to big buffers
+      for (let i = 0; i < 2e6; i++) junk.push({ i });
+    }
+    await new Promise((f) => setTimeout(f, 10));
+  }
+  check(made >= 3000, `garbage collection drops capabilities (${made} made, table of 1024)`);
+  check(sys.text(kept.read(0, 4)) === "kept" && m.valid && m.read(8, 1)[0] === 107, "but not those still in use");
+  sys.munmap(m);
 }
 
 function misc() {
@@ -207,6 +242,7 @@ files();
 processes();
 signals();
 capabilities();
+await garbage();
 misc();
 console.log(`jstest: ${failures} failed`);
 sys.exit(failures ? 1 : 0);
