@@ -1,8 +1,9 @@
 //! Hart state, the step loop and trap entry/return.
 
 use crate::bus::Bus;
-use crate::cap::{self, perm, Cap, CapExt, CapFmt};
+use crate::cap::{self, perm, Cap, CapExt, CapFmt, Reach};
 use crate::csr::Csrs;
+use crate::decode::{decode, CodeCache, Kind, Op};
 use crate::mmu::{Acc, Tlb};
 use crate::rvc;
 
@@ -79,8 +80,12 @@ pub struct Cpu<B: Bus> {
     pub bus: B,
     pub cfg: Config,
     pub fmt: CapFmt,
-    /// Capability registers; x0 stays null.
-    pub x: [Cap; 32],
+    /// Capability registers; x0 stays null. The last one is not a register: it takes
+    /// what is written to x0.
+    pub x: [Cap; 33],
+    /// For each register, what the capability that was last in it as the base of an
+    /// access or of address arithmetic can reach. The last one is for ddc.
+    pub(crate) reach: [Reach; 33],
     /// Program counter capability. `pcc.addr` is the pc.
     pub pcc: Cap,
     pub prv: Priv,
@@ -102,16 +107,24 @@ pub struct Cpu<B: Bus> {
     /// CHERI registers and instructions available at this privilege.
     pub(crate) cheri_on: bool,
     pub(crate) irq: Option<(u32, Priv)>,
+    /// How data accesses and fetches translate, for the TLB: see mmu.rs.
+    pub(crate) data_ctx: u32,
+    pub(crate) fetch_ctx: u32,
 
     // --- scratch for the instruction in flight ---
     pub(crate) next_pc: u32,
     /// Replacement PCC, when the instruction installs one.
     pub(crate) next_pcc: Option<Cap>,
     pub(crate) inc_instret: bool,
+    /// The interrupt lines or a page of code may have changed.
     pub(crate) poll_irqs: bool,
+    /// The instruction did more than go on to `next_pc`: `next_pcc` or `poll_irqs`
+    /// is set.
+    pub(crate) unusual: bool,
     prv_changed: bool,
 
     pub(crate) tlb: Tlb,
+    code: CodeCache,
     rvc_table: rvc::Table,
 }
 
@@ -123,7 +136,8 @@ impl<B: Bus> Cpu<B> {
         let mut cpu = Cpu {
             bus,
             cfg,
-            x: [Cap::NULL; 32],
+            x: [Cap::NULL; 33],
+            reach: [Reach::NONE; 33],
             pcc: Cap { addr: reset_pc, ..root },
             prv: Priv::M,
             csr: Csrs::reset(root, cfg),
@@ -136,12 +150,16 @@ impl<B: Bus> Cpu<B> {
             int_mode: false,
             cheri_on: false,
             irq: None,
+            data_ctx: 0,
+            fetch_ctx: 0,
             next_pc: reset_pc,
             next_pcc: None,
             inc_instret: false,
             poll_irqs: false,
+            unusual: false,
             prv_changed: false,
             tlb: Tlb::new(),
+            code: CodeCache::new(),
             rvc_table: rvc::Table::new(cfg.sail_compat),
             fmt,
         };
@@ -154,6 +172,7 @@ impl<B: Bus> Cpu<B> {
     pub fn sync(&mut self) {
         self.x[0] = Cap::NULL;
         self.tlb.flush();
+        self.code.flush();
         self.refresh();
     }
 
@@ -164,6 +183,7 @@ impl<B: Bus> Cpu<B> {
     }
 
     fn refresh_pcc(&mut self) {
+        self.refresh_ctx();
         let c = &self.csr;
         self.cheri_on = !self.cfg.ext.hybrid
             || match self.prv {
@@ -215,9 +235,12 @@ impl<B: Bus> Cpu<B> {
         self.csr.mip | self.ext_irq
     }
 
-    /// Re-sample the interrupt lines. Call after the host advances time or
-    /// gives a device input.
+    /// Re-sample the interrupt lines. Call after the host advances time, gives a
+    /// device input or writes to RAM.
     pub fn update_irqs(&mut self) {
+        while let Some(page) = self.bus.changed_code() {
+            self.code.forget(page);
+        }
         let (meip, seip) = self.bus.external_irqs();
         self.ext_irq = (meip as u32) << 11 | (seip as u32) << 9;
         // Leave `run` promptly.
@@ -256,22 +279,91 @@ impl<B: Bus> Cpu<B> {
     }
 
     /// Execute one instruction, or take one trap or interrupt.
-    #[inline]
     pub fn step(&mut self) {
-        self.inc_instret = self.csr.mcountinhibit & 4 == 0;
-        let retired = if let Some((n, to)) = self.irq {
-            self.enter_trap(n, 0, Some(to));
-            false
-        } else {
-            match self.fetch_execute() {
-                Ok(()) => true,
-                Err(t) => {
-                    self.enter_trap(t.cause, t.tval, None);
-                    false
+        self.burst(1);
+    }
+
+    /// Takes from 1 to `max` steps, stopping early where something out of the
+    /// ordinary happens. Returns how many.
+    #[inline(always)]
+    fn burst(&mut self, max: u32) -> u32 {
+        let mut ran = 0;
+        if self.irq.is_some() || self.csr.mcountinhibit != 0 {
+            return self.slow_step();
+        }
+        while let Some(page) = self.code_page() {
+            let start = self.pcc.addr;
+            let before = ran;
+            let mut pc = start;
+            loop {
+                let at = page + ((pc & 0xfff) >> 1) as usize;
+                let mut op = self.code.get(at);
+                if op.kind == Kind::Blank {
+                    op = self.decode_at(at, pc);
+                }
+                if op.kind <= Kind::System {
+                    self.count(ran - before);
+                    return if ran > 0 { ran } else { self.slow_step() };
+                }
+                let mut next = pc.wrapping_add(op.len());
+                let r = self.exec(op, pc, &mut next);
+                ran += 1;
+                if r.is_err() || self.unusual || (next ^ start) >> 12 != 0 {
+                    // settle() counts the last one.
+                    self.count(ran - before - 1);
+                    let more = r.is_ok() && !self.unusual;
+                    self.next_pc = next;
+                    self.settle(r, true);
+                    if more && ran < max {
+                        break;
+                    }
+                    return ran;
+                }
+                pc = next;
+                self.pcc.addr = pc;
+                if ran == max {
+                    self.count(ran - before);
+                    return ran;
                 }
             }
-        };
+        }
+        if ran > 0 { ran } else { self.slow_step() }
+    }
 
+    /// One step with nothing taken for granted: it may be an interrupt, or a trap
+    /// from fetching.
+    #[cold]
+    fn slow_step(&mut self) -> u32 {
+        self.inc_instret = self.csr.mcountinhibit & 4 == 0;
+        if let Some((n, to)) = self.irq {
+            self.enter_trap(n, 0, Some(to));
+            self.settle(Ok(()), false);
+        } else {
+            let r = self.fetch().and_then(|op| {
+                let mut next = self.next_pc;
+                let r = self.exec(op, self.pcc.addr, &mut next);
+                self.next_pc = next;
+                r
+            });
+            // A write to minstret takes the place of counting this instruction.
+            self.settle(r, self.inc_instret);
+        }
+        1
+    }
+
+    /// Counts instructions that retired.
+    #[inline(always)]
+    fn count(&mut self, n: u32) {
+        self.csr.minstret = self.csr.minstret.wrapping_add(n as u64);
+        self.csr.mcycle = self.csr.mcycle.wrapping_add(n as u64);
+    }
+
+    /// Ends a step: takes the trap, moves on to `next_pc` and counts.
+    fn settle(&mut self, r: Result<(), Trap>, count: bool) {
+        self.unusual = false;
+        if let Err(t) = r {
+            self.enter_trap(t.cause, t.tval, None);
+        }
         // Advance pc. Staying inside the bounds of an unchanged PCC cannot
         // affect its tag, so only the other cases need the full check.
         let next = self.next_pc;
@@ -288,7 +380,7 @@ impl<B: Bus> Cpu<B> {
             }
         }
 
-        if retired && self.inc_instret {
+        if count && r.is_ok() {
             self.csr.minstret = self.csr.minstret.wrapping_add(1);
         }
         if self.csr.mcountinhibit & 1 == 0 {
@@ -312,17 +404,46 @@ impl<B: Bus> Cpu<B> {
     /// when a device wants the host, as at power-off. Returns the number of steps taken.
     pub fn run(&mut self, n: u32) -> u32 {
         self.wfi = false;
-        for i in 0..n {
-            self.step();
+        let mut ran = 0;
+        while ran < n {
+            ran += self.burst(n - ran);
             if self.wfi {
                 self.wfi = false;
                 if self.mip() & self.csr.mie == 0 || self.bus.wants_host() {
                     self.wfi = true;
-                    return i + 1;
+                    break;
                 }
             }
         }
-        n
+        ran
+    }
+
+    /// The decoded instructions of the page that pc is on, if all of it is inside the
+    /// bounds and it is in RAM.
+    #[inline(always)]
+    fn code_page(&mut self) -> Option<usize> {
+        let pc = self.pcc.addr;
+        if !self.pcc_ok || !cap::in_bounds(self.pcc_bounds, pc & !0xfff, 0x1000) {
+            return None;
+        }
+        let pa = self.translate(pc, Acc::Fetch).ok()?;
+        if !self.bus.is_ram(pa) {
+            return None;
+        }
+        let mode = (self.int_mode as u32) << 1 | self.cheri_on as u32;
+        Some(self.code.slot(pa, mode, &mut self.bus))
+    }
+
+    /// Fills in one instruction of the page that pc is on.
+    #[cold]
+    fn decode_at(&mut self, at: usize, pc: u32) -> Op {
+        // It does not trap: `code_page` has been here.
+        let op = match self.fetch_half(pc) {
+            Ok(lo) if lo & 3 == 3 && pc & 0xfff == 0xffe => Op::SPLIT,
+            _ => self.fetch().unwrap_or(Op::SPLIT),
+        };
+        self.code.set(at, op);
+        op
     }
 
     #[inline(always)]
@@ -334,8 +455,8 @@ impl<B: Bus> Cpu<B> {
         }
     }
 
-    #[inline(always)]
-    fn fetch_execute(&mut self) -> Result<(), Trap> {
+    /// Fetches the instruction at pc, checking everything, and sets `next_pc`.
+    fn fetch(&mut self) -> Result<Op, Trap> {
         const CHERI: Trap = Trap { cause: cause::CHERI_FETCH, tval: 0 };
         let pc = self.pcc.addr;
         self.next_pc = pc;
@@ -346,7 +467,7 @@ impl<B: Bus> Cpu<B> {
         if lo & 3 != 3 {
             self.next_pc = pc.wrapping_add(2);
             let insn = self.rvc_table.expand(lo as u16, !self.int_mode);
-            self.execute(insn, lo)
+            Ok(decode(insn, self.int_mode, self.cheri_on).compressed())
         } else {
             let pc2 = pc.wrapping_add(2);
             if !cap::in_bounds(self.pcc_bounds, pc2, 2) {
@@ -354,9 +475,18 @@ impl<B: Bus> Cpu<B> {
             }
             let hi = self.fetch_half(pc2)?;
             self.next_pc = pc.wrapping_add(4);
-            let insn = hi << 16 | lo;
-            self.execute(insn, insn)
+            Ok(decode(hi << 16 | lo, self.int_mode, self.cheri_on))
         }
+    }
+
+    /// The trap of an illegal instruction, which reports its bits: 16 of them if it
+    /// is compressed. It has just been fetched, so this fetch does not trap.
+    #[cold]
+    pub(crate) fn illegal(&mut self) -> Trap {
+        let pc = self.pcc.addr;
+        let lo = self.fetch_half(pc).unwrap_or(0);
+        let hi = if lo & 3 == 3 { self.fetch_half(pc.wrapping_add(2)).unwrap_or(0) } else { 0 };
+        Trap { cause: cause::ILLEGAL, tval: hi << 16 | lo }
     }
 
     /// Trap entry. `irq` carries the target privilege of an interrupt.

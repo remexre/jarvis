@@ -332,6 +332,19 @@ impl CapFmt {
         c
     }
 
+    /// What accesses through `c` may do and where, if they may do anything.
+    #[inline]
+    pub fn reach(&self, c: Cap) -> Option<Reach> {
+        if !c.tag || c.sealed() || self.malformed(c.meta) {
+            return None;
+        }
+        let (base, top) = decode_bounds(c.addr, c.meta);
+        let perms = self.ap_perms(c.meta);
+        // Bounds that wrap around are left to `authorizes`.
+        let len = if base == 0 && top >= 1 << 32 { 1 << 32 } else { top.min(1 << 32).checked_sub(base as u64)? };
+        Some(Reach { meta: c.meta, base, len, perms })
+    }
+
     /// Does a data access of `size` bytes at `addr` pass the capability check?
     #[inline(always)]
     pub fn authorizes(&self, c: Cap, addr: u32, size: u32, need: u32) -> bool {
@@ -342,6 +355,39 @@ impl CapFmt {
             return false;
         }
         in_bounds(decode_bounds(c.addr, c.meta), addr, size)
+    }
+}
+
+/// The decoded bounds and permissions of an unsealed capability that had its tag.
+///
+/// They hold for every tagged capability with the same metadata whose address is
+/// inside these bounds: an address inside the bounds decodes to the same ones.
+#[derive(Clone, Copy, Debug)]
+pub struct Reach {
+    meta: u32,
+    base: u32,
+    len: u64,
+    pub perms: u32,
+}
+
+impl Reach {
+    /// Is for no capability.
+    pub const NONE: Reach = Reach { meta: META_CT, base: 0, len: 0, perms: 0 };
+
+    #[inline(always)]
+    pub fn contains(&self, addr: u32) -> bool {
+        (addr.wrapping_sub(self.base) as u64) < self.len
+    }
+    /// Whether these are the bounds and permissions of `c`. If not, they may be all
+    /// the same.
+    #[inline(always)]
+    pub fn is_for(&self, c: Cap) -> bool {
+        c.tag && c.meta == self.meta && self.contains(c.addr)
+    }
+    /// Whether an access is allowed. If not, ask [`CapFmt::authorizes`].
+    #[inline(always)]
+    pub fn allows(&self, addr: u32, size: u32, need: u32) -> bool {
+        addr.wrapping_sub(self.base) as u64 + size as u64 <= self.len && self.perms & need == need
     }
 }
 

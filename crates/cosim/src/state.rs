@@ -38,17 +38,21 @@ impl Bus for TestBus {
     fn store(&mut self, pa: u32, size: u32, val: u32) -> Option<bool> {
         let o = self.ram.offset(pa, size)?;
         self.note(pa);
-        self.ram.store(o, size, val);
-        Some(false)
+        Some(self.ram.store(o, size, val))
     }
     fn load_cap(&mut self, pa: u32) -> Option<(u64, bool)> {
         self.ram.offset(pa, 8).map(|o| self.ram.load_cap(o))
     }
-    fn store_cap(&mut self, pa: u32, bits: u64, tag: bool) -> Option<()> {
+    fn store_cap(&mut self, pa: u32, bits: u64, tag: bool) -> Option<bool> {
         let o = self.ram.offset(pa, 8)?;
         self.note(pa);
-        self.ram.store_cap(o, bits, tag);
-        Some(())
+        Some(self.ram.store_cap(o, bits, tag))
+    }
+    fn watch_code(&mut self, pa: u32) {
+        self.ram.watch(pa);
+    }
+    fn changed_code(&mut self) -> Option<u32> {
+        self.ram.changed()
     }
     fn is_ram(&self, pa: u32) -> bool {
         self.ram.offset(pa, 1).is_some()

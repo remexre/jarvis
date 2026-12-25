@@ -1,36 +1,14 @@
-//! Instruction decode and execution.
+//! Instruction execution.
 
 use crate::bus::Bus;
 use crate::cap::{self, perm, Cap};
 use crate::cpu::{cause, Cpu, Priv, Trap};
 use crate::csr::{CsrOp, TSR, TVM, TW};
+use crate::decode::{Kind, Op};
 use crate::mmu::{Acc, PG_Y};
 
 const fn trap<T>(cause: u32, tval: u32) -> Result<T, Trap> {
     Err(Trap { cause, tval })
-}
-
-#[inline(always)]
-fn imm_i(insn: u32) -> u32 {
-    ((insn as i32) >> 20) as u32
-}
-#[inline(always)]
-fn imm_s(insn: u32) -> u32 {
-    ((insn as i32) >> 25 << 5) as u32 | insn >> 7 & 0x1f
-}
-#[inline(always)]
-fn imm_b(insn: u32) -> u32 {
-    ((insn as i32) >> 31 << 12) as u32
-        | (insn >> 7 & 1) << 11
-        | (insn >> 25 & 0x3f) << 5
-        | (insn >> 8 & 0xf) << 1
-}
-#[inline(always)]
-fn imm_j(insn: u32) -> u32 {
-    ((insn as i32) >> 31 << 20) as u32
-        | insn & 0xf_f000
-        | (insn >> 20 & 1) << 11
-        | (insn >> 21 & 0x3ff) << 1
 }
 
 impl<B: Bus> Cpu<B> {
@@ -44,159 +22,167 @@ impl<B: Bus> Cpu<B> {
         self.w(rd, Cap::int(v));
     }
 
-    /// Execute `insn`. `raw` is what mtval reports if it is illegal (the
-    /// 16-bit parcel, for compressed instructions).
+    /// Execute a decoded instruction. `pc` is where it is, as in `pcc`, and `next` is
+    /// the address after it, which a jump changes.
     #[inline(always)]
-    pub(crate) fn execute(&mut self, insn: u32, raw: u32) -> Result<(), Trap> {
-        match self.dispatch(insn) {
-            Ok(true) => Ok(()),
-            Ok(false) => trap(cause::ILLEGAL, raw),
-            Err(t) => Err(t),
+    pub(crate) fn exec(&mut self, op: Op, pc: u32, next: &mut u32) -> Result<(), Trap> {
+        let (rd, rs1, rs2, imm) = (op.rd as usize, op.rs1 as usize, op.rs2(), op.imm);
+        macro_rules! set {
+            ($v:expr) => {{
+                let v: u32 = $v;
+                self.x[rd] = Cap::int(v)
+            }};
         }
-    }
-
-    /// Ok(false) means the instruction is illegal here.
-    #[inline(always)]
-    fn dispatch(&mut self, insn: u32) -> Result<bool, Trap> {
-        let rd = (insn >> 7 & 31) as usize;
-        let rs1 = (insn >> 15 & 31) as usize;
-        let rs2 = (insn >> 20 & 31) as usize;
-        let f3 = insn >> 12 & 7;
-        let f7 = insn >> 25;
-        match insn & 0x7f {
-            // LUI
-            0x37 => self.wi(rd, insn & !0xfff),
-            // AUIPC
-            0x17 => {
-                let v = self.pcc.addr.wrapping_add(insn & !0xfff);
-                if self.int_mode {
-                    self.wi(rd, v);
-                } else {
-                    let (ok, mut c) = self.fmt.set_addr(self.pcc, v);
-                    c.tag &= ok;
-                    self.w(rd, c);
+        macro_rules! a {
+            () => {
+                self.x[rs1].addr
+            };
+        }
+        macro_rules! b {
+            () => {
+                self.x[rs2].addr
+            };
+        }
+        macro_rules! branch {
+            ($take:expr) => {
+                if $take {
+                    *next = pc.wrapping_add(imm);
                 }
+            };
+        }
+        match op.kind {
+            Kind::Nop => {}
+            Kind::Li => set!(imm),
+            Kind::AuipcX => set!(pc.wrapping_add(imm)),
+            Kind::AuipcY => {
+                let to = pc.wrapping_add(imm);
+                self.x[rd] = if self.pcc_ok && cap::in_bounds(self.pcc_bounds, to, 1) {
+                    Cap { addr: to, ..self.pcc }
+                } else {
+                    let (ok, c) = self.fmt.set_addr(self.pcc, to);
+                    Cap { tag: c.tag && ok, ..c }
+                };
             }
-            // JAL
-            0x6f => {
-                let link = self.link();
-                self.next_pc = self.pcc.addr.wrapping_add(imm_j(insn));
-                self.w(rd, link);
+            Kind::J => *next = pc.wrapping_add(imm),
+            Kind::Jal => {
+                self.x[rd] = self.link(*next);
+                *next = pc.wrapping_add(imm);
             }
-            // JALR
-            0x67 if f3 == 0 => {
+            Kind::Jalr => {
                 let src = self.x[rs1];
-                let imm = imm_i(insn);
                 let target = src.addr.wrapping_add(imm) & !1;
-                let link = self.link();
-                self.w(rd, link);
-                self.next_pc = target;
+                self.x[rd] = self.link(*next);
+                *next = target;
                 if !self.int_mode {
                     let c = if imm == 0 && src.addr & 1 == 0 { src.unsealed() } else { src };
-                    self.next_pcc = Some(self.fmt.yaddrw(c, target, false));
+                    // Most jumps stay in the PCC, and then nothing changes but pc.
+                    let same = self.pcc_ok
+                        && c.tag
+                        && c.meta == self.pcc.meta
+                        && cap::in_bounds(self.pcc_bounds, c.addr, 1)
+                        && cap::in_bounds(self.pcc_bounds, target, 1);
+                    if !same {
+                        self.next_pcc = Some(self.fmt.yaddrw(c, target, false));
+                        self.unusual = true;
+                    }
                 }
             }
-            // Branches
-            0x63 => {
-                let (a, b) = (self.x[rs1].addr, self.x[rs2].addr);
-                let take = match f3 {
-                    0 => a == b,
-                    1 => a != b,
-                    4 => (a as i32) < b as i32,
-                    5 => a as i32 >= b as i32,
-                    6 => a < b,
-                    7 => a >= b,
-                    _ => return Ok(false),
-                };
-                if take {
-                    self.next_pc = self.pcc.addr.wrapping_add(imm_b(insn));
-                }
+            Kind::Beq => branch!(a!() == b!()),
+            Kind::Bne => branch!(a!() != b!()),
+            Kind::Blt => branch!((a!() as i32) < b!() as i32),
+            Kind::Bge => branch!(a!() as i32 >= b!() as i32),
+            Kind::Bltu => branch!(a!() < b!()),
+            Kind::Bgeu => branch!(a!() >= b!()),
+            Kind::Lb => set!(self.load(rs1, imm, 1)? as i8 as u32),
+            Kind::Lh => set!(self.load(rs1, imm, 2)? as i16 as u32),
+            Kind::Lw => set!(self.load(rs1, imm, 4)?),
+            Kind::Lbu => set!(self.load(rs1, imm, 1)?),
+            Kind::Lhu => set!(self.load(rs1, imm, 2)?),
+            Kind::Ly => self.x[rd] = self.load_cap(rs1, imm, false)?,
+            Kind::Sb => self.store(rs1, imm, 1, b!())?,
+            Kind::Sh => self.store(rs1, imm, 2, b!())?,
+            Kind::Sw => self.store(rs1, imm, 4, b!())?,
+            Kind::Sy => self.store_cap(rs1, imm, self.x[rs2])?,
+            Kind::Addi => set!(a!().wrapping_add(imm)),
+            Kind::Slli => set!(a!() << (imm & 31)),
+            Kind::Slti => set!(((a!() as i32) < imm as i32) as u32),
+            Kind::Sltiu => set!((a!() < imm) as u32),
+            Kind::Xori => set!(a!() ^ imm),
+            Kind::Srli => set!(a!() >> (imm & 31)),
+            Kind::Srai => set!((a!() as i32 >> (imm & 31)) as u32),
+            Kind::Ori => set!(a!() | imm),
+            Kind::Andi => set!(a!() & imm),
+            Kind::Add => set!(a!().wrapping_add(b!())),
+            Kind::Sub => set!(a!().wrapping_sub(b!())),
+            Kind::Sll => set!(a!() << (b!() & 31)),
+            Kind::Slt => set!(((a!() as i32) < b!() as i32) as u32),
+            Kind::Sltu => set!((a!() < b!()) as u32),
+            Kind::Xor => set!(a!() ^ b!()),
+            Kind::Srl => set!(a!() >> (b!() & 31)),
+            Kind::Sra => set!((a!() as i32 >> (b!() & 31)) as u32),
+            Kind::Or => set!(a!() | b!()),
+            Kind::And => set!(a!() & b!()),
+            Kind::MulDiv => set!(muldiv(imm, a!(), b!())),
+            Kind::YMv => self.x[rd] = self.x[rs1],
+            Kind::YAddi => self.x[rd] = self.moved(rs1, imm),
+            Kind::YAdd => self.x[rd] = self.moved(rs1, b!()),
+            Kind::System | Kind::Amo | Kind::AmoY | Kind::Rvy => {
+                self.next_pc = *next;
+                let r = self.exec_other(op);
+                *next = self.next_pc;
+                return r;
             }
-            // Loads
-            0x03 => {
-                let size = 1 << (f3 & 3);
-                if f3 == 3 || f3 >= 6 || self.reserved_base(rs1) {
-                    return Ok(false);
-                }
-                let v = self.load(rs1, imm_i(insn), size)?;
-                self.wi(rd, match f3 {
-                    0 => v as u8 as i8 as u32,
-                    1 => v as u16 as i16 as u32,
-                    _ => v,
-                });
-            }
-            // Stores
-            0x23 => {
-                if f3 > 2 || self.reserved_base(rs1) {
-                    return Ok(false);
-                }
-                self.store(rs1, imm_s(insn), 1 << f3, self.x[rs2].addr)?;
-            }
-            // OP-IMM
-            0x13 => {
-                let a = self.x[rs1].addr;
-                let imm = imm_i(insn);
-                let sh = rs2 as u32;
-                let v = match f3 {
-                    0 => a.wrapping_add(imm),
-                    1 if f7 == 0 => a << sh,
-                    2 => ((a as i32) < imm as i32) as u32,
-                    3 => (a < imm) as u32,
-                    4 => a ^ imm,
-                    5 if f7 == 0 => a >> sh,
-                    5 if f7 == 0x20 => (a as i32 >> sh) as u32,
-                    6 => a | imm,
-                    7 => a & imm,
-                    _ => return Ok(false),
-                };
-                self.wi(rd, v);
-            }
-            // OP
-            0x33 => {
-                let (a, b) = (self.x[rs1].addr, self.x[rs2].addr);
-                let v = match (f7, f3) {
-                    (0, 0) => a.wrapping_add(b),
-                    (0x20, 0) => a.wrapping_sub(b),
-                    (0, 1) => a << (b & 31),
-                    (0, 2) => ((a as i32) < b as i32) as u32,
-                    (0, 3) => (a < b) as u32,
-                    (0, 4) => a ^ b,
-                    (0, 5) => a >> (b & 31),
-                    (0x20, 5) => (a as i32 >> (b & 31)) as u32,
-                    (0, 6) => a | b,
-                    (0, 7) => a & b,
-                    (1, _) => muldiv(f3, a, b),
-                    _ => return Ok(false),
-                };
-                self.wi(rd, v);
-            }
-            // FENCE, FENCE.I. One hart, no instruction cache: both are no-ops.
-            0x0f => return Ok(f3 <= 1),
-            // AMO
-            0x2f => return self.amo(insn, rd, rs1, rs2),
-            // SYSTEM
-            0x73 => return self.system(insn, rd, rs1, rs2, f3),
-            // RVY
-            0x7b => return self.rvy(insn, rd, rs1, rs2, f3, f7),
-            _ => return Ok(false),
+            Kind::Illegal | Kind::Blank | Kind::Split => return Err(self.illegal()),
         }
-        Ok(true)
+        Ok(())
+    }
+
+    /// The kinds that still have the instruction word.
+    #[inline(never)]
+    fn exec_other(&mut self, op: Op) -> Result<(), Trap> {
+        let (insn, rd, rs1, rs2) = (op.imm, op.rd as usize, op.rs1 as usize, op.rs2());
+        let legal = match op.kind {
+            Kind::System => self.system(insn, rd, rs1, rs2, insn >> 12 & 7)?,
+            Kind::Amo => self.amo(insn, rd, rs1, rs2)?,
+            Kind::AmoY => self.amo_cap(insn, rd, rs1, rs2)?,
+            _ => self.rvy(insn, rd, rs1, rs2)?,
+        };
+        if legal { Ok(()) } else { Err(self.illegal()) }
     }
 
     /// Link value: a sealed entry in capability mode, else an integer.
     #[inline(always)]
-    fn link(&self) -> Cap {
+    fn link(&self, to: u32) -> Cap {
         if self.int_mode {
-            Cap::int(self.next_pc)
+            Cap::int(to)
         } else {
-            Cap { addr: self.next_pc, ..self.pcc }.sealed_entry()
+            Cap { addr: to, ..self.pcc }.sealed_entry()
         }
     }
 
-    /// Memory instructions based on x0 are reserved in capability mode.
+    /// Has interrupts and changed code looked at before the next instruction.
+    #[cold]
+    fn look_up(&mut self) {
+        self.poll_irqs = true;
+        self.unusual = true;
+    }
+
+    /// A register's capability with `by` added to its address.
     #[inline(always)]
-    fn reserved_base(&self, rs1: usize) -> bool {
-        rs1 == 0 && !self.int_mode
+    fn moved(&mut self, rs1: usize, by: u32) -> Cap {
+        let c = self.x[rs1];
+        let to = c.addr.wrapping_add(by);
+        if self.reach[rs1].is_for(c) && self.reach[rs1].contains(to) {
+            return Cap { addr: to, ..c };
+        }
+        self.moved_far(rs1, c, to)
+    }
+    #[inline(never)]
+    fn moved_far(&mut self, rs1: usize, c: Cap, to: u32) -> Cap {
+        if let Some(r) = self.fmt.reach(c) {
+            self.reach[rs1] = r;
+        }
+        self.fmt.yaddrw(c, to, false)
     }
 
     /// The authorising capability and effective address of an access.
@@ -207,10 +193,25 @@ impl<B: Bus> Cpu<B> {
         (auth, base.addr.wrapping_add(off))
     }
 
+    /// Does an access through `auth`, from `authority(rs1, _)`, pass the capability
+    /// check?
+    #[inline(always)]
+    fn authorizes(&mut self, rs1: usize, auth: Cap, va: u32, size: u32, need: u32) -> bool {
+        let r = &self.reach[if self.int_mode { 32 } else { rs1 }];
+        (r.is_for(auth) && r.allows(va, size, need)) || self.authorizes_anew(rs1, auth, va, size, need)
+    }
+    #[inline(never)]
+    fn authorizes_anew(&mut self, rs1: usize, auth: Cap, va: u32, size: u32, need: u32) -> bool {
+        if let Some(r) = self.fmt.reach(auth) {
+            self.reach[if self.int_mode { 32 } else { rs1 }] = r;
+        }
+        self.fmt.authorizes(auth, va, size, need)
+    }
+
     #[inline(always)]
     fn load(&mut self, rs1: usize, off: u32, size: u32) -> Result<u32, Trap> {
         let (auth, va) = self.authority(rs1, off);
-        if !self.fmt.authorizes(auth, va, size, perm::R) {
+        if !self.authorizes(rs1, auth, va, size, perm::R) {
             return trap(cause::CHERI_LOAD, va);
         }
         if va & (size - 1) == 0 {
@@ -232,14 +233,16 @@ impl<B: Bus> Cpu<B> {
         let pa = self.translate(va, Acc::Load)?;
         let v = self.bus.load(pa, size).ok_or(Trap { cause: cause::LOAD_ACCESS, tval: va })?;
         // Reading a device can change its interrupt line.
-        self.poll_irqs |= !self.bus.is_ram(pa);
+        if !self.bus.is_ram(pa) {
+            self.look_up();
+        }
         Ok(v)
     }
 
     #[inline(always)]
     fn store(&mut self, rs1: usize, off: u32, size: u32, v: u32) -> Result<(), Trap> {
         let (auth, va) = self.authority(rs1, off);
-        if !self.fmt.authorizes(auth, va, size, perm::W) {
+        if !self.authorizes(rs1, auth, va, size, perm::W) {
             return trap(cause::CHERI_STORE, va);
         }
         if va & (size - 1) == 0 {
@@ -263,8 +266,10 @@ impl<B: Bus> Cpu<B> {
     #[inline(always)]
     fn store_pa(&mut self, pa: u32, va: u32, size: u32, v: u32) -> Result<(), Trap> {
         match self.bus.store(pa, size, v) {
-            Some(device) => {
-                self.poll_irqs |= device;
+            Some(changed) => {
+                if changed {
+                    self.look_up();
+                }
                 Ok(())
             }
             None => trap(cause::STORE_ACCESS, va),
@@ -273,9 +278,6 @@ impl<B: Bus> Cpu<B> {
 
     fn amo(&mut self, insn: u32, rd: usize, rs1: usize, rs2: usize) -> Result<bool, Trap> {
         let f5 = insn >> 27;
-        if insn >> 12 & 7 != 2 || self.reserved_base(rs1) {
-            return Ok(false);
-        }
         let (auth, va) = self.authority(rs1, 0);
         match f5 {
             // LR.W
@@ -416,55 +418,18 @@ impl<B: Bus> Cpu<B> {
         Ok(true)
     }
 
-    #[inline(always)]
-    fn rvy(
-        &mut self,
-        insn: u32,
-        rd: usize,
-        rs1: usize,
-        rs2: usize,
-        f3: u32,
-        f7: u32,
-    ) -> Result<bool, Trap> {
-        if !self.cheri_on {
-            return Ok(false);
+    fn rvy(&mut self, insn: u32, rd: usize, rs1: usize, rs2: usize) -> Result<bool, Trap> {
+        // YBNDSWI
+        if insn >> 12 & 7 == 5 {
+            if insn >> 29 != 7 {
+                return Ok(false);
+            }
+            let len = cap::ybndswi_len(insn >> 20 & 0x1ff);
+            let c = self.fmt.set_bounds(self.x[rs1], len, true);
+            self.w(rd, c);
+            return Ok(true);
         }
-        let a = self.x[rs1];
-        match f3 {
-            // LY
-            1 => {
-                if self.reserved_base(rs1) {
-                    return Ok(false);
-                }
-                let c = self.load_cap(rs1, imm_i(insn), false)?;
-                self.w(rd, c);
-                Ok(true)
-            }
-            // SY
-            2 => {
-                if self.reserved_base(rs1) {
-                    return Ok(false);
-                }
-                self.store_cap(rs1, imm_s(insn), self.x[rs2])?;
-                Ok(true)
-            }
-            // YADDI
-            4 => {
-                let c = self.fmt.yaddrw(a, a.addr.wrapping_add(imm_i(insn)), false);
-                self.w(rd, c);
-                Ok(true)
-            }
-            // YBNDSWI
-            5 if insn >> 29 == 7 => {
-                let len = cap::ybndswi_len(insn >> 20 & 0x1ff);
-                let c = self.fmt.set_bounds(a, len, true);
-                self.w(rd, c);
-                Ok(true)
-            }
-            3 => self.amo_cap(insn, rd, rs1, rs2),
-            0 => Ok(self.rvy_reg(rd, rs1, rs2, f7)),
-            _ => Ok(false),
-        }
+        Ok(self.rvy_reg(rd, rs1, rs2, insn >> 25))
     }
 
     fn rvy_reg(&mut self, rd: usize, rs1: usize, rs2: usize, f7: u32) -> bool {
@@ -486,8 +451,6 @@ impl<B: Bus> Cpu<B> {
                 _ => return false,
             }),
             0b1111000 if rs2 == 0 => Cap::int(cap::yamask(a.addr)),
-            0b0000011 if rs2 == 0 => a,
-            0b0000011 => fmt.yaddrw(a, a.addr.wrapping_add(b.addr), false),
             0b0000001 => Cap { addr: a.addr, meta: b.addr, tag: false },
             0b0000110 => Cap::int((a == b) as u32),
             0b0000111 => fmt.yunseals(a, b),
@@ -512,6 +475,7 @@ impl<B: Bus> Cpu<B> {
             0b0101011 if hybrid && rs1 == 0 && rs2 <= 1 => {
                 let meta = fmt.with_mode(self.pcc.meta, rs2 == 1);
                 self.next_pcc = Some(Cap { meta, ..self.pcc });
+                self.unusual = true;
                 return true;
             }
             _ => return false,
@@ -520,24 +484,25 @@ impl<B: Bus> Cpu<B> {
         true
     }
 
-    /// Checks shared by all capability-sized accesses.
+    /// Checks shared by all capability-sized accesses. Returns the permissions of
+    /// `auth`.
     #[inline(always)]
-    fn cap_access(&self, auth: Cap, va: u32, need: u32) -> Result<(), Trap> {
+    fn cap_access(&mut self, rs1: usize, auth: Cap, va: u32, need: u32) -> Result<u32, Trap> {
         let load = need == perm::R;
-        if !self.fmt.authorizes(auth, va, 8, need) {
+        if !self.authorizes(rs1, auth, va, 8, need) {
             return trap(if load { cause::CHERI_LOAD } else { cause::CHERI_STORE }, va);
         }
         if va & 7 != 0 {
             return trap(if load { cause::LOAD_ACCESS } else { cause::STORE_ACCESS }, va);
         }
-        Ok(())
+        // Whatever passes the check leaves this behind.
+        Ok(self.reach[if self.int_mode { 32 } else { rs1 }].perms)
     }
 
-    /// What a capability read from memory looks like through `auth` and the
+    /// What a capability read from memory looks like through permissions `p` and the
     /// page it came from.
     #[inline(always)]
-    fn loaded(&self, auth: Cap, attr: u32, (bits, mut tag): (u64, bool)) -> Cap {
-        let p = self.fmt.perms(auth.meta);
+    fn loaded(&self, p: u32, attr: u32, (bits, mut tag): (u64, bool)) -> Cap {
         tag &= p & perm::C != 0 && attr & PG_Y != 0;
         self.fmt.legalize_loaded(Cap::from_bits(bits, tag), p)
     }
@@ -545,23 +510,21 @@ impl<B: Bus> Cpu<B> {
     #[inline(always)]
     fn load_cap(&mut self, rs1: usize, off: u32, reserve: bool) -> Result<Cap, Trap> {
         let (auth, va) = self.authority(rs1, off);
-        self.cap_access(auth, va, perm::R)?;
+        let p = self.cap_access(rs1, auth, va, perm::R)?;
         let (pa, attr) = self.translate_attr(va, Acc::Load, false)?;
         let raw = self.bus.load_cap(pa).ok_or(Trap { cause: cause::LOAD_ACCESS, tval: va })?;
-        if self.cfg.pte_caps && raw.1 && self.fmt.perms(auth.meta) & perm::C != 0 && self.cap_load_traps(attr)
-        {
+        if self.cfg.pte_caps && raw.1 && p & perm::C != 0 && self.cap_load_traps(attr) {
             return trap(cause::CAP_LOAD_PAGE, va);
         }
         if reserve {
             self.reservation = Some(pa);
         }
-        Ok(self.loaded(auth, attr, raw))
+        Ok(self.loaded(p, attr, raw))
     }
 
-    /// The value a capability store through `auth` writes.
+    /// The value a capability store through permissions `p` writes.
     #[inline(always)]
-    fn stored(&self, auth: Cap, mut c: Cap) -> Cap {
-        let p = self.fmt.perms(auth.meta);
+    fn stored(&self, p: u32, mut c: Cap) -> Cap {
         c.tag &= p & perm::C != 0;
         self.fmt.legalize_stored(c, p)
     }
@@ -569,19 +532,22 @@ impl<B: Bus> Cpu<B> {
     #[inline(always)]
     fn store_cap(&mut self, rs1: usize, off: u32, c: Cap) -> Result<(), Trap> {
         let (auth, va) = self.authority(rs1, off);
-        self.cap_access(auth, va, perm::W)?;
-        let c = self.stored(auth, c);
+        let p = self.cap_access(rs1, auth, va, perm::W)?;
+        let c = self.stored(p, c);
         let (pa, _) = self.translate_attr(va, Acc::Store, c.tag)?;
-        self.bus
-            .store_cap(pa, c.bits(), c.tag)
-            .ok_or(Trap { cause: cause::STORE_ACCESS, tval: va })
+        self.store_cap_pa(pa, c, Trap { cause: cause::STORE_ACCESS, tval: va })
+    }
+
+    #[inline(always)]
+    fn store_cap_pa(&mut self, pa: u32, c: Cap, fault: Trap) -> Result<(), Trap> {
+        if self.bus.store_cap(pa, c.bits(), c.tag).ok_or(fault)? {
+            self.look_up();
+        }
+        Ok(())
     }
 
     /// LR.Y, SC.Y, AMOSWAP.Y
     fn amo_cap(&mut self, insn: u32, rd: usize, rs1: usize, rs2: usize) -> Result<bool, Trap> {
-        if self.reserved_base(rs1) {
-            return Ok(false);
-        }
         let (auth, va) = self.authority(rs1, 0);
         let fault = Trap { cause: cause::STORE_ACCESS, tval: va };
         match insn >> 27 {
@@ -590,8 +556,8 @@ impl<B: Bus> Cpu<B> {
                 self.w(rd, c);
             }
             3 => {
-                self.cap_access(auth, va, perm::W)?;
-                let c = self.stored(auth, self.x[rs2]);
+                let p = self.cap_access(rs1, auth, va, perm::W)?;
+                let c = self.stored(p, self.x[rs2]);
                 let (pa, _) = self.translate_attr(va, Acc::Store, c.tag)?;
                 let ok = self.reservation == Some(pa);
                 // The Sail model skips the physical check when the
@@ -600,22 +566,22 @@ impl<B: Bus> Cpu<B> {
                     return Err(fault);
                 }
                 if ok {
-                    self.bus.store_cap(pa, c.bits(), c.tag).ok_or(fault)?;
+                    self.store_cap_pa(pa, c, fault)?;
                 }
                 self.reservation = None;
                 self.wi(rd, !ok as u32);
             }
             1 => {
-                self.cap_access(auth, va, perm::R | perm::W)?;
-                let c = self.stored(auth, self.x[rs2]);
+                let p = self.cap_access(rs1, auth, va, perm::R | perm::W)?;
+                let c = self.stored(p, self.x[rs2]);
                 let (pa, attr) = self.translate_attr(va, Acc::Amo, c.tag)?;
                 let raw = self.bus.load_cap(pa).ok_or(fault)?;
-                let sees_tag = raw.1 && self.fmt.perms(auth.meta) & perm::C != 0;
+                let sees_tag = raw.1 && p & perm::C != 0;
                 if sees_tag && self.cap_load_traps(attr) {
                     return trap(cause::CAP_LOAD_PAGE, va);
                 }
-                self.bus.store_cap(pa, c.bits(), c.tag).ok_or(fault)?;
-                let v = self.loaded(auth, attr, raw);
+                self.store_cap_pa(pa, c, fault)?;
+                let v = self.loaded(p, attr, raw);
                 self.w(rd, v);
             }
             _ => return Ok(false),

@@ -13,12 +13,19 @@ pub trait Bus {
     /// get another look after any load outside RAM.
     fn load(&mut self, pa: u32, size: u32) -> Option<u32>;
     /// Naturally aligned store of 1, 2 or 4 bytes. Clears the tag it touches.
-    /// Returns true if a device was written, so interrupts need another look.
+    /// Returns true if the hart has to look up before it goes on: a device was
+    /// written, so interrupts may have changed, or a page of code was.
     fn store(&mut self, pa: u32, size: u32, val: u32) -> Option<bool>;
     /// 8-byte aligned capability load.
     fn load_cap(&mut self, pa: u32) -> Option<(u64, bool)>;
-    /// 8-byte aligned capability store.
-    fn store_cap(&mut self, pa: u32, bits: u64, tag: bool) -> Option<()>;
+    /// 8-byte aligned capability store. The result is as for `store`.
+    fn store_cap(&mut self, pa: u32, bits: u64, tag: bool) -> Option<bool>;
+    /// The hart keeps decoded instructions of the page at `pa`, and wants to know of
+    /// the next store to it: `store` then returns true, and `changed_code` the page.
+    fn watch_code(&mut self, pa: u32);
+    /// A watched page that has been written, by the hart or by the host. It is not
+    /// watched any more.
+    fn changed_code(&mut self) -> Option<u32>;
     /// Whether this is RAM: free of side effects, and home to atomics and
     /// page tables.
     fn is_ram(&self, pa: u32) -> bool;
@@ -47,15 +54,25 @@ pub trait Bus {
 #[derive(Clone)]
 pub struct Ram {
     pub base: u32,
+    /// Who writes here directly must call [`Ram::clear_tags`] afterwards.
     pub bytes: Vec<u8>,
     pub tags: Vec<u8>,
+    /// Which pages are watched, and those that were when something wrote to them.
+    code: Vec<bool>,
+    changed: Vec<u32>,
 }
 
 impl Ram {
     pub fn new(base: u32, size: u32) -> Self {
         assert!(base % 4096 == 0 && size % 4096 == 0 && size > 0);
         assert!(base as u64 + size as u64 <= 1 << 32);
-        Ram { base, bytes: vec![0; size as usize], tags: vec![0; size as usize / 64] }
+        Ram {
+            base,
+            bytes: vec![0; size as usize],
+            tags: vec![0; size as usize / 64],
+            code: vec![false; size as usize / 4096],
+            changed: vec![],
+        }
     }
 
     /// Offset of an access, if all of it is inside.
@@ -63,6 +80,28 @@ impl Ram {
     pub fn offset(&self, pa: u32, size: u32) -> Option<usize> {
         let off = pa.wrapping_sub(self.base) as usize;
         if off < self.bytes.len() && self.bytes.len() - off >= size as usize { Some(off) } else { None }
+    }
+
+    /// Asks to be told of the next write to the page at `pa`.
+    pub fn watch(&mut self, pa: u32) {
+        if let Some(off) = self.offset(pa, 1) {
+            self.code[off >> 12] = true;
+        }
+    }
+    /// A page that was watched and has been written.
+    pub fn changed(&mut self) -> Option<u32> {
+        self.changed.pop()
+    }
+    /// Notes a write. Returns whether the page was watched.
+    #[inline(always)]
+    fn note(&mut self, off: usize) -> bool {
+        self.code[off >> 12] && self.unwatch(off)
+    }
+    #[cold]
+    fn unwatch(&mut self, off: usize) -> bool {
+        self.code[off >> 12] = false;
+        self.changed.push(self.base + (off as u32 & !0xfff));
+        true
     }
 
     #[inline(always)]
@@ -76,13 +115,14 @@ impl Ram {
     }
 
     #[inline(always)]
-    pub fn store(&mut self, off: usize, size: u32, val: u32) {
+    pub fn store(&mut self, off: usize, size: u32, val: u32) -> bool {
         match size {
             1 => self.bytes[off] = val as u8,
             2 => self.bytes[off..off + 2].copy_from_slice(&(val as u16).to_le_bytes()),
             _ => self.bytes[off..off + 4].copy_from_slice(&val.to_le_bytes()),
         }
         self.tags[off >> 6] &= !(1 << ((off >> 3) & 7));
+        self.note(off)
     }
 
     #[inline(always)]
@@ -96,7 +136,7 @@ impl Ram {
     }
 
     #[inline(always)]
-    pub fn store_cap(&mut self, off: usize, bits: u64, tag: bool) {
+    pub fn store_cap(&mut self, off: usize, bits: u64, tag: bool) -> bool {
         self.bytes[off..off + 8].copy_from_slice(&bits.to_le_bytes());
         let bit = 1 << ((off >> 3) & 7);
         if tag {
@@ -104,6 +144,7 @@ impl Ram {
         } else {
             self.tags[off >> 6] &= !bit;
         }
+        self.note(off)
     }
 
     /// Host-side write (image loading). Clears every tag it touches.
@@ -123,6 +164,9 @@ impl Ram {
             return Some(());
         }
         let off = self.offset(pa, len)?;
+        for page in off >> 12..=(off + len as usize - 1) >> 12 {
+            self.note(page << 12);
+        }
         let (first, last) = (off >> 3, (off + len as usize - 1) >> 3);
         let (head, tail) = (0xffu8 << (first & 7), 0xff >> (7 - (last & 7)));
         let (a, b) = (first >> 3, last >> 3);
@@ -342,10 +386,7 @@ impl Bus for Board {
     #[inline(always)]
     fn store(&mut self, pa: u32, size: u32, val: u32) -> Option<bool> {
         match self.ram.offset(pa, size) {
-            Some(off) => {
-                self.ram.store(off, size, val);
-                Some(false)
-            }
+            Some(off) => Some(self.ram.store(off, size, val)),
             None => self.mmio_store(pa, size, val),
         }
     }
@@ -355,10 +396,15 @@ impl Bus for Board {
         Some(self.ram.load_cap(off))
     }
     #[inline(always)]
-    fn store_cap(&mut self, pa: u32, bits: u64, tag: bool) -> Option<()> {
+    fn store_cap(&mut self, pa: u32, bits: u64, tag: bool) -> Option<bool> {
         let off = self.ram.offset(pa, 8)?;
-        self.ram.store_cap(off, bits, tag);
-        Some(())
+        Some(self.ram.store_cap(off, bits, tag))
+    }
+    fn watch_code(&mut self, pa: u32) {
+        self.ram.watch(pa);
+    }
+    fn changed_code(&mut self) -> Option<u32> {
+        self.ram.changed()
     }
     #[inline(always)]
     fn is_ram(&self, pa: u32) -> bool {

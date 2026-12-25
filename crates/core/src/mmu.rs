@@ -50,6 +50,9 @@ pub(crate) const PG_Y: u32 = 1;
 pub(crate) const PG_YRG: u32 = 2;
 pub(crate) const PG_U: u32 = 4;
 
+/// Addresses are physical. No other context is even.
+const BARE: u32 = 0;
+
 const TLB_BITS: u32 = 8;
 const TLB_SIZE: usize = 1 << TLB_BITS;
 
@@ -90,6 +93,20 @@ impl<B: Bus> Cpu<B> {
         self.translate_attr(va, acc, false).map(|(pa, _)| pa)
     }
 
+    /// Works out `data_ctx` and `fetch_ctx`: everything except the page tables that
+    /// the outcome of a translation depends on, or BARE if there is none.
+    pub(crate) fn refresh_ctx(&mut self) {
+        let of = |acc| {
+            let prv = self.eff_priv(acc);
+            if prv == Priv::M || self.csr.satp >> 31 == 0 {
+                return BARE;
+            }
+            let ctx = (self.csr.mstatus & (SUM | MXR)) >> 18 << 1 | (prv == Priv::S) as u32;
+            ctx << 1 | 1
+        };
+        (self.data_ctx, self.fetch_ctx) = (of(Acc::Load), of(Acc::Fetch));
+    }
+
     /// Translate, also returning the page's capability attributes.
     /// `tagged_store` says a valid capability is about to be written.
     #[inline(always)]
@@ -99,19 +116,17 @@ impl<B: Bus> Cpu<B> {
         acc: Acc,
         tagged_store: bool,
     ) -> Result<(u32, u32), Trap> {
-        let prv = self.eff_priv(acc);
-        if prv == Priv::M || self.csr.satp >> 31 == 0 {
+        let ctx = if acc == Acc::Fetch { self.fetch_ctx } else { self.data_ctx };
+        if ctx == BARE {
             return Ok((va, PG_Y));
         }
-        // Everything except the page tables that the outcome depends on.
-        let ctx = (self.csr.mstatus & (SUM | MXR)) >> 18 << 1 | (prv == Priv::S) as u32;
-        let key = va & !0xfff | (acc as u32) << 4 | ctx << 1 | 1;
+        let key = va & !0xfff | (acc as u32) << 4 | ctx;
         let idx = ((va >> 12) as usize & (TLB_SIZE - 1)) * 4 + acc as usize;
         let e = self.tlb.e[idx];
         let val = if e.key == key {
             e.val
         } else {
-            let val = self.walk(va, acc, prv, tagged_store)?;
+            let val = self.walk(va, acc, self.eff_priv(acc), tagged_store)?;
             if self.cfg.tlb {
                 self.tlb.e[idx] = Entry { key, val };
             }

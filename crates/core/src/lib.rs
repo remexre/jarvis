@@ -9,6 +9,7 @@ pub mod bus;
 pub mod cap;
 pub mod cpu;
 pub mod csr;
+pub mod decode;
 pub mod disk;
 pub mod elf;
 mod exec;
