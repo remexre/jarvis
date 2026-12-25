@@ -10,6 +10,7 @@
 <div id="status">loading</div>
 <pre id="screen"></pre>
 <script type="module">
+  import { splitDisks } from "./disk.mjs";
   import { Machine } from "./host.mjs";
   import { Terminal } from "./term.mjs";
 
@@ -21,14 +22,15 @@
   };
   try {
     if (!crossOriginIsolated) throw new Error("this page is not cross-origin isolated. Use web/serve.mjs");
-    const [wasm, firmware, kernel, initrd] = await Promise.all(
-      ["jarvis_wasm.wasm", "fw_dynamic.bin", "Image", "rootfs.cpio"].map((f) => get(`images/${f}`)));
+    const [wasm, firmware, kernel, initrd, disks] = await Promise.all([
+      ...["jarvis_wasm.wasm", "fw_dynamic.bin", "Image", "rootfs.cpio"].map((f) => get(`images/${f}`)), splitDisks("images/disks")]);
     const query = new URLSearchParams(location.search);
     let machine;
     const term = new Terminal(document.getElementById("screen"), (b) => machine.type(b));
     machine = new Machine({
       wasm: await WebAssembly.compile(wasm),
       images: { firmware, kernel, initrd },
+      disks,
       ramMiB: Number(query.get("ram") ?? 128),
       args: query.get("append") ?? "",
       onConsole: (b) => term.write(b),

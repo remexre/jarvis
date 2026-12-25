@@ -20,6 +20,7 @@ export class Machine {
    * @param {object} o
    * @param {WebAssembly.Module} o.wasm
    * @param {{firmware, kernel, initrd}} o.images bytes
+   * @param {{name, size, read}[]} [o.disks] read-only disks: see web/disk.mjs
    * @param {(data: Uint8Array) => void} o.onConsole
    * @param {(why: {code?, error?, steps?, ms?, busy?}) => void} o.onStop
    * @param {object} o.page what the page offers to programs, for expose()
@@ -27,7 +28,7 @@ export class Machine {
    *   a file, of which the program sees only a number. Goes to the browser's console
    *   if left out.
    */
-  constructor({ wasm, images, args = "", ramMiB = 128, onConsole, onStop, onSpawn = () => {}, page = {}, onPageError }) {
+  constructor({ wasm, images, disks = [], args = "", ramMiB = 128, onConsole, onStop, onSpawn = () => {}, page = {}, onPageError }) {
     this.#page = new PageServer((m) => this.#post(m), onPageError);
     this.expose(page);
     let over = false;
@@ -44,11 +45,12 @@ export class Machine {
         else if (m.type === "spawn") onSpawn(), this.#spawn(m);
         else if (m.type === "exit") this.#exit(m.id);
         else if (m.type === "page") this.#page.handle(m);
+        else if (m.type === "disk") this.#read(disks, m);
         else if (m.type === "stopped") done(m);
       },
       (error) => done({ error: String(error?.stack ?? error) }),
     );
-    this.#worker.postMessage({ type: "boot", wasm, images, ramMiB, sab: this.#control, args: `${BOOTARGS} ${args}`.trim() });
+    this.#worker.postMessage({ type: "boot", wasm, images, ramMiB, disks: disks.map(({ name, size }) => ({ name, size })), sab: this.#control, args: `${BOOTARGS} ${args}`.trim() });
     this.#spare = this.#proc();
   }
 
@@ -92,6 +94,12 @@ export class Machine {
   /** How many JavaScript processes there are. */
   get processes() {
     return this.#procs.size;
+  }
+
+  /** Reads for the guest. A failure is an I/O error there. */
+  async #read(disks, { disk, id, offset, length }) {
+    const data = await disks[disk].read(offset, length).catch((e) => (console.error(`jarvis: ${disks[disk].name}:`, e), new Uint8Array()));
+    this.#post({ type: "disk", disk, id, data });
   }
 
   #proc() {

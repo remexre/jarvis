@@ -1,10 +1,12 @@
 // Boots target/linux on the wasm build under Node, with the terminal as its
 // console. The options are those of `jarvis-run linux`:
 //   node web/run-linux.mjs [--ram MIB] [--max-steps N] [--counted]
-//                          [--type FILE] [--append ARGS] [--dir DIR]
+//                          [--type FILE] [--append ARGS] [--dir DIR] [--disk FILE]
+//                          [--no-disks]
 // Ctrl-] stops the machine.
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
+import { fileDisks } from "./file-disks.mjs";
 import { Jarvis } from "./jarvis.mjs";
 
 // crates/run/src/linux.rs has the same two.
@@ -20,6 +22,8 @@ const { values: o } = parseArgs({
     type: { type: "string" },
     append: { type: "string", default: "" },
     dir: { type: "string", default: "target/linux" },
+    disk: { type: "string", multiple: true },
+    "no-disks": { type: "boolean", default: false },
   },
 });
 const wasm = new URL("../target/wasm32-unknown-unknown/release/jarvis_wasm.wasm", import.meta.url);
@@ -28,7 +32,8 @@ const [module, firmware, kernel, initrd] = await Promise.all([
   ...["fw_dynamic.bin", "Image", "rootfs.cpio"].map((f) => readFile(`${o.dir}/${f}`)),
 ]);
 const args = `${BOOTARGS} ${o.append}`.trim();
-const j = await Jarvis.createLinux(module, { firmware, kernel, initrd, args, ramMiB: Number(o.ram) });
+const disks = fileDisks(o.disk, o["no-disks"] ? undefined : o.dir);
+const j = await Jarvis.createLinux(module, { firmware, kernel, initrd, args, ramMiB: Number(o.ram), disks });
 
 // Lines to type, each once the output ends in a shell prompt.
 const lines = o.type === undefined ? undefined : (await readFile(o.type, "utf8")).split("\n");
@@ -63,6 +68,8 @@ while (!why) {
   const ran = o.counted ? j.runCounted(slice) : j.run(slice);
   steps += ran;
   busy += performance.now() - t;
+  let served = false;
+  for (let r; (r = j.nextDiskRequest()); served = true) j.completeDisk(r, disks[r.disk].readNow(r.offset, r.length));
   const out = j.readConsole();
   if (out.length) process.stdout.write(out);
   if (j.exitCode !== undefined) {
@@ -79,6 +86,7 @@ while (!why) {
   }
   if (!o.counted) j.setTime(Math.floor((performance.now() - start) * 10_000));
   // Idle: sleep until the next timer or a key.
+  if (served) continue;
   if (ran < slice && !o.counted) await sleep(Math.min(j.idleTicks / 10_000, 100));
   else if (ran < slice && !lines) await sleep(100);
   // Let keys in now and then, while the guest is busy.

@@ -1,9 +1,11 @@
 // Boots target/cheri under Node with JavaScript processes, which run in worker
 // threads, and the terminal as its console:
 //   node web/run-js.mjs [--ram MIB] [--type FILE] [--append ARGS] [--dir DIR]
+//                       [--disk FILE] [--no-disks]
 // --type types the lines of FILE, one at each shell prompt. Ctrl-] stops it.
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
+import { fileDisks } from "./file-disks.mjs";
 import { Machine } from "./host.mjs";
 
 const { values: o } = parseArgs({
@@ -12,6 +14,8 @@ const { values: o } = parseArgs({
     type: { type: "string" },
     append: { type: "string", default: "" },
     dir: { type: "string", default: "target/cheri" },
+    disk: { type: "string", multiple: true },
+    "no-disks": { type: "boolean", default: false },
   },
 });
 const wasm = new URL("../target/wasm32-unknown-unknown/release/jarvis_wasm.wasm", import.meta.url);
@@ -27,6 +31,7 @@ let started = 0;
 const machine = new Machine({
   wasm: module,
   images: { firmware, kernel, initrd },
+  disks: fileDisks(o.disk, o["no-disks"] ? undefined : o.dir),
   args: o.append,
   ramMiB: Number(o.ram),
   onSpawn: () => started++,

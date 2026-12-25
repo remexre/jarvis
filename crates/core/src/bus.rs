@@ -1,5 +1,6 @@
 //! Physical memory. The hart only sees this trait; `None` is an access fault.
 
+use crate::disk::{Disk, Request};
 use crate::jsport::JsPort;
 use crate::plic::Plic;
 use crate::uart::Uart;
@@ -191,6 +192,9 @@ pub struct Board {
     /// The JavaScript port, if this machine has one. After the host raises a
     /// channel it must call [`Board::js_raise`].
     pub js: Option<JsPort>,
+    /// At most [`DISKS`]. The host takes requests with [`Board::disk_request`] and
+    /// answers them with [`Board::disk_complete`].
+    pub disks: Vec<Disk>,
     /// Set when the guest writes the power-off port.
     pub exit: Option<u32>,
     /// How many loads and stores went to devices, for lockstep checks.
@@ -205,10 +209,19 @@ pub const UART_IRQ: u32 = 10;
 pub const JS_BASE: u32 = 0x1002_0000;
 /// The JavaScript port's PLIC source.
 pub const JS_IRQ: u32 = 11;
+/// Disk n is at `DISK_BASE + n * Disk::SIZE`, and is PLIC source `DISK_IRQ + n`.
+pub const DISK_BASE: u32 = 0x1003_0000;
+pub const DISK_IRQ: u32 = 16;
+pub const DISKS: usize = 8;
 pub const POWEROFF_BASE: u32 = 0x1001_0000;
 pub const RAM_BASE: u32 = 0x8000_0000;
 /// Rate of `mtime`, as the device tree gives it.
 pub const TIMEBASE_HZ: u32 = 10_000_000;
+
+/// The number of the disk that has a register, if there is such a disk.
+fn disk_at(pa: u32) -> usize {
+    (pa.wrapping_sub(DISK_BASE) / Disk::SIZE) as usize
+}
 
 impl Board {
     pub fn new(ram_size: u32) -> Self {
@@ -218,6 +231,7 @@ impl Board {
             plic: Plic::default(),
             uart: Uart::default(),
             js: None,
+            disks: vec![],
             exit: None,
             device_accesses: 0,
         }
@@ -226,6 +240,9 @@ impl Board {
     fn update_lines(&mut self) {
         let js = self.js.as_ref().is_some_and(|js| js.irq());
         self.plic.lines = (self.uart.irq() as u32) << UART_IRQ | (js as u32) << JS_IRQ;
+        for (n, d) in self.disks.iter().enumerate() {
+            self.plic.lines |= (d.irq() as u32) << (DISK_IRQ + n as u32);
+        }
     }
 
     /// Queue console input.
@@ -245,6 +262,18 @@ impl Board {
         self.update_lines();
     }
 
+    /// What the guest wants next from a disk, and from which one.
+    pub fn disk_request(&mut self) -> Option<(usize, Request)> {
+        self.disks.iter_mut().enumerate().find_map(|(n, d)| Some((n, d.next_request()?)))
+    }
+    /// Answers a request of disk `n`: see [`Disk::complete`].
+    pub fn disk_complete(&mut self, n: usize, id: u32, data: &[u8]) {
+        if let Some(d) = self.disks.get_mut(n) {
+            d.complete(id, data, &mut self.ram);
+            self.update_lines();
+        }
+    }
+
     #[cold]
     fn mmio_load(&mut self, pa: u32, size: u32) -> Option<u32> {
         self.device_accesses += 1;
@@ -262,6 +291,9 @@ impl Board {
         }
         if let (true, Some(js), 0..JsPort::SIZE) = (word, &self.js, pa.wrapping_sub(JS_BASE)) {
             return js.load(pa - JS_BASE);
+        }
+        if let (true, Some(d)) = (word, self.disks.get(disk_at(pa))) {
+            return d.load(pa % Disk::SIZE);
         }
         // The power-off port. Drivers read it first, and Linux's skips the
         // write if that would change nothing, so read as no exit code in use.
@@ -283,6 +315,9 @@ impl Board {
             self.exit = Some(val);
         } else if let (true, Some(js), 0..JsPort::SIZE) = (word, &mut self.js, pa.wrapping_sub(JS_BASE)) {
             js.store(pa - JS_BASE, val, &self.ram)?;
+            self.update_lines();
+        } else if let Some(d) = self.disks.get_mut(disk_at(pa)).filter(|_| word) {
+            d.store(pa % Disk::SIZE, val, &mut self.ram)?;
             self.update_lines();
         } else {
             return None;
@@ -342,6 +377,8 @@ impl Bus for Board {
         (self.plic.irq(0), self.plic.irq(1))
     }
     fn wants_host(&self) -> bool {
-        self.exit.is_some() || self.js.as_ref().is_some_and(|js| js.busy())
+        self.exit.is_some()
+            || self.js.as_ref().is_some_and(|js| js.busy())
+            || self.disks.iter().any(|d| d.busy())
     }
 }
