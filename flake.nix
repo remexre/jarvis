@@ -15,6 +15,15 @@
       packages = eachSystem jarvis;
       checks = eachSystem (pkgs: (jarvis pkgs).checks.each);
 
+      # `nix run`
+      apps = eachSystem (pkgs: {
+        default = {
+          type = "app";
+          program = nixpkgs.lib.getExe (jarvis pkgs).jarvis-run;
+          meta.description = "Runs Linux or bare-metal programs on jarvis";
+        };
+      });
+
       devShells = eachSystem (pkgs: {
         default = import ./nix/shell.nix { inherit pkgs; };
       } // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 {
