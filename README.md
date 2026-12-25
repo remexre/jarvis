@@ -39,6 +39,9 @@ nix develop path:./nix            # path:./nix#sail adds what build-sail.sh need
 nix-shell                         # or nix-shell --arg sail true
 ```
 
+With direnv, `direnv allow` once does the same whenever you are in the
+repository. nix-direnv is optional, but it caches the shell.
+
 `path:` is because this repository uses SHA-256 object names, and flakes in Nix
 2.36 and Lix 2.95 cannot open such a checkout. It copies the directory it names
 to the store, so the flake is in one of its own, away from `target/`.
