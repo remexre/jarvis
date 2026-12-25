@@ -111,3 +111,16 @@
      {
  	while ((b = *p) != NUL)
  	{
+--- a/src/ui.c
++++ b/src/ui.c
+@@ -355,6 +355,10 @@
+ 		before_blocking();
+ 		continue;
+ 	    }
++
++	    // Less than zero would wait forever.
++	    if (wait_time < 0)
++		wait_time = 0;
+ 	}
+ 
+ # ifdef FEAT_JOB_CHANNEL

@@ -134,6 +134,9 @@ The guest's clang is as much work to build as the one that builds it.
 - **Vim and tmux** are patched to start faster too, in `linux/sets/vim.patch` and
   `tmux.patch`. Vim allocated and freed two large lists for each match of a pattern, which
   with musl is four system calls. tmux wrote out all its key bindings for a log that is off.
+- **Vim could stop until the next key** after several arrived at once, about 1 time in 20
+  right after it started. A look at whether there is more to read became a wait without
+  end if a millisecond passed on the way to it, which takes one fetch from a disk here.
 - **The console is open for reading and writing** as every program's standard input, since
   tmux writes to it.
 - **gawk's persistent memory** is off. It needs 64-bit pointers.
