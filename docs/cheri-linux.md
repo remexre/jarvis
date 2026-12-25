@@ -187,7 +187,8 @@ was refused, not why.
   capability, so an SBI call would have destroyed the kernel's registers. A
   wrapper around its trap handler saves them whole and puts them back.
 - **musl.** `setjmp`, `clone`, signals, TLS, start-up and system calls for
-  riscv32; and `memcpy` and `memmove` that keep tags.
+  riscv32; and `memcpy` and `memmove` that keep tags. `free()` of more than 128 MB
+  crashed: the alignment that its bounds need did not fit a 16-bit field.
 - **Compiler.** Pointer differences wider than an address, 128-bit shifts through
   the stack, and one unselectable builtin crashed it.
 

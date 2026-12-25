@@ -611,7 +611,7 @@ index af70504355ea4de4595734deb7a10de86fb18807..e5b4e50aec0ef23123303d017c44d98b
  /* R_RISCV_CHERI_RELATIVE generated with --local-caprelocs=elf */
  static inline void
 diff --git a/src/malloc/mallocng/meta.h b/src/malloc/mallocng/meta.h
-index 84022276cb6606a5b77055682fc6136971fc0a2f..109eb428f5c70a20f3f20b208acd09c4e7fc6bcb 100644
+index 84022276cb6606a5b77055682fc6136971fc0a2f..0dee13ce9d99036f21fe0d110749876ecca235dc 100644
 --- a/src/malloc/mallocng/meta.h
 +++ b/src/malloc/mallocng/meta.h
 @@ -99,7 +99,7 @@ void __free_slot(struct meta *g, int idx);
@@ -632,6 +632,23 @@ index 84022276cb6606a5b77055682fc6136971fc0a2f..109eb428f5c70a20f3f20b208acd09c4
  		READ_CAP_PERMS | WRITE_CAP_PERMS);
  #else
  		__CHERI_CAP_PERMISSION_GLOBAL__ | READ_CAP_PERMS | WRITE_CAP_PERMS);
+@@ -309,7 +309,15 @@ static inline void *enframe(struct meta *g, int idx, size_t n, int ctr, size_t a
+ 		// byte, so make one.
+ 		p[-4] = 0;
+ 	}
+-	*(uint16_t *)(p-2) = (size_t)(p-g->mem->storage)/UNIT;
++	size_t offset = (size_t)(p-g->mem->storage)/UNIT;
++	if (offset <= 0xffff) {
++		*(uint16_t *)(p-2) = offset;
++	} else {
++		// what get_meta() expects, and aligned_alloc() in upstream musl does
++		*(uint16_t *)(p-2) = 0;
++		*(uint32_t *)(p-8) = offset;
++		p[-4] = 1;
++	}
+ 	p[-3] = idx;
+ 	set_size(p, end, n);
+ 	return p;
 diff --git a/src/malloc/riscv32/lite_malloc.c b/src/malloc/riscv32/lite_malloc.c
 new file mode 100644
 index 0000000000000000000000000000000000000000..2448c20cb274e30ba9267a4a37be008bfda9f973
