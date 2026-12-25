@@ -192,5 +192,5 @@ in
 packages // {
   # Everything but the tests, and the tests. Each piece is a link in the result.
   all = linkFarm "jarvis" packages;
-  checks = linkFarm "jarvis-checks" checks // checks;
+  checks = linkFarm "jarvis-checks" checks // checks // { each = checks; };
 }

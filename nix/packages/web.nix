@@ -1,5 +1,5 @@
 # The page and the Node runners, beside the wasm build where they look for it.
-# bin/jarvis-web serves the page with CHERI Linux: `nix run -f . jarvis-web`.
+# bin/jarvis-web serves the page with CHERI Linux: `nix run .#jarvis-web`.
 { lib, runCommand, makeWrapper, nodejs-slim, jarvis-wasm, cheri-images }:
 
 runCommand "jarvis-web" {

@@ -30,8 +30,7 @@ browser or under Node, JavaScript programs run as processes.
 | `linux/` | kernel and BusyBox configs, `/init`, and a self-test to run in the guest |
 | `linux/cheri/` | patches, config and tests for the CHERI kernel |
 | `linux/js/` | the guest's half of JavaScript processes: a driver, `/bin/js`, examples and tests |
-| `default.nix`, `nix/packages/` | a [Nix package](#nix-packages) for each piece |
-| `nix/` | the flake with the shell, and the lock file for both |
+| `flake.nix`, `nix/` | the shell, and a [Nix package](#nix-packages) for each piece; `default.nix` and `shell.nix` are the same without flakes |
 
 ## Build and test
 
@@ -40,16 +39,12 @@ Rust 1.82 or later, and Node 18 or later for the wasm runners.
 With Nix, no rustup needed, either of these gives a shell with everything below:
 
 ```sh
-nix develop path:./nix            # path:./nix#sail adds what build-sail.sh needs
+nix develop                       # nix develop .#sail adds what build-sail.sh needs
 nix-shell                         # or nix-shell --arg sail true
 ```
 
 With direnv, `direnv allow` once does the same whenever you are in the
 repository. nix-direnv is optional, but it caches the shell.
-
-`path:` is because this repository uses SHA-256 object names, and flakes in Nix
-2.36 and Lix 2.95 cannot open such a checkout. It copies the directory it names
-to the store, so the flake is in one of its own, away from `target/`.
 
 ```sh
 rustup target add wasm32-unknown-unknown    # not under Nix
@@ -114,21 +109,21 @@ own instruction trace.
 
 ## Nix packages
 
-`default.nix` has each piece as a package, built in the sandbox from sources
+The flake has each piece as a package, built in the sandbox from sources
 pinned by hash. Nothing needs to be built or fetched beforehand, and nothing goes
 into `target/`.
 
 ```sh
-nix build -f . cheri-images       # one piece, by name
-nix build -f . all                # every piece; result/ has a link to each
-nix build -f . checks             # all the tests, or one: checks.js
-nix run -f . jarvis-web           # serves the page, with CHERI Linux
-nix run -f . jarvis-run -- linux --dir "$(nix build -f . cheri-images --no-link --print-out-paths)"
+nix build .#cheri-images          # one piece, by name
+nix build .#all                   # every piece; result/ has a link to each
+nix build .#checks                # all the tests, or one: .#checks.js
+nix run .#jarvis-web              # serves the page, with CHERI Linux
+nix run .#jarvis-run -- linux --dir "$(nix build .#cheri-images --no-link --print-out-paths)"
 ```
 
-`-f .` and not `path:.#`, because a flake is copied to the store whole, `target/`
-and all, and one in `nix/` cannot see the rest of the repository. Without the
-`nix` command it is `nix-build -A cheri-images`.
+A flake sees only what git tracks, so `git add` a new file first. Without flakes, it
+is `nix build -f . cheri-images` or `nix-build -A cheri-images`, for the same
+packages.
 
 | Package | What | Built from |
 |---|---|---|
@@ -150,17 +145,16 @@ booted natively and in wasm, by `scripts/check-linux.sh`), `js` and `js-firefox`
 
 In CI:
 
-- `nix build -f . all checks` is the whole job. It needs the `nix-command`
-  feature, a checkout of any kind (Nix does not look at `.git`), and a binary cache
-  to push to, or LLVM is built every time.
-- Push what `nix build -f . all checks --no-link --print-out-paths` prints. `all`
+- `nix build .#all .#checks` is the whole job. It needs a binary cache to push to,
+  or LLVM is built every time.
+- Push what `nix build .#all .#checks --no-link --print-out-paths` prints. `all`
   links to every package, so the cache gets `cheri-llvm` too, and not only what the
   images refer to. A check that is in the cache is not run again.
 - `cheri-llvm` wants a builder with the `big-parallel` feature, which Nix gives any
   Linux machine unless told otherwise. To have it as a job of its own, build it
   first by name.
 - Only `linux/cheri/llvm.patch`, the commit in `nix/packages/sources.nix` or a new
-  `nix/flake.lock` rebuilds `cheri-llvm`. A new lock file rebuilds everything.
+  `flake.lock` rebuilds `cheri-llvm`. A new lock file rebuilds everything.
 
 The build scripts above do the same work in `target/`, step by step, and are what
 to use while changing a kernel. In the Nix shell, they give the same images to the
