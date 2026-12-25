@@ -1,0 +1,10 @@
+uname -a
+cat /proc/cpuinfo /proc/interrupts
+selftest
+i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; echo $i
+dd if=/dev/zero bs=64k count=64 2>/dev/null | sha256sum
+tar -c /bin/busybox | gzip | gunzip | tar -t
+awk 'BEGIN { for (i = 1; i <= 500; i++) s += 1/i; printf "%.12f\n", s }'
+ls -la /proc/self/fd | wc -l
+tty; free
+exit

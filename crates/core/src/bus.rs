@@ -171,6 +171,8 @@ pub struct Board {
     pub uart: Uart,
     /// Set when the guest writes the power-off port.
     pub exit: Option<u32>,
+    /// How many loads and stores went to devices, for lockstep checks.
+    pub device_accesses: u64,
 }
 
 pub const CLINT_BASE: u32 = 0x0200_0000;
@@ -191,6 +193,7 @@ impl Board {
             plic: Plic::default(),
             uart: Uart::default(),
             exit: None,
+            device_accesses: 0,
         }
     }
 
@@ -206,6 +209,7 @@ impl Board {
 
     #[cold]
     fn mmio_load(&mut self, pa: u32, size: u32) -> Option<u32> {
+        self.device_accesses += 1;
         let word = size == 4;
         if word && pa.wrapping_sub(CLINT_BASE) < Clint::SIZE {
             return self.clint.load(pa - CLINT_BASE);
@@ -224,6 +228,7 @@ impl Board {
 
     #[cold]
     fn mmio_store(&mut self, pa: u32, size: u32, val: u32) -> Option<bool> {
+        self.device_accesses += 1;
         let word = size == 4;
         if word && pa.wrapping_sub(CLINT_BASE) < Clint::SIZE {
             self.clint.store(pa - CLINT_BASE, val)?;

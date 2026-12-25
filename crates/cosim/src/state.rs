@@ -1,6 +1,6 @@
 //! The architectural state vector shared with sail/oracle.cpp.
 
-use jarvis_core::{Bus, Cap, Clint, Cpu, Priv, Ram};
+use jarvis_core::{Board, Bus, Cap, Clint, Cpu, Priv, Ram};
 
 pub const RAM_BASE: u32 = 0x8000_0000;
 
@@ -61,6 +61,21 @@ impl Bus for TestBus {
     }
 }
 
+/// A bus whose timer registers are part of the compared state.
+pub trait Timed: Bus {
+    fn clint(&mut self) -> &mut Clint;
+}
+impl Timed for TestBus {
+    fn clint(&mut self) -> &mut Clint {
+        &mut self.clint
+    }
+}
+impl Timed for Board {
+    fn clint(&mut self) -> &mut Clint {
+        &mut self.clint
+    }
+}
+
 pub trait Visit {
     fn name(&mut self, _n: &str) {}
     fn w(&mut self, r: &mut u32);
@@ -79,7 +94,7 @@ pub trait Visit {
     }
 }
 
-pub fn visit(cpu: &mut Cpu<TestBus>, v: &mut impl Visit) {
+pub fn visit<B: Timed>(cpu: &mut Cpu<B>, v: &mut impl Visit) {
     macro_rules! f {
         ($m:ident $n:literal $r:expr) => {{
             v.name($n);
@@ -100,7 +115,9 @@ pub fn visit(cpu: &mut Cpu<TestBus>, v: &mut impl Visit) {
     f!(d "medeleg" cpu.csr.medeleg);
     f!(w "mideleg" cpu.csr.mideleg);
     f!(w "mie" cpu.csr.mie);
-    f!(w "mip" cpu.csr.mip);
+    // The model has one SEIP bit, so it holds the external line too.
+    let mut mip = cpu.mip();
+    f!(w "mip" mip);
     f!(c "mtvec" cpu.csr.mtvec);
     f!(c "mscratch" cpu.csr.mscratch);
     f!(c "mepc" cpu.csr.mepc);
@@ -125,8 +142,8 @@ pub fn visit(cpu: &mut Cpu<TestBus>, v: &mut impl Visit) {
     f!(d "stimecmp" cpu.csr.stimecmp);
     f!(c "utidc" cpu.csr.utidc);
     f!(c "ddc" cpu.csr.ddc);
-    f!(d "mtime" cpu.bus.clint.mtime);
-    f!(d "mtimecmp" cpu.bus.clint.mtimecmp);
+    f!(d "mtime" cpu.bus.clint().mtime);
+    f!(d "mtimecmp" cpu.bus.clint().mtimecmp);
     let mut valid = cpu.reservation.is_some() as u32;
     let mut addr = cpu.reservation.unwrap_or(0);
     f!(w "reservation.valid" valid);
@@ -142,7 +159,7 @@ impl Visit for Get<'_> {
 }
 
 /// Serialise the core's state into `out`.
-pub fn get(cpu: &mut Cpu<TestBus>, out: &mut Vec<u32>) {
+pub fn get<B: Timed>(cpu: &mut Cpu<B>, out: &mut Vec<u32>) {
     out.clear();
     visit(cpu, &mut Get(out));
 }
@@ -167,7 +184,7 @@ impl Visit for Names {
 }
 
 /// What each word of the state vector is.
-pub fn names(cpu: &mut Cpu<TestBus>) -> Vec<String> {
+pub fn names<B: Timed>(cpu: &mut Cpu<B>) -> Vec<String> {
     let mut n = Names(vec![], String::new());
     visit(cpu, &mut n);
     n.0

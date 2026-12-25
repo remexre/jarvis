@@ -1,5 +1,6 @@
 //! The Sail model, loaded from a shared library built by scripts/build-sail.sh.
 
+use crate::state::RAM_BASE;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 
 extern "C" {
@@ -8,13 +9,14 @@ extern "C" {
     fn dlerror() -> *const c_char;
 }
 const RTLD_LAZY: c_int = 1;
+const BLOCK: usize = 16 << 20;
 
 /// The model keeps its state in globals, so there is one per process.
 pub struct Oracle {
     set: unsafe extern "C" fn(*const u32),
     get: unsafe extern "C" fn(*mut u32),
     step: unsafe extern "C" fn() -> c_int,
-    ram: *mut u8,
+    ram: unsafe extern "C" fn(u32) -> *mut u8,
     tags: *mut u8,
     size: usize,
     words: usize,
@@ -23,6 +25,7 @@ pub struct Oracle {
 
 impl Oracle {
     pub fn load(path: &str, ram_size: u32) -> Result<Oracle, String> {
+        assert!(ram_size <= 128 << 20);
         let cpath = CString::new(path).unwrap();
         // SAFETY: the library is the one built from crates/cosim/sail, whose
         // oracle.h declares exactly these symbols and types.
@@ -40,7 +43,6 @@ impl Oracle {
             type Ptr = unsafe extern "C" fn() -> *mut u8;
             let init: Init = std::mem::transmute(sym(c"oracle_init")?);
             let words: Words = std::mem::transmute(sym(c"oracle_state_words")?);
-            let ram: Ptr = std::mem::transmute(sym(c"oracle_ram")?);
             let tags: Ptr = std::mem::transmute(sym(c"oracle_tags")?);
             let config = CString::new(include_str!("../sail/rv32y.json")).unwrap();
             if init(config.as_ptr(), ram_size) != 0 {
@@ -51,7 +53,7 @@ impl Oracle {
                 get: std::mem::transmute(sym(c"oracle_get")?),
                 step: std::mem::transmute(sym(c"oracle_step")?),
                 trace: sym(c"oracle_trace")? as *mut bool,
-                ram: ram(),
+                ram: std::mem::transmute(sym(c"oracle_ram")?),
                 tags: tags(),
                 size: ram_size as usize,
                 words: words() as usize,
@@ -81,15 +83,22 @@ impl Oracle {
         // SAFETY: the model was initialised in `load`.
         unsafe { (self.step)() == 0 }
     }
-    /// RAM bytes, and one byte (0 or 1) per 8-byte granule of tags.
-    pub fn memory(&mut self) -> (&mut [u8], &mut [u8]) {
-        // SAFETY: both point into the model's 16 MiB blocks, which it never
-        // moves, and `size` is checked against them in `load`'s callers.
-        unsafe {
-            (
-                std::slice::from_raw_parts_mut(self.ram, self.size),
-                std::slice::from_raw_parts_mut(self.tags, self.size / 8),
-            )
+    /// RAM in pieces of up to 16 MiB, the size of the model's own blocks.
+    pub fn ram(&mut self) -> Vec<&mut [u8]> {
+        let mut out = vec![];
+        for off in (0..self.size).step_by(BLOCK) {
+            // SAFETY: RAM starts at a block boundary, and the model never
+            // moves or frees a block.
+            out.push(unsafe {
+                let p = (self.ram)(RAM_BASE + off as u32);
+                std::slice::from_raw_parts_mut(p, BLOCK.min(self.size - off))
+            });
         }
+        out
+    }
+    /// One byte (0 or 1) per 8-byte granule of RAM.
+    pub fn tags(&mut self) -> &mut [u8] {
+        // SAFETY: a tag block covers 128 MiB, and `load` checked the size.
+        unsafe { std::slice::from_raw_parts_mut(self.tags, self.size / 8) }
     }
 }

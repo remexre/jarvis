@@ -211,7 +211,7 @@ impl<B: Bus> Cpu<B> {
 
     /// `mip` as software reads it, with the external lines.
     #[inline(always)]
-    pub(crate) fn mip(&self) -> u32 {
+    pub fn mip(&self) -> u32 {
         self.csr.mip | self.ext_irq
     }
 

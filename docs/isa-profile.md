@@ -85,7 +85,7 @@ stay 8 bytes. What would differ is everything in the next section.
 | Item | Choice | Why |
 |---|---|---|
 | Modes | M, S, U | what Linux needs |
-| Zyhybrid | yes | a stock rv32 kernel should be able to boot in integer mode while the purecap port is under way (not tried yet), and the Sail model always has it |
+| Zyhybrid | yes | a stock rv32 kernel boots in integer mode (docs/linux.md) while the purecap port is under way, and the Sail model always has it |
 | Counters | Zicntr; Zihpm counters read as zero | Linux reads the first; nothing needs the second |
 | Sstc | yes | supervisor timers without a trip through M-mode |
 | Paging | Sv32, 9-bit ASID, and 32-bit physical addresses | wasm32 cannot back more memory than that |
@@ -97,6 +97,9 @@ stay 8 bytes. What would differ is everything in the next section.
 
 **Physical addresses.** Sv32 can name 34 bits. A leaf or pointer PTE with either
 of its top two PPN bits set gives an access fault, and `satp.PPN` keeps 20 bits.
+
+**Interrupts.** The PLIC drives `mip.MEIP` and `mip.SEIP`. SEIP reads as the line
+or software's own bit. CSRRS and CSRRC on `mip` write back only the latter.
 
 **Traps.** `medeleg` can delegate causes 0 to 9, 12, 13, 15 and 32 to 36.
 `mideleg` covers the three supervisor interrupts. `mtval` and `stval` hold the

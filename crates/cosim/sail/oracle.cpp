@@ -160,11 +160,11 @@ void oracle_get(uint32_t *words) {
   visit(g);
 }
 
-uint8_t *oracle_ram() {
-  uint64_t id = oracle_ram_base & ~0xffffffull;
-  write_mem(oracle_ram_base, read_mem(oracle_ram_base));
+uint8_t *oracle_ram(uint32_t pa) {
+  uint64_t id = pa & ~0xffffffull;
+  write_mem(pa, read_mem(pa));
   for (block *b = sail_memory; b; b = b->next)
-    if (b->block_id == id) return b->mem + (oracle_ram_base & 0xffffff);
+    if (b->block_id == id) return b->mem + (pa & 0xffffff);
   return nullptr;
 }
 

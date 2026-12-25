@@ -3,6 +3,7 @@
 //!   jarvis-cosim ORACLE.so random [--seed N] [--tests N] [--steps N]
 //!   jarvis-cosim ORACLE.so elf FILE...
 //!   jarvis-cosim ORACLE.so reset
+//!   jarvis-cosim ORACLE.so linux [--steps N] [SCRIPT]
 //!
 //! ORACLE.so is stock.so, profile.so or purecap.so, as scripts/build-sail.sh
 //! makes them. Its name decides how the core is configured.
@@ -12,10 +13,11 @@
 //! tags are compared at the end of each random test.
 
 mod gen;
+mod linux;
 mod oracle;
 mod state;
 
-use jarvis_core::{CapExt, Config, Cpu};
+use jarvis_core::{CapExt, Config, Cpu, Ram};
 use oracle::Oracle;
 use state::{TestBus, RAM_BASE};
 use std::collections::BTreeMap;
@@ -26,21 +28,21 @@ struct Args {
     files: Vec<String>,
     seed: u64,
     tests: u64,
-    steps: u32,
+    steps: u64,
     keep_going: u32,
     trace: bool,
 }
 
 fn args() -> Args {
     let mut it = std::env::args().skip(1);
-    let usage = "usage: jarvis-cosim ORACLE.so random|elf [options] [files]";
+    let usage = "usage: jarvis-cosim ORACLE.so random|elf|reset|linux [options] [files]";
     let mut a = Args {
         lib: it.next().expect(usage),
         mode: it.next().expect(usage),
         files: vec![],
         seed: 0,
         tests: 1000,
-        steps: 100,
+        steps: 0,
         keep_going: 1,
         trace: false,
     };
@@ -50,7 +52,7 @@ fn args() -> Args {
             "--trace" => a.trace = true,
             "--seed" => a.seed = num(),
             "--tests" => a.tests = num(),
-            "--steps" => a.steps = num() as u32,
+            "--steps" => a.steps = num(),
             "--max-failures" => a.keep_going = num() as u32,
             _ => a.files.push(x),
         }
@@ -65,6 +67,50 @@ struct Pair {
     ours: Vec<u32>,
     theirs: Vec<u32>,
     names: Vec<String>,
+}
+
+fn push_memory(sail: &mut Oracle, ram: &Ram) {
+    let mut off = 0;
+    for piece in sail.ram() {
+        piece.copy_from_slice(&ram.bytes[off..off + piece.len()]);
+        off += piece.len();
+    }
+    for (i, t) in sail.tags().iter_mut().enumerate() {
+        *t = ram.tags[i >> 3] >> (i & 7) & 1;
+    }
+}
+
+fn memory_diff(sail: &mut Oracle, ram: &Ram) -> Option<String> {
+    let mut off = 0;
+    for piece in sail.ram() {
+        let ours = &ram.bytes[off..off + piece.len()];
+        if let Some(i) = (0..piece.len()).find(|&i| piece[i] != ours[i]) {
+            return Some(format!(
+                "    byte {:#x}: core {:#04x}, sail {:#04x}\n",
+                RAM_BASE as usize + off + i,
+                ours[i],
+                piece[i]
+            ));
+        }
+        off += piece.len();
+    }
+    let tags = sail.tags();
+    (0..tags.len()).find(|&i| tags[i] != ram.tags[i >> 3] >> (i & 7) & 1).map(|i| {
+        format!("    tag at {:#x}: sail {}, core differs\n", RAM_BASE as usize + 8 * i, tags[i])
+    })
+}
+
+fn state_diff(ours: &[u32], theirs: &[u32], names: &[String]) -> Option<String> {
+    if ours == theirs {
+        return None;
+    }
+    let mut s = String::new();
+    for ((n, a), b) in names.iter().zip(ours).zip(theirs) {
+        if a != b {
+            s += &format!("    {n}: core {a:#010x}, sail {b:#010x}\n");
+        }
+    }
+    Some(s)
 }
 
 enum Outcome {
@@ -93,43 +139,17 @@ impl Pair {
     fn push(&mut self) {
         state::get(&mut self.cpu, &mut self.ours);
         self.sail.set(&self.ours);
-        let ram = &self.cpu.bus.ram;
-        let (bytes, tags) = self.sail.memory();
-        bytes.copy_from_slice(&ram.bytes);
-        for (i, t) in tags.iter_mut().enumerate() {
-            *t = ram.tags[i >> 3] >> (i & 7) & 1;
-        }
+        push_memory(&mut self.sail, &self.cpu.bus.ram);
     }
 
     fn state_diff(&mut self) -> Option<String> {
         state::get(&mut self.cpu, &mut self.ours);
         self.sail.get(&mut self.theirs);
-        if self.ours == self.theirs {
-            return None;
-        }
-        let mut s = String::new();
-        for ((n, a), b) in self.names.iter().zip(&self.ours).zip(&self.theirs) {
-            if a != b {
-                s += &format!("    {n}: core {a:#010x}, sail {b:#010x}\n");
-            }
-        }
-        Some(s)
+        state_diff(&self.ours, &self.theirs, &self.names)
     }
 
     fn memory_diff(&mut self) -> Option<String> {
-        let ram = &self.cpu.bus.ram;
-        let (bytes, tags) = self.sail.memory();
-        if let Some(i) = (0..bytes.len()).find(|&i| bytes[i] != ram.bytes[i]) {
-            return Some(format!(
-                "    byte {:#x}: core {:#04x}, sail {:#04x}\n",
-                RAM_BASE as usize + i,
-                ram.bytes[i],
-                bytes[i]
-            ));
-        }
-        (0..tags.len()).find(|&i| tags[i] != ram.tags[i >> 3] >> (i & 7) & 1).map(|i| {
-            format!("    tag at {:#x}: sail {}, core differs\n", RAM_BASE as usize + 8 * i, tags[i])
-        })
+        memory_diff(&mut self.sail, &self.cpu.bus.ram)
     }
 
     /// The instruction about to run, as far as it can be peeked at.
@@ -201,7 +221,8 @@ fn random(a: &Args) -> bool {
         gen::fill(&mut p.cpu, &mut r, Config { tlb, ..cfg });
         p.push();
         let mut last_trap = (0, 0);
-        for n in 0..a.steps {
+        let limit = if a.steps == 0 { 100 } else { a.steps };
+        for n in 0..limit {
             let insn = p.peek();
             let pc = p.cpu.pcc.addr;
             let (before, instret) = (p.cpu.prv, p.cpu.csr.minstret);
@@ -227,7 +248,7 @@ fn random(a: &Args) -> bool {
                 last_trap = here;
             }
             let diff = match out {
-                Outcome::Agree if stuck || n + 1 == a.steps => match p.memory_diff() {
+                Outcome::Agree if stuck || n + 1 == limit => match p.memory_diff() {
                     None => break,
                     Some(d) => d,
                 },
@@ -365,6 +386,7 @@ fn main() {
         "random" => random(&a),
         "elf" => elfs(&a),
         "reset" => reset(&a),
+        "linux" => linux::run(&a),
         m => panic!("unknown mode {m}"),
     };
     std::process::exit(!ok as i32);

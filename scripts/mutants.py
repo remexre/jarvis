@@ -19,7 +19,7 @@ MUTANTS = [
     ("exec.rs", "imm == 0 && src.addr & 1 == 0", "src.addr & 1 == 0", "offset jumps unseal"),
     ("exec.rs", "c.tag &= p & perm::C != 0;", "", "stores without C keep the tag"),
     ("exec.rs", "return trap(if load { cause::LOAD_ACCESS } else { cause::STORE_ACCESS }, va);", "return trap(if load { cause::LOAD_ALIGN } else { cause::STORE_ACCESS }, va);", "wrong cause for a misaligned LY"),
-    ("exec.rs", "self.poll_timer |= device;\n                Ok(())", "self.poll_timer |= device;\n                self.reservation = None;\n                Ok(())", "stores cancel the reservation"),
+    ("exec.rs", "self.poll_irqs |= device;\n                Ok(())", "self.poll_irqs |= device;\n                self.reservation = None;\n                Ok(())", "stores cancel the reservation"),
     ("bus.rs", "        self.tags[off >> 6] &= !(1 << ((off >> 3) & 7));\n    }\n\n    #[inline(always)]\n    pub fn tag", "    }\n\n    #[inline(always)]\n    pub fn tag", "integer stores leave tags set"),
     ("mmu.rs", "_ => !user || (sum && acc != Acc::Fetch),", "_ => !user || sum,", "SUM lets S fetch from user pages"),
     ("mmu.rs", "ctx = (self.csr.mstatus & (SUM | MXR)) >> 18 << 1", "ctx = (self.csr.mstatus & MXR) >> 18 << 1", "TLB ignores SUM"),
