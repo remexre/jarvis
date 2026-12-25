@@ -90,8 +90,12 @@ count of how often the slot has been used.
   more than there is gives an untagged result, and using that is `EFAULT`.
 - **Dropped** with `drop()`, or `using`. The count makes an old handle fail, not find
   the slot's next owner. The table has 1024 slots, and a full one is `EMFILE`.
-  Garbage collection does not drop them, because its callbacks never run in a
-  program that does not return to its event loop.
+  Dropping a capability only empties its slot. The memory stays mapped, and other
+  copies still work.
+- **Dropped by garbage collection** too, as a fallback. It only happens while the
+  program awaits something, so a synchronous one has to use `drop()`. It also
+  waits until the browser wants memory back: the browser does not know that the table
+  is filling up, so a program that makes little other garbage can still get `EMFILE`.
 - **Not forged.** There are two layers. The stub looks handles up in its own table,
   so a worker that sends made-up numbers can reach only what its own process holds
   anyway. And within a program, the handle is a private field, and `sys` offers no
@@ -196,7 +200,7 @@ speed, on its own core, beside the one hart.
 
 ## Results, 2026-12-25
 
-`scripts/check-js.sh` boots the machine and runs `linux/js/check.sh`: 60 checks of
+`scripts/check-js.sh` boots the machine and runs `linux/js/check.sh`: 63 checks of
 the claims above from inside a program, 20 from a shell, and runs of 400 random file
 system calls each, made by `replay.js` and by its C twin and compared line by line:
 descriptors, results, errors and data.
@@ -234,7 +238,8 @@ These are the ones that would be hard to change once programs depend on them.
    `spawn`, signals and capabilities.
 2. **`#!/bin/js` and ES modules.** Programs are files in the guest, not registered with
    the page.
-3. **`Cap` objects with explicit `drop()`**, and handles that live in the stub.
+3. **`Cap` objects with explicit `drop()`**, and handles that live in the stub. Garbage
+   collection is only a fallback.
 4. **No sandbox.** A program has the page's own powers in the browser.
 5. **The driver.** `/dev/js` is a kernel patch of 250 lines. There is a way without one,
    polling through `/dev/mem`, but then nobody would notice when a stub dies.
