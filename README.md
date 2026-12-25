@@ -178,8 +178,9 @@ packages.
 The checks are `rust` (`cargo test`), `guest`, `linux` and `cheri` (each kernel
 booted natively and in wasm, by `scripts/check-linux.sh`), `js` and `js-firefox`
 (`scripts/check-js.sh`), `page` and `page-firefox` (`scripts/check-page.sh`), `files` and
-`files-firefox` (`scripts/check-files.sh`), `terminal-firefox`
-(`scripts/check-terminal.sh`), and `sail` (5000 random programs in lockstep).
+`files-firefox`, `store`, `home-firefox` and `folder-chromium`
+(`scripts/check-files.sh`), `terminal-firefox` (`scripts/check-terminal.sh`),
+and `sail` (5000 random programs in lockstep).
 
 In CI:
 

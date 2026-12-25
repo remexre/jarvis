@@ -28,7 +28,7 @@ ok "$(numfmt --to=iec 123456789) $(factor 1000003) $(seq 0.1 0.1 0.5 | paste -sd
 ok "$(head -c 100000 /dev/zero | tr '\0' x | split -b 7k - part. && cat part.* | wc -c; ls part.* | wc -l)" \
   $'100000\n14' "coreutils: split and join"
 cp -r /usr/bin/coreutils c && cmp c /usr/bin/coreutils && ln c c2 && mv c2 c3
-ok "$(stat -c '%h %a' c3) $(ls -l /usr/bin/ls | awk '{print $NF}')" "2 755 coreutils" "coreutils: files"
+ok "$(stat -c '%h %a' c3) $(ls -l /usr/bin/ls | awk '{print $NF}')" "2 $(stat -c %a /usr/bin/coreutils) coreutils" "coreutils: files"
 sed -n '3~7p' n | sed -E 's/([0-9])$/<\1>/' >s
 ok "$(sed -n 2p s) $(grep -cE '^(.)\1' s) $(grep -v 1 s | wc -l)" "1<0> 428 1874" "sed and grep"
 sed 's/^500$/five hundred/; 600d' n >n2

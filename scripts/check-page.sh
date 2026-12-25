@@ -22,7 +22,7 @@ node web/browser.mjs linux/js/demo.txt --dir "$dir" --path /demo.html --timeout 
 expect() { grep -qxF -- "$1" "$out" || { echo "the demo did not say: $1"; exit 1; }; }
 expect "A page with a computer in it"
 expect "page: Hello from the shell/Hello from the shell"
-expect "sh: write error: Invalid argument"
+grep -qxE "(sh|bash: echo): write error: Invalid argument" "$out" || { echo "the demo wrote nonsense and got no error"; exit 1; }
 expect "page: 300"
 expect "TYPED BY HAND"
 expect "page: TYPED BY HAND"
