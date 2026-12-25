@@ -28,19 +28,23 @@ if [ -z "${SAIL:-}" ]; then
 fi
 export PATH=$SAIL/bin:$PATH
 
-if [ -z "${SAIL_RISCV:-}" ]; then
-  SAIL_RISCV=$work/sail-riscv
-  if [ ! -d "$SAIL_RISCV" ]; then
-    git clone https://github.com/CHERI-Alliance/sail-riscv "$SAIL_RISCV"
+# The model's source, unless every tree that we want is there already.
+checkout() {
+  if [ -z "${SAIL_RISCV:-}" ]; then
+    SAIL_RISCV=$work/sail-riscv
+    if [ ! -d "$SAIL_RISCV" ]; then
+      git clone https://github.com/CHERI-Alliance/sail-riscv "$SAIL_RISCV"
+    fi
   fi
-fi
-git -C "$SAIL_RISCV" cat-file -e "$rev^{commit}"
+  git -C "$SAIL_RISCV" cat-file -e "$rev^{commit}"
+}
 
 build() {
   local name=$1
   shift
   local tree=$work/$name-src out=$work/$name-build
   if [ ! -d "$tree" ]; then
+    checkout
     git clone --quiet --shared --no-checkout "$SAIL_RISCV" "$tree"
     git -C "$tree" checkout --quiet "$rev"
     for patch in "$@"; do git -C "$tree" apply "$src/$patch"; done

@@ -30,6 +30,8 @@ browser or under Node, JavaScript programs run as processes.
 | `linux/` | kernel and BusyBox configs, `/init`, and a self-test to run in the guest |
 | `linux/cheri/` | patches, config and tests for the CHERI kernel |
 | `linux/js/` | the guest's half of JavaScript processes: a driver, `/bin/js`, examples and tests |
+| `default.nix`, `nix/packages/` | a [Nix package](#nix-packages) for each piece |
+| `nix/` | the flake with the shell, and the lock file for both |
 
 ## Build and test
 
@@ -109,6 +111,61 @@ scripts/mutants.py target/sail/stock.so --tests 20000
 
 A mismatch prints the seed. `--seed N --tests 1 --trace` replays it with Sail's
 own instruction trace.
+
+## Nix packages
+
+`default.nix` has each piece as a package, built in the sandbox from sources
+pinned by hash. Nothing needs to be built or fetched beforehand, and nothing goes
+into `target/`.
+
+```sh
+nix build -f . cheri-images       # one piece, by name
+nix build -f . all                # every piece; result/ has a link to each
+nix build -f . checks             # all the tests, or one: checks.js
+nix run -f . jarvis-web           # serves the page, with CHERI Linux
+nix run -f . jarvis-run -- linux --dir "$(nix build -f . cheri-images --no-link --print-out-paths)"
+```
+
+`-f .` and not `path:.#`, because a flake is copied to the store whole, `target/`
+and all, and one in `nix/` cannot see the rest of the repository. Without the
+`nix` command it is `nix-build -A cheri-images`.
+
+| Package | What | Built from |
+|---|---|---|
+| `cheri-llvm` | clang, lld and binutils with RVY. **Slow: over an hour on 4 cores** | `linux/cheri/llvm.patch` |
+| `cheri-firmware`, `cheri-kernel` | OpenSBI; the purecap kernel with the `/dev/js` driver | their patches and configs |
+| `cheri-sysroot` | purecap musl, headers and builtins, and a `cc` for guest programs | `linux/cheri/{musl,linux}.patch` |
+| `cheri-busybox`, `js-stub` | BusyBox; `/bin/js` | `linux/busybox.config`; `linux/js/js.c` |
+| `cheri-rootfs` | those, with the tests and examples, as an initramfs | `linux/{cheri,js}/` |
+| `cheri-images` | firmware, kernel and initramfs, for `--dir` | |
+| `linux-firmware`, `linux-kernel`, `linux-sysroot`, `linux-busybox`, `linux-rootfs`, `linux-images` | the same for the stock kernel, with nixpkgs' clang | |
+| `jarvis-run`, `jarvis-wasm`, `jarvis-cosim` | the native runner, the wasm module, the comparison with Sail | `crates/core` and their own crate |
+| `jarvis-web` | the page and its server | `web/`, `jarvis-wasm`, `cheri-images` |
+| `guest-programs` | the bare-metal programs | `guest/` |
+| `sail-stock`, `sail-profile`, `sail-purecap` | the Sail models. Slow: ten minutes each, x86-64 only | `crates/cosim/sail/` |
+
+The checks are `rust` (`cargo test`), `guest`, `linux` and `cheri` (each kernel
+booted natively and in wasm, by `scripts/check-linux.sh`), `js` and `js-firefox`
+(`scripts/check-js.sh`), and `sail` (5000 random programs in lockstep).
+
+In CI:
+
+- `nix build -f . all checks` is the whole job. It needs the `nix-command`
+  feature, a checkout of any kind (Nix does not look at `.git`), and a binary cache
+  to push to, or LLVM is built every time.
+- Push what `nix build -f . all checks --no-link --print-out-paths` prints. `all`
+  links to every package, so the cache gets `cheri-llvm` too, and not only what the
+  images refer to. A check that is in the cache is not run again.
+- `cheri-llvm` wants a builder with the `big-parallel` feature, which Nix gives any
+  Linux machine unless told otherwise. To have it as a job of its own, build it
+  first by name.
+- Only `linux/cheri/llvm.patch`, the commit in `nix/packages/sources.nix` or a new
+  `nix/flake.lock` rebuilds `cheri-llvm`. A new lock file rebuilds everything.
+
+The build scripts above do the same work in `target/`, step by step, and are what
+to use while changing a kernel. In the Nix shell, they give the same images to the
+byte. Sources are pinned in both places. Evaluation fails if they differ, but flags
+are not compared: change both.
 
 ## The v1 board
 

@@ -1,0 +1,93 @@
+# The tests, as packages that build if they pass. Each has the transcript in it.
+{
+  lib, runCommand, nodejs, firefox-unwrapped, geckodriver, rust,
+  jarvis-run, jarvis-wasm, jarvis-cosim, sail-stock, guest-programs, linux-images, cheri-images,
+}:
+
+let
+  # Runs `script` in a tree that has `files` and, where the scripts look for
+  # them, the wasm build and, if it is wanted, the native one. `images` go to
+  # target/DIR.
+  check = name: { files, native ? true, dir ? "images", images ? null, inputs ? [ ] }: script:
+    runCommand "check-${name}" {
+      src = lib.fileset.toSource {
+        root = ../..;
+        fileset = lib.fileset.unions files;
+      };
+      nativeBuildInputs = [ nodejs ] ++ inputs;
+    } ''
+      cp -r $src jarvis
+      chmod -R u+w jarvis
+      cd jarvis
+      mkdir -p target/${dir} target/wasm32-unknown-unknown/release $out
+      ${lib.optionalString native "ln -s ${jarvis-run}/bin target/release"}
+      ln -s ${jarvis-wasm}/*.wasm target/wasm32-unknown-unknown/release/
+      ${lib.optionalString (images != null) "ln -s ${images}/* target/${dir}/"}
+      ${script}
+    '';
+
+  boot = [
+    ../../scripts/check-linux.sh
+    ../../linux/check.txt
+    ../../web/jarvis.mjs
+    ../../web/run-linux.mjs
+  ];
+  js = [ ../../scripts/check-js.sh ../../web ];
+in
+{
+  # cargo test, for all of the workspace.
+  rust = rust {
+    name = "check-rust";
+    crates = [ "core" "cosim" "run" "wasm" ];
+    files = [
+      ../../crates/core/tests
+      ../../crates/cosim/sail/rv32y.json
+      ../../crates/run/examples
+    ];
+    buildPhase = "cargo test --offline --release 2>&1 | tee log";
+    installPhase = "install -D log -t $out";
+  };
+
+  # The bare-metal programs, native and wasm.
+  guest = check "guest" { files = [ ../../web/jarvis.mjs ../../web/run.mjs ]; } ''
+    {
+      target/release/jarvis-run ${guest-programs}/*.elf
+      target/release/jarvis-run --purecap ${guest-programs}/purecap-only/*.elf
+      node web/run.mjs ${guest-programs}/*.elf
+    } | tee $out/log
+  '';
+
+  # Both kernels to a shell and through their self-tests, native and wasm.
+  linux = check "linux" { files = boot; dir = "linux"; images = linux-images; } ''
+    bash scripts/check-linux.sh
+    cp target/linux/*.txt $out/
+  '';
+  cheri = check "cheri" { files = boot; dir = "cheri"; images = cheri-images; } ''
+    bash scripts/check-linux.sh cheri
+    cp target/cheri/*.txt $out/
+  '';
+
+  # JavaScript processes, under Node and in Firefox.
+  js = check "js" { files = js; native = false; dir = "cheri"; images = cheri-images; } ''
+    bash scripts/check-js.sh
+    cp target/cheri/js-*.txt $out/
+  '';
+  js-firefox = check "js-firefox" {
+    files = js;
+    native = false;
+    dir = "cheri";
+    images = cheri-images;
+    inputs = [ geckodriver ];
+  } ''
+    export HOME=$PWD FIREFOX=${lib.getExe firefox-unwrapped} TIMEOUT=1800
+    bash scripts/check-js.sh firefox
+    cp target/cheri/js-*.txt $out/
+  '';
+} // lib.optionalAttrs (sail-stock != null) {
+  # Random programs in lockstep with the unmodified Sail model.
+  sail = runCommand "check-sail" { nativeBuildInputs = [ jarvis-cosim ]; } ''
+    mkdir $out
+    jarvis-cosim ${sail-stock}/stock.so reset | tee $out/log
+    jarvis-cosim ${sail-stock}/stock.so random --tests 5000 | tee -a $out/log
+  '';
+}
