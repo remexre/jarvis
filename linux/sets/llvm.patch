@@ -266,7 +266,7 @@ index c7a627600f3ccb81a0d5fcede01cd16d60dcabdd..1468aa1e8d722927dd928f56b7791688
             "invalid argument accessor!");
      return DiagStorage.DiagArgumentsVal[Idx];
 diff --git a/clang/include/clang/Lex/ExternalPreprocessorSource.h b/clang/include/clang/Lex/ExternalPreprocessorSource.h
-index 51c11c3adf6e73b12b0cd2324a033e5ae9590075..ffd757a3ea85e7575aa068db8df275707a007c6f 100644
+index 51c11c3adf6e73b12b0cd2324a033e5ae9590075..b2db8a47298557779f6f056d804a6cedfcc5a2ba 100644
 --- a/clang/include/clang/Lex/ExternalPreprocessorSource.h
 +++ b/clang/include/clang/Lex/ExternalPreprocessorSource.h
 @@ -50,31 +50,34 @@ public:
@@ -274,9 +274,9 @@ index 51c11c3adf6e73b12b0cd2324a033e5ae9590075..ffd757a3ea85e7575aa068db8df27570
    // If the low bit is clear, a pointer to the IdentifierInfo. If the low
    // bit is set, the upper 63 bits are the ID number.
 -  mutable uint64_t Ptr = 0;
-+  mutable union {
-+    uint64_t Num = 0;
-+    uintptr_t Ptr;
++  union {
++    mutable uint64_t Num = 0;
++    mutable uintptr_t Ptr;
 +  };
  
  public:

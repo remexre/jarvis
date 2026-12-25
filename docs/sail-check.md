@@ -73,6 +73,22 @@ stock: 2,301,519 steps over 40,000 tests, no mismatch (seeds from 5000000000),
 and 21 of 21 planted bugs still caught. The profile and purecap builds and
 riscv-tests were not run again.
 
+## The faster hart, 2026-12-25
+
+The hart now keeps instructions decoded, by physical page, and the bounds of the
+capability in each register. Checked again after that:
+
+| Run | Result |
+|---|---|
+| Random, stock | 686,404 steps over 12,000 tests, no mismatch |
+| Random, profile | 2,322,313 steps over 40,000 tests, no mismatch |
+| CHERI Linux with `abitest` and `linux/check.txt`, profile | 33 windows of 400,000 steps, one every 40 million, all agree |
+| Planted bugs, stock | 21 of 21 caught |
+
+The purecap build and riscv-tests were not run again. What could go wrong in
+particular is code that changes under the decoded copy: `crates/core/tests/code_cache.rs`
+has a test for each way that it can.
+
 ## What was not checked against Sail
 
 - **The PTE capability bits.** They are not in the draft. Unit tests only.
