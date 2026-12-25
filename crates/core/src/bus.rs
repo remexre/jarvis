@@ -3,6 +3,7 @@
 use crate::console::Console;
 use crate::disk::{Disk, Request};
 use crate::jsport::JsPort;
+use crate::p9::{self, P9};
 use crate::plic::Plic;
 use crate::uart::Uart;
 
@@ -198,6 +199,9 @@ pub struct Board {
     /// At most [`DISKS`]. The host takes requests with [`Board::disk_request`] and
     /// answers them with [`Board::disk_complete`].
     pub disks: Vec<Disk>,
+    /// File systems, at most [`MOUNTS`]. The host takes requests with
+    /// [`Board::p9_request`] and answers them with [`Board::p9_complete`].
+    pub mounts: Vec<P9>,
     /// Set when the guest writes the power-off port.
     pub exit: Option<u32>,
     /// How many loads and stores went to devices, for lockstep checks.
@@ -216,7 +220,11 @@ pub const JS_IRQ: u32 = 11;
 pub const DISK_BASE: u32 = 0x1003_0000;
 pub const DISK_IRQ: u32 = 16;
 pub const DISKS: usize = 8;
-pub const CONSOLE_BASE: u32 = 0x1004_0000;
+/// The same for file systems.
+pub const P9_BASE: u32 = 0x1004_0000;
+pub const P9_IRQ: u32 = 24;
+pub const MOUNTS: usize = 8;
+pub const CONSOLE_BASE: u32 = 0x1005_0000;
 /// The virtio console's PLIC source.
 pub const CONSOLE_IRQ: u32 = 12;
 pub const POWEROFF_BASE: u32 = 0x1001_0000;
@@ -229,6 +237,10 @@ fn disk_at(pa: u32) -> usize {
     (pa.wrapping_sub(DISK_BASE) / Disk::SIZE) as usize
 }
 
+fn mount_at(pa: u32) -> usize {
+    (pa.wrapping_sub(P9_BASE) / P9::SIZE) as usize
+}
+
 impl Board {
     pub fn new(ram_size: u32) -> Self {
         Board {
@@ -239,6 +251,7 @@ impl Board {
             console: None,
             js: None,
             disks: vec![],
+            mounts: vec![],
             exit: None,
             device_accesses: 0,
         }
@@ -252,6 +265,9 @@ impl Board {
             | (console as u32) << CONSOLE_IRQ;
         for (n, d) in self.disks.iter().enumerate() {
             self.plic.lines |= (d.irq() as u32) << (DISK_IRQ + n as u32);
+        }
+        for (n, m) in self.mounts.iter().enumerate() {
+            self.plic.lines |= (m.irq() as u32) << (P9_IRQ + n as u32);
         }
     }
 
@@ -304,6 +320,18 @@ impl Board {
         }
     }
 
+    /// What the guest wants next from a file system, and from which one.
+    pub fn p9_request(&mut self) -> Option<(usize, p9::Request)> {
+        self.mounts.iter_mut().enumerate().find_map(|(n, m)| Some((n, m.next_request()?)))
+    }
+    /// Answers a request of file system `n`: see [`P9::complete`].
+    pub fn p9_complete(&mut self, n: usize, id: u32, answer: &[u8]) {
+        if let Some(m) = self.mounts.get_mut(n) {
+            m.complete(id, answer, &mut self.ram);
+            self.update_lines();
+        }
+    }
+
     #[cold]
     fn mmio_load(&mut self, pa: u32, size: u32) -> Option<u32> {
         self.device_accesses += 1;
@@ -327,6 +355,9 @@ impl Board {
         }
         if let (Some(c), 0..Console::SIZE) = (&self.console, pa.wrapping_sub(CONSOLE_BASE)) {
             return c.load(pa - CONSOLE_BASE, size);
+        }
+        if let Some(m) = self.mounts.get(mount_at(pa)) {
+            return m.load(pa % P9::SIZE, size);
         }
         // The power-off port. Drivers read it first, and Linux's skips the
         // write if that would change nothing, so read as no exit code in use.
@@ -356,6 +387,9 @@ impl Board {
             (word, &mut self.console, pa.wrapping_sub(CONSOLE_BASE))
         {
             c.store(pa - CONSOLE_BASE, val, &mut self.ram)?;
+            self.update_lines();
+        } else if let Some(m) = self.mounts.get_mut(mount_at(pa)).filter(|_| word) {
+            m.store(pa % P9::SIZE, val, &self.ram)?;
             self.update_lines();
         } else {
             return None;
@@ -418,5 +452,6 @@ impl Bus for Board {
         self.exit.is_some()
             || self.js.as_ref().is_some_and(|js| js.busy())
             || self.disks.iter().any(|d| d.busy())
+            || self.mounts.iter().any(|m| m.busy())
     }
 }

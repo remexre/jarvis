@@ -29,17 +29,21 @@ let
   boot = [
     ../../scripts/check-linux.sh
     ../../linux/check.txt
+    ../../web/file-disks.mjs
     ../../web/jarvis.mjs
     ../../web/run-linux.mjs
   ];
   js = [ ../../scripts/check-js.sh ../../web ];
+  terminal = [ ../../scripts/check-terminal.sh ../../web ];
+  files = [ ../../scripts/check-files.sh ../../web ];
 in
 {
   # cargo test, for all of the workspace.
   rust = rust {
     name = "check-rust";
-    crates = [ "core" "cosim" "run" "wasm" ];
+    crates = [ "9p" "core" "cosim" "run" "wasm" ];
     files = [
+      ../../crates/9p/tests
       ../../crates/core/tests
       ../../crates/cosim/sail/rv32y.json
       ../../crates/run/examples
@@ -67,6 +71,24 @@ in
     cp target/cheri/*.txt $out/
   '';
 
+  # Directories of the host.
+  files = check "files" { inherit files; dir = "cheri"; images = cheri-images; } ''
+    bash scripts/check-files.sh
+    bash scripts/check-files.sh node
+    cp target/cheri/files-*.txt $out/
+  '';
+  files-firefox = check "files-firefox" {
+    inherit files;
+    dir = "cheri";
+    images = cheri-images;
+    inputs = [ geckodriver ];
+  } ''
+    ln -s ${jarvis-terminal} target/terminal
+    export HOME=$PWD FIREFOX=${lib.getExe firefox-unwrapped} TIMEOUT=1800
+    bash scripts/check-files.sh firefox
+    cp target/cheri/files-*.txt $out/
+  '';
+
   # JavaScript processes, under Node and in Firefox.
   js = check "js" { files = js; native = false; dir = "cheri"; images = cheri-images; } ''
     bash scripts/check-js.sh
@@ -83,6 +105,20 @@ in
     export HOME=$PWD FIREFOX=${lib.getExe firefox-unwrapped} TIMEOUT=1800
     bash scripts/check-js.sh firefox
     cp target/cheri/js-*.txt $out/
+  '';
+
+  # Keys, mouse and clipboard in the page's terminal.
+  terminal-firefox = check "terminal-firefox" {
+    files = terminal;
+    native = false;
+    dir = "cheri";
+    images = cheri-images;
+    inputs = [ geckodriver ];
+  } ''
+    ln -s ${jarvis-terminal} target/terminal
+    export HOME=$PWD FIREFOX=${lib.getExe firefox-unwrapped}
+    bash scripts/check-terminal.sh --shots $out
+    cp target/cheri/terminal.txt $out/
   '';
 } // lib.optionalAttrs (sail-stock != null) {
   # Random programs in lockstep with the unmodified Sail model.

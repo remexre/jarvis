@@ -4,6 +4,7 @@
 // loads.
 
 const FONT = '"Iosevka Term"';
+const BACKGROUND = "#1e1e1e"; // ghostty-web's own
 /** Where scripts/build-terminal.sh's output is served. */
 const ASSETS = new URL("./terminal/", import.meta.url);
 
@@ -59,10 +60,17 @@ export class Terminal {
       fontFamily: o.fontFamily ?? `${FONT}, monospace`,
       fontSize: o.fontSize ?? 16,
       scrollback: o.scrollback ?? 10_000,
-      theme: o.theme,
+      theme: { background: BACKGROUND, ...o.theme },
       autoFocus: false,
     }));
-    term.open(element);
+    // Its own element, since ghostty-web makes one that is typed into of it.
+    const inner = document.createElement("div");
+    inner.style.height = "100%";
+    element.style.background = o.theme?.background ?? BACKGROUND;
+    element.replaceChildren(inner);
+    term.open(inner);
+    // Whatever style the page has for its own canvases would shrink this one.
+    Object.assign(inner.querySelector("canvas").style, { border: "0", padding: "0", maxWidth: "none" });
     t.#fit = new FitAddon();
     term.loadAddon(t.#fit);
     t.#fit.fit();

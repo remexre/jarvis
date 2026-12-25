@@ -99,7 +99,7 @@ fn next_timer_is_the_earliest_enabled_one() {
 
 #[test]
 fn device_tree_header() {
-    let t = fdt::board(64 << 20, "console=ttyS0", Some((0x8100_0000, 0x8100_1234)), false, false, 0);
+    let t = fdt::board(64 << 20, "console=ttyS0", Some((0x8100_0000, 0x8100_1234)), false, false, 0, 0);
     let word = |i: usize| u32::from_be_bytes(t[4 * i..4 * i + 4].try_into().unwrap()) as usize;
     assert_eq!((word(0), word(1), word(5), word(6)), (0xd00d_feed, t.len(), 17, 16));
     // Structure block, then strings, end to end.
@@ -111,7 +111,7 @@ fn device_tree_header() {
 fn refuses_images_that_do_not_fit() {
     let mut kernel = vec![0u8; 64];
     let boot = |ram, kernel: &[u8], initrd: &[u8]| {
-        let l = Linux { firmware: &[0; 16], kernel, initrd, bootargs: "", js: false, console: None, disks: &[] };
+        let l = Linux { firmware: &[0; 16], kernel, initrd, ..Default::default() };
         boot::linux(ram, Config::default(), &l).map(|c| c.x[11].addr)
     };
     assert!(boot(16 << 20, &kernel, &[]).is_err(), "no magic");

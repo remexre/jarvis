@@ -1,8 +1,10 @@
 //! The device tree that describes [`crate::Board`] to firmware and Linux.
 
 use crate::bus::{CLINT_BASE, PLIC_BASE, POWEROFF_BASE, RAM_BASE, UART_BASE, UART_IRQ};
-use crate::bus::{Clint, CONSOLE_BASE, CONSOLE_IRQ, DISK_BASE, DISK_IRQ, JS_BASE, JS_IRQ, TIMEBASE_HZ};
+use crate::bus::{Clint, CONSOLE_BASE, CONSOLE_IRQ, DISK_BASE, DISK_IRQ, JS_BASE, JS_IRQ, P9_BASE, P9_IRQ, TIMEBASE_HZ};
+use crate::disk::Disk;
 use crate::jsport::JsPort;
+use crate::p9::P9;
 use crate::plic::{self, Plic};
 use crate::virtio::Virtio;
 
@@ -69,7 +71,7 @@ impl Writer {
 
 /// The tree for a board with `ram` bytes of RAM. `initrd` is a physical
 /// address range; `js` and `console` are whether there is a JavaScript port and a
-/// virtio console, and `disks` how many disks.
+/// virtio console, `disks` how many disks and `mounts` how many file systems there are.
 pub fn board(
     ram: u32,
     bootargs: &str,
@@ -77,6 +79,7 @@ pub fn board(
     js: bool,
     console: bool,
     disks: usize,
+    mounts: usize,
 ) -> Vec<u8> {
     const CPU_INTC: u32 = 1;
     const PLIC: u32 = 2;
@@ -159,8 +162,9 @@ pub fn board(
                 });
             }
             let console = console.then_some((CONSOLE_BASE, CONSOLE_IRQ));
-            let disks = (0..disks as u32).map(|n| (DISK_BASE + n * Virtio::SIZE, DISK_IRQ + n));
-            for (at, irq) in console.into_iter().chain(disks) {
+            let disks = (0..disks as u32).map(|n| (DISK_BASE + n * Disk::SIZE, DISK_IRQ + n));
+            let mounts = (0..mounts as u32).map(|n| (P9_BASE + n * P9::SIZE, P9_IRQ + n));
+            for (at, irq) in console.into_iter().chain(disks).chain(mounts) {
                 w.node(&format!("virtio@{at:x}"), |w| {
                     w.str("compatible", "virtio,mmio");
                     w.cells("reg", &[at, Virtio::SIZE]);

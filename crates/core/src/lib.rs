@@ -16,6 +16,7 @@ mod exec;
 pub mod fdt;
 pub mod jsport;
 pub mod mmu;
+pub mod p9;
 pub mod plic;
 pub mod rvc;
 pub mod uart;
