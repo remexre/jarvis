@@ -408,6 +408,9 @@ int main(int argc, char **argv, char **envp) {
     int32_t ret = serve(&h);
     H->ret = ret;
     if (h.flags & CLIP) H->out_len = ret < 0 ? 0 : (uint32_t)ret < h.out_len ? (uint32_t)ret : h.out_len;
-    for (int i = 0; i < 2; i++) H->pending[i] = pending[i] ? __atomic_exchange_n(&pending[i], 0, __ATOMIC_RELAXED) : 0;
+    // A DROP may come from garbage collection, where no handler should run. The next
+    // request reports the signals.
+    for (int i = 0; i < 2; i++)
+      H->pending[i] = pending[i] && h.op != DROP ? __atomic_exchange_n(&pending[i], 0, __ATOMIC_RELAXED) : 0;
   }
 }
