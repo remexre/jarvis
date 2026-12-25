@@ -1,6 +1,6 @@
 # The page and the Node runners, beside the wasm build where they look for it.
 # bin/jarvis-web serves the page with CHERI Linux: `nix run`.
-{ lib, runCommand, makeWrapper, nodejs-slim, jarvis-wasm, cheri-images }:
+{ lib, runCommand, makeWrapper, nodejs-slim, jarvis-terminal, jarvis-wasm, cheri-images }:
 
 runCommand "jarvis-web" {
   nativeBuildInputs = [ makeWrapper ];
@@ -15,5 +15,5 @@ runCommand "jarvis-web" {
   cp -r $web/web $share/
   cp ${jarvis-wasm}/*.wasm $share/target/wasm32-unknown-unknown/release/
   makeWrapper ${lib.getExe nodejs-slim} $out/bin/jarvis-web \
-    --add-flags "$share/web/serve.mjs --dir ${cheri-images}"
+    --add-flags "$share/web/serve.mjs --dir ${cheri-images} --terminal ${jarvis-terminal}"
 ''

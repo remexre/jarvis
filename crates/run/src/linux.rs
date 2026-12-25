@@ -138,6 +138,7 @@ pub fn main(mut args: impl Iterator<Item = String>) -> i32 {
         bootargs: bootargs.trim(),
         js: false,
         disks: &sizes,
+        console: None,
     };
     let mut cpu = boot::linux(ram << 20, Config::default(), &image).unwrap_or_else(|e| {
         eprintln!("{e}");

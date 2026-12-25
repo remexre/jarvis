@@ -24,8 +24,11 @@ pkgs.mkShell {
     git
     ninja
     perl
-    python3
+    (python3.withPackages (p: [ p.brotli p.fonttools ]))
     rsync
+
+    # scripts/build-terminal.sh
+    esbuild
   ] ++ lib.optionals sail [
     dtc
     gmp

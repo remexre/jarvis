@@ -17,9 +17,11 @@ let
   build-cheri = cheri ../../scripts/build-cheri.sh;
 
   # A release, which build-linux.sh gets from the same place.
-  release = url: sha256:
-    pinned ../../scripts/build-linux.sh sha256 (fetchurl { inherit url sha256; });
+  releaseFor = script: url: sha256: pinned script sha256 (fetchurl { inherit url sha256; });
+  release = releaseFor ../../scripts/build-linux.sh;
   ubuntu = path: release "http://archive.ubuntu.com/ubuntu/pool/${path}";
+  build-terminal = ../../scripts/build-terminal.sh;
+  ghostty-web-rev = "f027daf0840c4907efc66495dac9cc87b0ac159e";
 in
 {
   cheri-llvm = build-cheri "llvm-project" "e439afcfca6fad6f02bc59dc736c52e29152e951"
@@ -57,4 +59,18 @@ in
   compiler-rt = release
     "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/compiler-rt-21.1.8.src.tar.xz"
     "dd54ae21aee1780fac59445b51ebff601ad016b31ac3a7de3b21126fd3ccb229";
+
+  # The terminal of the page. libghostty-vt comes in the npm package.
+  ghostty-web = pinned build-terminal ghostty-web-rev (fetchFromGitHub {
+    owner = "coder";
+    repo = "ghostty-web";
+    rev = ghostty-web-rev;
+    hash = "sha256-kW8fQCCMwwaNMyestB4dCRh3lRJKBtgo12bGeieKZ3g=";
+  });
+  ghostty-npm = releaseFor build-terminal
+    "https://registry.npmjs.org/ghostty-web/-/ghostty-web-0.4.0-next.66.gf027daf.tgz"
+    "1f4a2dd1b3d330fb8c4cadcea751ed1c3a37d8c5aca8868020dfd6ff115df822";
+  iosevka = releaseFor build-terminal
+    "https://github.com/be5invis/Iosevka/releases/download/v34.9.1/PkgWebFont-Unhinted-IosevkaTerm-34.9.1.zip"
+    "c3c13b09491fe97246f18d441b87d4e5869adfbc15220c2b759e23970e9bdd2f";
 }

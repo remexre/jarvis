@@ -25,7 +25,7 @@ pub fn run(a: &Args) -> bool {
     let read = |f: &str| std::fs::read(format!("{dir}/{f}")).expect("scripts/build-linux.sh or build-cheri.sh");
     let (firmware, kernel, initrd) = (read("fw_dynamic.bin"), read("Image"), read("rootfs.cpio"));
     let bootargs = "console=ttyS0 earlycon=sbi panic=-1";
-    let image = Linux { firmware: &firmware, kernel: &kernel, initrd: &initrd, bootargs, js: false, disks: &[] };
+    let image = Linux { firmware: &firmware, kernel: &kernel, initrd: &initrd, bootargs, js: false, console: None, disks: &[] };
     // With the TLB, unlike the other modes: the kernel fences as it should.
     let cfg = Config { tlb: true, ..config(&a.lib) };
     let mut cpu = boot::linux(RAM, cfg, &image).expect("RAM fits the images");

@@ -1,10 +1,10 @@
 //! The device tree that describes [`crate::Board`] to firmware and Linux.
 
 use crate::bus::{CLINT_BASE, PLIC_BASE, POWEROFF_BASE, RAM_BASE, UART_BASE, UART_IRQ};
-use crate::bus::{Clint, DISK_BASE, DISK_IRQ, JS_BASE, JS_IRQ, TIMEBASE_HZ};
-use crate::disk::Disk;
+use crate::bus::{Clint, CONSOLE_BASE, CONSOLE_IRQ, DISK_BASE, DISK_IRQ, JS_BASE, JS_IRQ, TIMEBASE_HZ};
 use crate::jsport::JsPort;
 use crate::plic::{self, Plic};
+use crate::virtio::Virtio;
 
 /// Writes the flattened format, version 17.
 #[derive(Default)]
@@ -68,8 +68,16 @@ impl Writer {
 }
 
 /// The tree for a board with `ram` bytes of RAM. `initrd` is a physical
-/// address range; `js` is whether there is a JavaScript port, and `disks` how many disks.
-pub fn board(ram: u32, bootargs: &str, initrd: Option<(u32, u32)>, js: bool, disks: usize) -> Vec<u8> {
+/// address range; `js` and `console` are whether there is a JavaScript port and a
+/// virtio console, and `disks` how many disks.
+pub fn board(
+    ram: u32,
+    bootargs: &str,
+    initrd: Option<(u32, u32)>,
+    js: bool,
+    console: bool,
+    disks: usize,
+) -> Vec<u8> {
     const CPU_INTC: u32 = 1;
     const PLIC: u32 = 2;
     const SYSCON: u32 = 3;
@@ -150,13 +158,14 @@ pub fn board(ram: u32, bootargs: &str, initrd: Option<(u32, u32)>, js: bool, dis
                     w.cells("interrupts", &[JS_IRQ]);
                 });
             }
-            for n in 0..disks as u32 {
-                let at = DISK_BASE + n * Disk::SIZE;
+            let console = console.then_some((CONSOLE_BASE, CONSOLE_IRQ));
+            let disks = (0..disks as u32).map(|n| (DISK_BASE + n * Virtio::SIZE, DISK_IRQ + n));
+            for (at, irq) in console.into_iter().chain(disks) {
                 w.node(&format!("virtio@{at:x}"), |w| {
                     w.str("compatible", "virtio,mmio");
-                    w.cells("reg", &[at, Disk::SIZE]);
+                    w.cells("reg", &[at, Virtio::SIZE]);
                     w.cells("interrupt-parent", &[PLIC]);
-                    w.cells("interrupts", &[DISK_IRQ + n]);
+                    w.cells("interrupts", &[irq]);
                 });
             }
             w.node(&format!("syscon@{POWEROFF_BASE:x}"), |w| {

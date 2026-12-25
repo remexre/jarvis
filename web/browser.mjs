@@ -60,12 +60,12 @@ try {
   const s = await wd("POST", "/session", { capabilities: { alwaysMatch: { browserName: "firefox", "moz:firefoxOptions": options } } });
   session = `/session/${s.sessionId}`;
   const t0 = performance.now();
-  await wd("POST", `${session}/url`, { url: url.replace("localhost", "127.0.0.1") });
+  await wd("POST", `${session}/url`, { url: `${url.replace("localhost", "127.0.0.1")}?log` });
   const end = Date.now() + 1000 * Number(o.timeout);
   let at = 0; // how much of the console has been seen
   let ready;
   for (;;) {
-    const [text, status] = await js("return [globalThis.term?.log ?? '', document.getElementById('status').textContent]");
+    const [text, status] = await js("return [globalThis.log ?? '', document.getElementById('status').textContent]");
     process.stdout.write(text.slice(at));
     const fresh = at < text.length;
     at = text.length;

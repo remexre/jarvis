@@ -2,6 +2,7 @@
 
 use crate::bus::{Board, Bus, DISKS, RAM_BASE};
 use crate::cap::Cap;
+use crate::console::Console;
 use crate::cpu::{Config, Cpu};
 use crate::disk::Disk;
 use crate::fdt;
@@ -18,6 +19,9 @@ pub struct Linux<'a> {
     /// Names and sizes, in sectors, of the disks to give the machine. The host answers
     /// for what is on them.
     pub disks: &'a [(&'a str, u32)],
+    /// Give the machine a virtio console of this many columns and rows, which
+    /// Linux calls hvc0. Without one, its console is the serial port, ttyS0.
+    pub console: Option<(u16, u16)>,
 }
 
 /// An rv32 kernel must be loaded at a multiple of 4 MiB.
@@ -41,7 +45,7 @@ pub fn linux(ram: u32, cfg: Config, l: &Linux) -> Result<Cpu<Board>, &'static st
     }
     let (fdt_at, initrd_at) = (fdt_at as u32, initrd_at as u32);
     let initrd = (!l.initrd.is_empty()).then_some((initrd_at, initrd_at + l.initrd.len() as u32));
-    let tree = fdt::board(ram, l.bootargs, initrd, l.js, l.disks.len());
+    let tree = fdt::board(ram, l.bootargs, initrd, l.js, l.console.is_some(), l.disks.len());
     // struct fw_dynamic_info: magic "OSBI", version 2, next address, next mode
     // (S), options, boot hart. It goes after the tree.
     let info: Vec<u8> =
@@ -57,6 +61,7 @@ pub fn linux(ram: u32, cfg: Config, l: &Linux) -> Result<Cpu<Board>, &'static st
     let mut cpu = Cpu::new(Board::new(ram), cfg, RAM_BASE);
     cpu.bus.js = l.js.then(Default::default);
     cpu.bus.disks = l.disks.iter().map(|&(name, sectors)| Disk::new(name, sectors)).collect();
+    cpu.bus.console = l.console.map(|(cols, rows)| Console::new(cols, rows));
     for (at, data) in [
         (RAM_BASE, l.firmware),
         (KERNEL, l.kernel),
@@ -92,7 +97,8 @@ impl Cpu<Board> {
             }
             if ran < SLICE && self.wfi {
                 // Let the host see any output first; it may have an answer.
-                if !self.bus.uart.tx.is_empty() {
+                let said = self.bus.console.as_ref().is_some_and(|c| !c.tx.is_empty());
+                if said || !self.bus.uart.tx.is_empty() {
                     return done;
                 }
                 match self.next_timer() {

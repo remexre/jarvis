@@ -42,7 +42,8 @@ pub extern "C" fn jarvis_create(ram_mib: u32) -> *mut Machine {
 /// cpio archive (or nothing), and UTF-8 boot arguments. Null if they do not
 /// fit in RAM or the kernel is not an Image. `js` adds a JavaScript port, which
 /// the host then has to serve. `disks` is text, with a line for each disk: its
-/// size in sectors of 512 bytes, a space, and its name.
+/// size in sectors of 512 bytes, a space, and its name. `cols` and `rows` add a
+/// virtio console of that size, unless they are 0.
 #[no_mangle]
 pub unsafe extern "C" fn jarvis_create_linux(
     ram_mib: u32,
@@ -57,6 +58,8 @@ pub unsafe extern "C" fn jarvis_create_linux(
     js: bool,
     disks: *const u8,
     disks_len: usize,
+    cols: u16,
+    rows: u16,
 ) -> *mut Machine {
     let bytes = |p, n| std::slice::from_raw_parts(p, n);
     let (Ok(bootargs), Ok(disks)) =
@@ -76,6 +79,7 @@ pub unsafe extern "C" fn jarvis_create_linux(
         bootargs,
         js,
         disks: &disks,
+        console: (cols != 0 && rows != 0).then_some((cols, rows)),
     };
     match boot::linux(ram_mib.clamp(1, 2047) << 20, Config::default(), &image) {
         Ok(cpu) => Box::into_raw(Box::new(Machine { cpu, tohost: None })),
@@ -166,7 +170,11 @@ pub unsafe extern "C" fn jarvis_exit_code(h: *mut Machine) -> i32 {
 /// Move up to `len` bytes of console output to `ptr`. Returns the count.
 #[no_mangle]
 pub unsafe extern "C" fn jarvis_console_read(h: *mut Machine, ptr: *mut u8, len: usize) -> usize {
-    let out = &mut m(h).cpu.bus.uart.tx;
+    let bus = &mut m(h).cpu.bus;
+    let out = match &mut bus.console {
+        Some(c) if bus.uart.tx.is_empty() => &mut c.tx,
+        _ => &mut bus.uart.tx,
+    };
     let n = len.min(out.len());
     std::slice::from_raw_parts_mut(ptr, n).copy_from_slice(&out[..n]);
     out.drain(..n);
@@ -177,6 +185,14 @@ pub unsafe extern "C" fn jarvis_console_read(h: *mut Machine, ptr: *mut u8, len:
 pub unsafe extern "C" fn jarvis_console_write(h: *mut Machine, ptr: *const u8, len: usize) {
     let m = m(h);
     m.cpu.bus.type_in(std::slice::from_raw_parts(ptr, len));
+    m.cpu.update_irqs();
+}
+
+/// Change the size of the virtio console, if there is one.
+#[no_mangle]
+pub unsafe extern "C" fn jarvis_console_resize(h: *mut Machine, cols: u16, rows: u16) {
+    let m = m(h);
+    m.cpu.bus.resize_console(cols, rows);
     m.cpu.update_irqs();
 }
 

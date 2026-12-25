@@ -28,12 +28,14 @@ const raw = !lines && process.stdin.isTTY;
 
 let tail = "";
 let started = 0;
+const size = () => ({ cols: process.stdout.columns ?? 80, rows: process.stdout.rows ?? 24 });
 const machine = new Machine({
   wasm: module,
   images: { firmware, kernel, initrd },
   disks: fileDisks(o.disk, o["no-disks"] ? undefined : o.dir),
   args: o.append,
   ramMiB: Number(o.ram),
+  size: size(),
   onSpawn: () => started++,
   onConsole(data) {
     process.stdout.write(data);
@@ -56,5 +58,6 @@ const machine = new Machine({
 });
 if (!lines) {
   if (raw) process.stdin.setRawMode(true);
+  process.stdout.on("resize", () => machine.resize(size()));
   process.stdin.on("data", (k) => (raw && k.includes(0x1d) ? machine.stop() : machine.type(k)));
 }
