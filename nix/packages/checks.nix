@@ -72,6 +72,17 @@ in
     cp target/cheri/*.txt $out/
   '';
 
+  # The programs on the disks, here and in a directory of the host.
+  sets = check "sets" {
+    files = [ ../../scripts/check-sets.sh ];
+    dir = "cheri";
+    images = cheri-images;
+  } ''
+    bash scripts/check-sets.sh
+    HOST=1 bash scripts/check-sets.sh
+    cp target/cheri/sets-*.txt $out/
+  '';
+
   # Directories of the host.
   files = check "files" { inherit files; dir = "cheri"; images = cheri-images; } ''
     bash scripts/check-files.sh
