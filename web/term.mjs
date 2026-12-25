@@ -4,7 +4,24 @@
 // loads.
 
 const FONT = '"Iosevka Term"';
-const BACKGROUND = "#1e1e1e"; // ghostty-web's own
+/**
+ * The xterm-blueshift theme: xterm's colors but for the two blues, white on black.
+ * The other 240 colors are Ghostty's defaults, which are xterm's too. As in
+ * Ghostty, bold does not change a color.
+ */
+export const THEME = {
+  background: "#000000", foreground: "#ffffff",
+  cursor: "#ffffff",
+  selectionBackground: "#ffffff", selectionForeground: "#000000",
+  black: "#000000", brightBlack: "#7f7f7f",
+  red: "#cd0000", brightRed: "#ff0000",
+  green: "#00cd00", brightGreen: "#00ff00",
+  yellow: "#cdcd00", brightYellow: "#ffff00",
+  blue: "#0000ff", brightBlue: "#007fff",
+  magenta: "#cd00cd", brightMagenta: "#ff00ff",
+  cyan: "#00cdcd", brightCyan: "#00ffff",
+  white: "#e5e5e5", brightWhite: "#ffffff",
+};
 /** Where scripts/build-terminal.sh's output is served. */
 const ASSETS = new URL("./terminal/", import.meta.url);
 
@@ -46,7 +63,7 @@ export class Terminal {
    * @param {object} [o]
    * @param {number} [o.fontSize] in CSS pixels
    * @param {string} [o.fontFamily] in place of Iosevka
-   * @param {object} [o.theme] colors, by their names in xterm.js
+   * @param {object} [o.theme] colors in place of THEME's, by their names in xterm.js
    * @param {number} [o.scrollback] in lines
    * @param {boolean} [o.log] keep all output, for tests
    * @param {URL} [o.assets]
@@ -55,18 +72,19 @@ export class Terminal {
     const { Terminal: Ghost, FitAddon, ghostty } = await load(o.assets ?? ASSETS);
     const t = new Terminal();
     if (o.log) (t.log = ""), (t.#text = new TextDecoder());
+    const theme = { ...THEME, ...o.theme };
     const term = (t.#term = new Ghost({
       ghostty,
       fontFamily: o.fontFamily ?? `${FONT}, monospace`,
       fontSize: o.fontSize ?? 16,
       scrollback: o.scrollback ?? 10_000,
-      theme: { background: BACKGROUND, ...o.theme },
+      theme,
       autoFocus: false,
     }));
     // Its own element, since ghostty-web makes one that is typed into of it.
     const inner = document.createElement("div");
     inner.style.height = "100%";
-    element.style.background = o.theme?.background ?? BACKGROUND;
+    element.style.background = theme.background;
     element.replaceChildren(inner);
     term.open(inner);
     // Whatever style the page has for its own canvases would shrink this one.

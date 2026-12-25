@@ -59,6 +59,8 @@ try {
   await same("their pieces came when they showed", pieces, "bold-latin", "regular-greek", "regular-latin");
 
   await run("sleep 100");
+  // Before sleep has the terminal, ^C would go to the shell, which ignores it.
+  await new Promise((r) => setTimeout(r, 500));
   await b.keys("c", "Control");
   await see("^C", says("sleep 100", "^C"));
   await b.keys("echo one two three");
@@ -90,8 +92,9 @@ try {
   await run("");
 
   const size = async () => Object.values(await b.js("return term.size")).reverse().join(" ");
+  const large = await size();
   await run("stty size");
-  await see("the guest has the size", says("stty size", await size()));
+  await see("the guest has the size", says("stty size", large));
   await run("sh -c 'trap \"stty size; exit\" WINCH; while :; do sleep 1; done'");
   await b.js("document.body.style.width = '600px'; document.body.style.height = '400px'");
   await new Promise((r) => setTimeout(r, 500));
@@ -103,6 +106,29 @@ try {
   await b.js("document.body.style.width = document.body.style.height = ''");
   await run(":q!");
   await see("and gives it back", (all) => all.at(-1) === PROMPT && all.some((l) => l.endsWith("vi /init")));
+  await same("the terminal is large again", async () => [await size()], large);
+  // The shell hears of it, and draws its prompt again.
+  await new Promise((r) => setTimeout(r, 500));
+
+  // Colors, by the pixels in the middle of cells that are filled with them.
+  await b.js("term.write(arguments[0])", `\x1b[2J\x1b[H${Array.from({ length: 256 }, (_, i) => `\x1b[48;5;${i}m \x1b[m${i % 16 === 15 ? "\r\n" : ""}`).join("")}` +
+    "█\x1b[34m█\x1b[1m█\x1b[94m█\x1b[m █  \r\n");
+  const pixels = (...cells) => b.js(`
+    const canvas = document.querySelector("#screen canvas"), { size } = term;
+    const [w, h] = [canvas.width / size.cols, canvas.height / size.rows];
+    return arguments[0].map(([x, y]) => [...canvas.getContext("2d").getImageData(Math.floor(w * (x + .5)), Math.floor(h * (y + .5)), 1, 1).data]
+      .slice(0, 3).map((v) => v.toString(16).padStart(2, "0")).join(""));`, cells);
+  const hex = (...rgb) => rgb.map((v) => v.toString(16).padStart(2, "0")).join("");
+  const ansi = ["000000", "cd0000", "00cd00", "cdcd00", "0000ff", "cd00cd", "00cdcd", "e5e5e5", "7f7f7f", "ff0000", "00ff00", "ffff00", "007fff", "ff00ff", "00ffff", "ffffff"];
+  const step = (n) => (n ? 55 + 40 * n : 0);
+  const cube = Array.from({ length: 216 }, (_, i) => hex(step(Math.floor(i / 36)), step(Math.floor(i / 6) % 6), step(i % 6)));
+  const greys = Array.from({ length: 24 }, (_, i) => hex(...Array(3).fill(8 + 10 * i)));
+  await same("the 256 colors", () => pixels(...Array.from({ length: 256 }, (_, i) => [i % 16, i >> 4])), ...ansi, ...cube, ...greys);
+  await same("text, blue, bold blue, bright blue, and the background", () => pixels([0, 16], [1, 16], [2, 16], [3, 16], [4, 16]), "ffffff", "0000ff", "0000ff", "007fff", "000000");
+  await same("the cursor", () => pixels([0, 17]), "ffffff");
+  await b.drag(await point(4, 16), await point(6.4, 16));
+  await same("a selection", () => pixels([4, 16], [5, 16]), "ffffff", "000000");
+  await shot("colors");
   await same("the machine still runs", async () => [await b.js("return document.getElementById('status').textContent")], "running");
   console.log(`terminal: ${failed} failed, in ${b.name}`);
 } catch (e) {
