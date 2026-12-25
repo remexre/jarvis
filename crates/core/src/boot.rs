@@ -1,13 +1,15 @@
 //! Loading Linux: OpenSBI in M-mode, which starts the kernel in S-mode.
 
-use crate::bus::{Board, Bus, DISKS, RAM_BASE};
+use crate::bus::{Board, Bus, DISKS, MOUNTS, RAM_BASE};
 use crate::cap::Cap;
 use crate::cpu::{Config, Cpu};
 use crate::disk::Disk;
 use crate::fdt;
+use crate::p9::P9;
 
 /// What to boot. `firmware` is OpenSBI's `fw_dynamic.bin`, `kernel` a RISC-V
 /// `Image`, and `initrd` an optional cpio archive.
+#[derive(Default)]
 pub struct Linux<'a> {
     pub firmware: &'a [u8],
     pub kernel: &'a [u8],
@@ -18,6 +20,8 @@ pub struct Linux<'a> {
     /// Names and sizes, in sectors, of the disks to give the machine. The host answers
     /// for what is on them.
     pub disks: &'a [(&'a str, u32)],
+    /// Tags of the file systems to give the machine. The host serves them.
+    pub mounts: &'a [&'a str],
 }
 
 /// An rv32 kernel must be loaded at a multiple of 4 MiB.
@@ -41,7 +45,7 @@ pub fn linux(ram: u32, cfg: Config, l: &Linux) -> Result<Cpu<Board>, &'static st
     }
     let (fdt_at, initrd_at) = (fdt_at as u32, initrd_at as u32);
     let initrd = (!l.initrd.is_empty()).then_some((initrd_at, initrd_at + l.initrd.len() as u32));
-    let tree = fdt::board(ram, l.bootargs, initrd, l.js, l.disks.len());
+    let tree = fdt::board(ram, l.bootargs, initrd, l.js, l.disks.len(), l.mounts.len());
     // struct fw_dynamic_info: magic "OSBI", version 2, next address, next mode
     // (S), options, boot hart. It goes after the tree.
     let info: Vec<u8> =
@@ -53,10 +57,14 @@ pub fn linux(ram: u32, cfg: Config, l: &Linux) -> Result<Cpu<Board>, &'static st
     if l.disks.len() > DISKS {
         return Err("too many disks");
     }
+    if l.mounts.len() > MOUNTS || l.mounts.iter().any(|tag| tag.len() > 1024) {
+        return Err("too many mounts, or too long a path for one");
+    }
 
     let mut cpu = Cpu::new(Board::new(ram), cfg, RAM_BASE);
     cpu.bus.js = l.js.then(Default::default);
     cpu.bus.disks = l.disks.iter().map(|&(name, sectors)| Disk::new(name, sectors)).collect();
+    cpu.bus.mounts = l.mounts.iter().map(|tag| P9::new(tag)).collect();
     for (at, data) in [
         (RAM_BASE, l.firmware),
         (KERNEL, l.kernel),
@@ -78,8 +86,8 @@ impl Cpu<Board> {
     /// Given the same calls and input, every host runs this the same way.
     ///
     /// Returns early when the machine powers off, when it is idle and has
-    /// printed something or has no timer set, or when the JavaScript port or the
-    /// disk has something for the host.
+    /// printed something or has no timer set, or when a device has something
+    /// for the host.
     pub fn run_counted(&mut self, n: u32) -> u32 {
         const SLICE: u32 = 800;
         let mut done = 0;

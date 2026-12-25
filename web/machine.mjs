@@ -21,12 +21,14 @@ let seen = 0; // messages handled
 let arrived = () => {};
 const typed = [];
 const read = []; // answers for the disks
+const answers = []; // and for the mounts
 onParentMessage((m) => {
   if (m.type === "boot") return void boot(m).catch((e) => toParent({ type: "stopped", error: String(e?.stack ?? e) }));
   seen = (seen + 1) | 0;
   if (m.type === "type") typed.push(m.data);
   else if (m.type === "crash") crashes.push(m);
   else if (m.type === "disk") read.push(m);
+  else if (m.type === "mount") answers.push(m);
   else if (m.type === "stop") stopped = true;
   else if (m.type === "page-reply" || m.type === "page-tree") replies.push(m);
   arrived();
@@ -45,9 +47,9 @@ const crashes = [];
 const replies = []; // from the page
 let j;
 
-async function boot({ wasm, images, args, ramMiB, disks, sab }) {
+async function boot({ wasm, images, args, ramMiB, disks, mounts, sab }) {
   control = new Int32Array(sab);
-  j = await Jarvis.createLinux(wasm, { ...images, args, ramMiB, disks, js: true });
+  j = await Jarvis.createLinux(wasm, { ...images, args, ramMiB, disks, mounts, js: true });
   toParent({ type: "started" });
   const start = performance.now();
   let steps = 0;
@@ -66,6 +68,7 @@ async function boot({ wasm, images, args, ramMiB, disks, sab }) {
     if (out.length) toParent({ type: "console", data: out });
     events = take() || events;
     for (let r; (r = j.nextDiskRequest()); ) toParent({ type: "disk", ...r });
+    for (let m; (m = j.nextMessage()); ) toParent({ type: "mount", ...m });
     if (j.exitCode !== undefined) break;
     if (ran === slice || events) continue;
     // Idle until the next timer, or until somebody rings.
@@ -80,6 +83,7 @@ async function messages() {
   while (Atomics.load(control, P.MESSAGES) !== seen) await new Promise((done) => (arrived = done));
   for (const data of typed.splice(0)) j.writeConsole(data);
   for (const m of read.splice(0)) j.completeDisk(m, m.data);
+  for (const m of answers.splice(0)) j.completeMessage(m, m.answer);
   for (const { id, message } of crashes.splice(0))
     for (const c of channels.values()) if (c.id === id) c.crash = message;
   for (const m of replies.splice(0)) reply(m);

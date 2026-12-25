@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "jarvis-9p"
+version = "0.1.0"
+
+[[package]]
 name = "jarvis-core"
 version = "0.1.0"
 
@@ -17,6 +21,7 @@ dependencies = [
 name = "jarvis-run"
 version = "0.1.0"
 dependencies = [
+ "jarvis-9p",
  "jarvis-core",
 ]
 

@@ -76,7 +76,7 @@ fn main() {
     let mut cpu = boot::linux(
         128 << 20,
         Config::default(),
-        &Linux { firmware: &read("fw_dynamic.bin"), kernel: &read("Image"), initrd: &read("rootfs.cpio"), bootargs: &bootargs, js: false, disks: &[] },
+        &Linux { firmware: &read("fw_dynamic.bin"), kernel: &read("Image"), initrd: &read("rootfs.cpio"), bootargs: &bootargs, ..Default::default() },
     )
     .unwrap();
 

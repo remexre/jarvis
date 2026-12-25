@@ -76,6 +76,7 @@ cross-origin isolated.
 | `page` | what to offer: an object of names and things |
 | `ramMiB`, `args` | 128, and more kernel arguments, such as `"quiet"` |
 | `disks` | read-only disks, if not those in `images/disks`. See `web/disk.mjs` |
+| `mounts` | file systems, such as directories of a server's computer: [host-files.md](host-files.md) |
 | `onConsole(bytes)` | console output, whether or not there is a terminal |
 | `onPageError(error, path)` | an error in a function of a file. It goes to `console.error` if left out |
 
@@ -259,8 +260,8 @@ Milliseconds each, from `pagetest.js`, on one shared 4-core cloud machine:
 
 | | Firefox 162 | Node 22 |
 |---|---|---|
-| `sys.page.call()` of a function that adds two numbers | 2.8 | 2.6 |
-| `sys.readFile()` of a `value()` | 1.9 | 1.6 |
+| `sys.page.call()` of a function that adds two numbers | 2.5 to 2.8 | 1.6 to 2.6 |
+| `sys.readFile()` of a `value()` | 1.0 to 1.9 | 0.7 to 1.6 |
 
 That is five to seven system calls, some of which sleep. Nearly all of it is the guest, which runs
 the kernel's side of going to sleep and waking up. The page's part, a message there and one

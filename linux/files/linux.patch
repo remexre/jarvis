@@ -1,0 +1,92 @@
+Three fixes to the 9p client, for files that are cached while somebody else
+changes them. docs/host-files.md has what goes wrong without them.
+
+--- a/fs/9p/v9fs_vfs.h
++++ b/fs/9p/v9fs_vfs.h
+@@ -65,6 +65,7 @@
+ 			 int datasync);
+ int v9fs_refresh_inode(struct p9_fid *fid, struct inode *inode);
+ int v9fs_refresh_inode_dotl(struct p9_fid *fid, struct inode *inode);
++int v9fs_reopen_dotl(struct p9_fid *fid, struct inode *inode);
+ static inline void v9fs_invalidate_inode_attr(struct inode *inode)
+ {
+ 	struct v9fs_inode *v9inode;
+--- a/fs/9p/vfs_file.c
++++ b/fs/9p/vfs_file.c
+@@ -75,6 +75,10 @@
+ 		} else {
+ 			err = p9_client_open(fid, omode);
+ 		}
++		if (err >= 0 && v9fs_proto_dotl(v9ses) && S_ISREG(inode->i_mode) &&
++		    !(v9ses->cache & CACHE_WRITEBACK) &&
++		    !hlist_empty((struct hlist_head *)&inode->i_private))
++			err = v9fs_reopen_dotl(fid, inode);
+ 		if (err < 0) {
+ 			p9_fid_put(fid);
+ 			return err;
+--- a/fs/9p/vfs_inode_dotl.c
++++ b/fs/9p/vfs_inode_dotl.c
+@@ -415,6 +415,42 @@
+ 	return ERR_PTR(err);
+ }
+ 
++/*
++ * Take the server's attributes for an inode that may have cached pages. If they
++ * say that someone else has changed the file, drop the pages: those from before
++ * would end in zeroes, or be of another version than the size. Only without
++ * writeback, where the pages are never newer than the server's.
++ */
++static void v9fs_update_inode_dotl(struct p9_stat_dotl *st, struct inode *inode)
++{
++	struct v9fs_session_info *v9ses = v9fs_inode2v9ses(inode);
++	struct timespec64 mtime = inode_get_mtime(inode);
++	bool stale = S_ISREG(inode->i_mode) && !(v9ses->cache & CACHE_WRITEBACK) &&
++		(i_size_read(inode) != st->st_size ||
++		 mtime.tv_sec != st->st_mtime_sec ||
++		 mtime.tv_nsec != st->st_mtime_nsec);
++
++	v9fs_stat2inode_dotl(st, inode, 0);
++	if (stale) {
++		spin_lock(&inode->i_lock);
++		netfs_write_zero_point(inode, st->st_size);
++		spin_unlock(&inode->i_lock);
++		invalidate_inode_pages2(inode->i_mapping);
++	}
++}
++
++/* A file is being opened that is open already, so no lookup has seen to this. */
++int v9fs_reopen_dotl(struct p9_fid *fid, struct inode *inode)
++{
++	struct p9_stat_dotl *st = p9_client_getattr_dotl(fid, P9_STATS_ALL);
++
++	if (IS_ERR(st))
++		return PTR_ERR(st);
++	v9fs_update_inode_dotl(st, inode);
++	kfree(st);
++	return 0;
++}
++
+ static int
+ v9fs_vfs_getattr_dotl(struct mnt_idmap *idmap,
+ 		      const struct path *path, struct kstat *stat,
+@@ -453,7 +489,7 @@
+ 	if (IS_ERR(st))
+ 		return PTR_ERR(st);
+ 
+-	v9fs_stat2inode_dotl(st, d_inode(dentry), 0);
++	v9fs_update_inode_dotl(st, d_inode(dentry));
+ 	generic_fillattr(&nop_mnt_idmap, request_mask, d_inode(dentry), stat);
+ 	/* Change block size to what the server returned */
+ 	stat->blksize = st->st_blksize;
+--- a/fs/netfs/direct_write.c
++++ b/fs/netfs/direct_write.c
+@@ -348,6 +348,9 @@ ssize_t netfs_unbuffered_write_iter(struct kiocb *iocb, struct iov_iter *from)
+ 	ret = generic_write_checks(iocb, from);
+ 	if (ret <= 0)
+ 		goto out;
++	/* O_APPEND has only now said where. */
++	pos = iocb->ki_pos;
++	end = pos + iov_iter_count(from) - 1;
+ 	ret = file_remove_privs(file);
+ 	if (ret < 0)
+ 		goto out;

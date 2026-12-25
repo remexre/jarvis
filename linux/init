@@ -10,6 +10,17 @@ mount -t devpts pts /dev/pts
 mount -t tmpfs tmp /tmp
 # What the web page around the machine offers, if there is one: docs/embedding.md
 mkdir /page && mount -t page page /page 2>/dev/null || rmdir /page
+# Directories of the host, docs/host-files.md. A tag says where, and may say :ro.
+# Caching what is read is safe with our patches, which make the release end in +.
+case $(uname -r) in *+) cache=readahead ;; *) cache=none ;; esac
+for t in /sys/bus/virtio/drivers/9pnet_virtio/virtio*/mount_tag; do
+  [ -e "$t" ] || continue
+  tag=$(tr -d '\0' <"$t")
+  dir=${tag%:ro}
+  mode=rw; [ "$dir" = "$tag" ] || mode=ro
+  mkdir -p "$dir"
+  mount -t 9p -o "$mode,trans=virtio,cache=${p9cache:-$cache},msize=131072" "$tag" "$dir"
+done
 hostname jarvis
 export HOME=/ PATH=/bin:/sbin:/usr/bin:/usr/sbin:/page/bin TERM=${TERM:-vt100}
 echo "$(uname -srm), up $(cut -d' ' -f1 /proc/uptime)s"

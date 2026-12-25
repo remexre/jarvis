@@ -1,6 +1,6 @@
 // Boots the page in a real Firefox and types at it, by WebDriver:
 //   node web/browser.mjs FILE [--dir target/cheri] [--path /?QUERY] [--shot PNG]
-//                        [--timeout SECONDS]
+//                        [--timeout SECONDS] [--mount DIR[:/PATH][:ro]]...
 // types the lines of FILE, one at each shell prompt, and prints the console. A line
 // like ^C is pressed half a second after the one before it, prompt or not. The
 // expression in a line like "js: 1 + 1" is evaluated in the page and printed, at the
@@ -16,6 +16,7 @@ const { values: o, positionals } = parseArgs({
     dir: { type: "string", default: "target/cheri" },
     path: { type: "string", default: "/" },
     shot: { type: "string" },
+    mount: { type: "string", multiple: true, default: [] },
     timeout: { type: "string", default: "60" },
   },
 });
@@ -54,7 +55,7 @@ async function type(text) {
 let failed = false;
 try {
   const server = new URL("serve.mjs", import.meta.url).pathname;
-  const [, url] = await start("node", [server, "--port", "0", "--dir", o.dir], /(http:\S+)/);
+  const [, url] = await start("node", [server, "--port", "0", "--dir", o.dir, ...o.mount.flatMap((m) => ["--mount", m])], /(http:\S+)/);
   kids.push(spawn("geckodriver", ["--port", String(port), "--log", "fatal"], { stdio: ["ignore", "ignore", "inherit"] }));
   for (let i = 0; !(await wd("GET", "/status").catch(() => false)); i++) {
     if (i === 100) throw new Error("geckodriver does not answer. Is it on PATH?");

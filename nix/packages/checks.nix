@@ -34,13 +34,15 @@ let
   ];
   js = [ ../../scripts/check-js.sh ../../web ];
   page = [ ../../scripts/check-page.sh ../../linux/js/demo.txt ../../web ];
+  files = [ ../../scripts/check-files.sh ../../web ];
 in
 {
   # cargo test, for all of the workspace.
   rust = rust {
     name = "check-rust";
-    crates = [ "core" "cosim" "run" "wasm" ];
+    crates = [ "9p" "core" "cosim" "run" "wasm" ];
     files = [
+      ../../crates/9p/tests
       ../../crates/core/tests
       ../../crates/cosim/sail/rv32y.json
       ../../crates/run/examples
@@ -66,6 +68,23 @@ in
   cheri = check "cheri" { files = boot; dir = "cheri"; images = cheri-images; } ''
     bash scripts/check-linux.sh cheri
     cp target/cheri/*.txt $out/
+  '';
+
+  # Directories of the host.
+  files = check "files" { inherit files; dir = "cheri"; images = cheri-images; } ''
+    bash scripts/check-files.sh
+    bash scripts/check-files.sh node
+    cp target/cheri/files-*.txt $out/
+  '';
+  files-firefox = check "files-firefox" {
+    inherit files;
+    dir = "cheri";
+    images = cheri-images;
+    inputs = [ geckodriver ];
+  } ''
+    export HOME=$PWD FIREFOX=${lib.getExe firefox-unwrapped} TIMEOUT=1800
+    bash scripts/check-files.sh firefox
+    cp target/cheri/files-*.txt $out/
   '';
 
   # JavaScript processes, under Node and in Firefox.

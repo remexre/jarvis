@@ -11,6 +11,7 @@
 <pre id="screen"></pre>
 <script type="module">
   import { boot } from "./embed.mjs";
+  import { serverMounts } from "./mount.mjs";
   import { Terminal } from "./term.mjs";
 
   const status = (s) => (document.getElementById("status").textContent = s);
@@ -19,6 +20,7 @@
     const term = new Terminal(document.getElementById("screen"));
     const machine = await boot({
       terminal: term,
+      mounts: await serverMounts("mounts.json"),
       ramMiB: Number(query.get("ram") ?? 128),
       args: query.get("append") ?? "",
       onStop: (why) => status(why.error ?? `stopped with code ${why.code}`),

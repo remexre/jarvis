@@ -7,9 +7,9 @@
 #   target/cheri/fw_dynamic.bin    OpenSBI 1.7 + linux/cheri/opensbi.patch
 #   target/cheri/Image             CHERI Linux 7.1 + linux/cheri/linux.patch
 #                                  and linux/js/linux.patch, the drivers of /dev/js
-#                                  and /page
+#                                  and /page, and linux/files/linux.patch, fixes for 9p
 #   target/cheri/rootfs.cpio       BusyBox, linux/cheri/abitest.c, linux/selftest.c and
-#                                  linux/js, on musl + linux/cheri/musl.patch
+#                                  linux/js and linux/files, on musl + linux/cheri/musl.patch
 #
 # Sources are pinned commits of the CHERI Alliance's trees, fetched with git;
 # OpenSBI is upstream's 1.7, as in build-linux.sh.
@@ -111,7 +111,8 @@ kernel_make() {
     HOSTCC=cc HOSTCXX=c++ HOSTLD=ld HOSTAR=ar \
     KBUILD_BUILD_TIMESTAMP=2026-12-25 KBUILD_BUILD_USER=jarvis KBUILD_BUILD_HOST=jarvis "$@"
 }
-fetch_linux() { checkout linux CHERI-Alliance/linux "$linux_commit" linux/cheri/linux.patch linux/js/linux.patch; }
+fetch_linux() { checkout linux CHERI-Alliance/linux "$linux_commit" \
+  linux/{cheri,js,files}/linux.patch; }
 kernel() {
   : >"$OUT/kernel.log"
   fetch_linux
@@ -179,11 +180,11 @@ rootfs() {
   quiet rootfs "${mk[@]}" -j"$jobs" busybox
   cp "$OUT/bb/busybox" "$OUT/"
   local p
-  for p in linux/selftest.c linux/cheri/{abitest,layout}.c linux/js/{js,page,replay,bench}.c; do
+  for p in linux/selftest.c linux/cheri/{abitest,layout}.c linux/js/{js,page,replay,bench}.c linux/files/filetest.c; do
     quiet rootfs "$OUT/sysroot/cc" -O2 -Wall -Wno-cheri-capability-misuse -o "$OUT/$(basename "$p" .c)" "$p"
   done
   cc -O2 -o "$OUT/gen_init_cpio" "$src/linux/usr/gen_init_cpio.c"
-  "$OUT/gen_init_cpio" -t 1 <(cat linux/rootfs.list linux/{cheri,js}/rootfs.list) >"$OUT/rootfs.cpio"
+  "$OUT/gen_init_cpio" -t 1 <(cat linux/rootfs.list linux/{cheri,js,files}/rootfs.list) >"$OUT/rootfs.cpio"
 }
 
 for step in "${@:-toolchain firmware kernel rootfs}"; do
