@@ -42,8 +42,8 @@ Steps are instructions, traps and interrupts together. Times are from one shared
 | Run | Native | wasm under Node 22 |
 |---|---|---|
 | Boot to a shell and power off, `--counted` | 35,161,039 steps, 0.7 s | the same steps, 1.1 s |
-| `linux/check.txt`, `--counted` | 1,064,312,651 steps, 21 s | the same steps, 28 s |
-| Speed over the second | 52 million steps/s | 38 million steps/s |
+| `linux/check.txt`, `--counted` | 1,064,312,651 steps, 19 s | the same steps, 27 s |
+| Speed over the second | 55 million steps/s | 39 million steps/s |
 | Typing at it on a terminal, host clock | works, with ^C, tab and line editing | works |
 
 For `linux/check.txt`, native and wasm print the same bytes and end with the same
