@@ -2,7 +2,9 @@
 //   node web/browser.mjs FILE [--dir target/cheri] [--path /?QUERY] [--shot PNG]
 //                        [--timeout SECONDS]
 // types the lines of FILE, one at each shell prompt, and prints the console. A line
-// like ^C is pressed half a second after the one before it, prompt or not.
+// like ^C is pressed half a second after the one before it, prompt or not. The
+// expression in a line like "js: 1 + 1" is evaluated in the page and printed, at the
+// prompt, and with "now:" also half a second after the line before.
 // Needs geckodriver on PATH, and Firefox where it looks for it, or in $FIREFOX.
 import { spawn } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
@@ -77,11 +79,14 @@ try {
       break;
     }
     if (Date.now() > end) throw new Error(`timed out; the page says: ${status}`);
-    if (ready && /^\^[A-Z]$/.test(lines[0])) {
+    const evaluate = async () => console.log(`\npage: ${await js(`return String(${lines.shift().replace(/^\w+:/, "")})`)}`);
+    if (ready && /^(\^[A-Z]$|now:)/.test(lines[0])) {
       await new Promise((r) => setTimeout(r, 500));
-      await type(`\uE009${lines.shift()[1].toLowerCase()}\uE000`);
+      if (lines[0][0] === "^") await type(`\uE009${lines.shift()[1].toLowerCase()}\uE000`);
+      else await evaluate();
     } else if (/# (\x1b\[6n)?$/.test(text) && (fresh || !ready)) {
       ready ??= performance.now() - t0;
+      while (lines[0]?.startsWith("js:")) await evaluate();
       if (o.shot && !lines.length) await writeFile(o.shot, Buffer.from(await wd("GET", `${session}/screenshot`), "base64"));
       if (!lines.length) {
         await js("machine.type(new TextEncoder().encode('exit\\r'))");

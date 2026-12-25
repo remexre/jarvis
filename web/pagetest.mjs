@@ -27,6 +27,8 @@ export function offer(machine) {
     never: value({ get: ({ signal }) => wait(1e9, signal).catch((e) => (log.push("never: aborted"), Promise.reject(e))) }),
     refuses: value({ get: () => Promise.reject(refused("EACCES")), set: () => Promise.reject(refused("EBUSY")) }),
     broken: value({ get: () => undefined.x }),
+    once: file({ set: (s) => void log.push(`once ${s}`) }),
+    strict: file({ set: () => Promise.reject(refused("EBUSY")) }),
     exact: file({ get: () => bytes, set: (_, c) => void (bytes = c.bytes) }),
     big: file({ get: () => Uint8Array.from({ length: 1_000_000 }, (_, i) => i * 7 + (i >> 8)) }),
     sink: file({

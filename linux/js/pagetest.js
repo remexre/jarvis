@@ -25,7 +25,7 @@ check(thrown(() => page.call("bin/none")).code === "ENOENT", "a function that is
 check(thrown(() => page.call("text")) instanceof TypeError, "a file is not a function");
 check(/spawn/.test(thrown(() => page.call("bin/upper")).message), "nor is a command with streams");
 check(sys.text(sys.readFile("/page/text")).length > 0, "files are files");
-check(thrown(() => sys.writeFile("/page/refuses", "x"))?.code === "EBUSY", "close() reports what set() throws");
+check(thrown(() => sys.writeFile("/page/strict", "x"))?.code === "EBUSY", "close() reports what set() of a file() throws");
 
 let got = 0;
 sys.signal("SIGUSR1", () => got++);

@@ -32,13 +32,19 @@ export function file({ get, set, write, ...rest }) {
   return new Offer(P.STREAM, (get ? 0o444 : 0) | (set || write ? 0o222 : 0), { get, set, write });
 }
 
-/** One value, which is a line of text in the guest. The functions see no newline. */
+/**
+ * One value, which is a line of text in the guest. The functions see no newline.
+ * `set(text, context)` is called for every write, with everything written since the
+ * file was opened, so that a program hears at once if it throws.
+ */
 export function value({ get, set, ...rest }) {
   some({ get, set, ...rest }, ["get", "set"], "a value");
-  return file({
+  const offer = file({
     get: get && (async (context) => line(await get(context))),
     set: set && ((text, context) => set(text.replace(/\n$/, ""), context)),
   });
+  offer.eager = true;
+  return offer;
 }
 
 /**
@@ -214,6 +220,8 @@ class Stream extends Open {
   #items; // an iterator of what get() returned
   #rest; // bytes of an item that did not fit
   #parts = []; // for set()
+  #before; // what `>>` adds to
+  #current = false; // set() has had all of it
   #writes = Promise.resolve();
   #failed;
   #committing = false;
@@ -248,7 +256,11 @@ class Stream extends Open {
   write(data) {
     if (this.offer.set) {
       this.#parts.push(data);
-      return this.reply("write", data.length);
+      if (!this.offer.eager) return this.reply("write", data.length);
+      return void this.#set().then(
+        () => this.reply("write", data.length),
+        (e) => (this.#parts.pop(), this.fail("write", e)),
+      );
     }
     this.#writes = this.#writes.then(async () => {
       if (!this.#failed) await this.offer.write(data, this.context);
@@ -258,20 +270,24 @@ class Stream extends Open {
   /** No more will be written, unless the file stays open in some odd way. */
   commit() {
     if (!this.offer.set) return void this.#writes.then(() => (this.#failed ? this.fail("commit", this.#failed) : this.reply("commit", 0)));
+    if (this.#current) return this.reply("commit", 0);
     this.#committing = true;
-    const done = this.entry.settled.then(() => this.#set());
-    this.entry.settled = done.catch(() => {});
-    done.then(() => this.reply("commit", 0), (e) => this.fail("commit", e))
+    this.#set().then(() => this.reply("commit", 0), (e) => this.fail("commit", e))
       .finally(() => ((this.#committing = false), this.closed && super.close()));
   }
-  async #set() {
-    let bytes = join(this.#parts);
-    // `>>` adds to what is there.
-    if (this.how & P.HOW_APPEND && this.offer.get) {
-      const v = await this.offer.get(this.context);
-      if (!iterate(v)) bytes = join([bytesOf(v), bytes]);
-    }
-    await this.offer.set(new TextDecoder().decode(bytes), { ...this.context, bytes });
+  /** Calls set(), after any that others are waiting for. */
+  #set() {
+    this.#current = true;
+    const done = this.entry.settled.then(async () => {
+      if (this.how & P.HOW_APPEND && this.offer.get && !this.#before) {
+        const v = await this.offer.get(this.context);
+        this.#before = iterate(v) ? new Uint8Array() : bytesOf(v);
+      }
+      const bytes = join([this.#before ?? new Uint8Array(), ...this.#parts]);
+      await this.offer.set(new TextDecoder().decode(bytes), { ...this.context, bytes });
+    });
+    this.entry.settled = done.catch(() => {});
+    return done;
   }
   close() {
     this.closed = true;
