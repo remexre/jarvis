@@ -105,10 +105,10 @@ index 0d37de0b045bd2bc5f52805aa9acc71eacc01a33..f596b38ccd28a16e5dc4b92f05b0726e
 +
  typedef union __riscv_mc_fp_state elf_fpregset_t;
 diff --git a/arch/riscv32/crt_arch.h b/arch/riscv32/crt_arch.h
-index 6b93fcfd1264463e6560a63b40050ffcdbd134e9..2be68c990542eaa60c88c1f1d8d0e2bc0dfb4a8d 100644
+index 6b93fcfd1264463e6560a63b40050ffcdbd134e9..33876e056f5a432509b3cc80ba9931c646689290 100644
 --- a/arch/riscv32/crt_arch.h
 +++ b/arch/riscv32/crt_arch.h
-@@ -1,3 +1,124 @@
+@@ -1,3 +1,122 @@
 +#ifdef __CHERI_PURE_CAPABILITY__
 +
 +#ifndef SHARED
@@ -153,9 +153,7 @@ index 6b93fcfd1264463e6560a63b40050ffcdbd134e9..2be68c990542eaa60c88c1f1d8d0e2bc
 +".global " START "\n"
 +".type " START ",%function\n"
 +START ":\n"
-+".weak __global_pointer$\n"
-+".hidden __global_pointer$\n"
-+"       lly gp, __global_pointer$\n"
++"	ymv gp, zero\n" /* for linker relaxation only, which we have none of */
 +#ifndef SHARED
 +"	ymv s3, a1\n"
 +"	ymv s4, a2\n"
@@ -233,7 +231,7 @@ index 6b93fcfd1264463e6560a63b40050ffcdbd134e9..2be68c990542eaa60c88c1f1d8d0e2bc
  __asm__(
  ".section .sdata,\"aw\"\n"
  ".text\n"
-@@ -17,3 +138,4 @@ START ":\n"
+@@ -17,3 +136,4 @@ START ":\n"
  "andi sp, sp, -16\n\t"
  "tail " START "_c"
  );

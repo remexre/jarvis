@@ -811,3 +811,18 @@ index d9cc6aecd49024ea1c0b755f8beb913fc2256939..740db65106db6713e0112a2f35b4f132
  def : PatYgprYgpr<int_cheri_cap_build, YBLD>;
  def : PatYgpr<int_cheri_cap_seal_entry, YSEALE, CLenVT>;
  
+diff --git a/llvm/lib/Transforms/Scalar/SROA.cpp b/llvm/lib/Transforms/Scalar/SROA.cpp
+index 4ad10c171208f0fb31bf1ebc624e292df1b3b6a0..79d93e0f6d0ff0ec89a88a7da7f0ae95b083f752 100644
+--- a/llvm/lib/Transforms/Scalar/SROA.cpp
++++ b/llvm/lib/Transforms/Scalar/SROA.cpp
+@@ -143,8 +143,8 @@ public:
+   bool areAnySpeculatable() const;
+   bool areNoneSpeculatable() const;
+   // For interop as int half of PointerIntPair.
+-  explicit operator intptr_t() const { return static_cast<intptr_t>(Storage); }
+-  explicit SelectHandSpeculativity(intptr_t Storage_) : Storage(Storage_) {}
++  explicit operator ptrdiff_t() const { return Storage; }
++  explicit SelectHandSpeculativity(ptrdiff_t Storage_) : Storage(Storage_) {}
+ };
+ static_assert(sizeof(SelectHandSpeculativity) == sizeof(unsigned char));
+ 
