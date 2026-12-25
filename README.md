@@ -32,10 +32,16 @@ JavaScript processes yet.
 
 Rust 1.82 or later, and Node 18 or later for the wasm runners.
 
-With Nix, `nix-shell` gives a shell with everything below but Sail, no rustup
-needed. `nix-shell --arg sail true` adds what `build-sail.sh` needs.
-There is no flake: this repository uses SHA-256 object names, and flakes in Nix
-2.36 and Lix 2.95 cannot open such a checkout. `nix develop -f shell.nix` works.
+With Nix, no rustup needed, either of these gives a shell with everything below:
+
+```sh
+nix develop path:./nix            # path:./nix#sail adds what build-sail.sh needs
+nix-shell                         # or nix-shell --arg sail true
+```
+
+`path:` is because this repository uses SHA-256 object names, and flakes in Nix
+2.36 and Lix 2.95 cannot open such a checkout. It copies the directory it names
+to the store, so the flake is in one of its own, away from `target/`.
 
 ```sh
 rustup target add wasm32-unknown-unknown    # not under Nix
