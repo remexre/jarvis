@@ -7,6 +7,7 @@
 pub mod boot;
 pub mod bus;
 pub mod cap;
+pub mod console;
 pub mod cpu;
 pub mod csr;
 pub mod disk;

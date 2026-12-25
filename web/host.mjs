@@ -6,7 +6,8 @@ import * as P from "./protocol.mjs";
 import { PageServer } from "./page.mjs";
 import { startWorker } from "./platform.mjs";
 
-export const BOOTARGS = "console=ttyS0 earlycon=sbi panic=-1";
+/** The last two are for init's environment. */
+export const BOOTARGS = "console=hvc0 earlycon=sbi panic=-1 TERM=xterm-256color COLORTERM=truecolor";
 
 export class Machine {
   /** Resolves when the machine has stopped, to { code } or { error }, and more. */
@@ -26,6 +27,7 @@ export class Machine {
    * @param {{firmware, kernel, initrd}} o.images bytes
    * @param {{name, size, read}[]} [o.disks] read-only disks: see web/disk.mjs
    * @param {{tag, request}[]} [o.mounts] file systems: see web/mount.mjs
+   * @param {{cols: number, rows: number}} [o.size] of the console
    * @param {(data: Uint8Array) => void} [o.onConsole]
    * @param {(why: {code?, error?, steps?, ms?, busy?}) => void} [o.onStop]
    * @param {object} [o.page] what the page offers to programs, for expose()
@@ -33,7 +35,7 @@ export class Machine {
    *   a file, of which the program sees only a number. Goes to the browser's console
    *   if left out.
    */
-  constructor({ wasm, images, disks = [], mounts = [], args = "", ramMiB = 128, onConsole = () => {}, onStop = () => {}, onSpawn = () => {}, page = {}, onPageError }) {
+  constructor({ wasm, images, disks = [], mounts = [], args = "", ramMiB = 128, size = { cols: 80, rows: 24 }, onConsole = () => {}, onStop = () => {}, onSpawn = () => {}, page = {}, onPageError }) {
     this.#page = new PageServer((m) => this.#post(m), onPageError);
     this.expose(page);
     let over = false;
@@ -60,7 +62,7 @@ export class Machine {
       },
       (error) => done({ error: String(error?.stack ?? error) }),
     );
-    this.#worker.postMessage({ type: "boot", wasm, images, ramMiB, disks: disks.map(({ name, size }) => ({ name, size })), mounts: mounts.map((m) => m.tag), sab: this.#control, args: `${BOOTARGS} ${args}`.trim() });
+    this.#worker.postMessage({ type: "boot", wasm, images, ramMiB, console: size, disks: disks.map(({ name, size }) => ({ name, size })), mounts: mounts.map((m) => m.tag), sab: this.#control, args: `${BOOTARGS} ${args}`.trim() });
     this.#spare = this.#proc();
   }
 
@@ -74,6 +76,10 @@ export class Machine {
   type(data) {
     if (typeof data === "string") data = new TextEncoder().encode(data);
     this.#post({ type: "type", data });
+  }
+  /** Tells the guest that its console has another size. */
+  resize({ cols, rows }) {
+    this.#post({ type: "resize", size: { cols, rows } });
   }
   /** Pulls the plug. `stopped` resolves when it has. */
   stop() {

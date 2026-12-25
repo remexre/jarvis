@@ -6,12 +6,14 @@ program and a [JavaScript process](js-processes.md) all use them the same way.
 
 ```html
 <h1 id="title">Hello</h1>
+<div id="screen" style="height: 30em"></div>
 <script type="module">
-  import { boot, value, events, command } from "./jarvis/embed.mjs";
+  import { boot, value, events } from "./jarvis/embed.mjs";
+  import { Terminal } from "./jarvis/term.mjs";
 
   const machine = await boot({
     images: "images",
-    terminal, // yours, or leave it out
+    terminal: await Terminal.create(document.querySelector("#screen")), // or none
     page: {
       title: value({ get: () => title.textContent, set: (s) => { title.textContent = s; } }),
       clicks: events(document, "click", (e) => `${e.clientX} ${e.clientY}`),
@@ -47,7 +49,8 @@ not run as a script of the page.
 
 ## What a page needs
 
-- **The files:** `web/*.mjs`, in one directory, on the page's own origin, because
+- **The files:** `web/*.mjs`, in one directory, with `terminal/` from
+  `scripts/build-terminal.sh` beside them if you use `term.mjs`, on the page's own origin, because
   browsers start workers from nowhere else. They need no bundler.
 - **The images,** in one directory: `jarvis_wasm.wasm`, `fw_dynamic.bin`, `Image`,
   `rootfs.cpio`, and `disks/` if there are any. `web/serve.mjs` shows where each comes
@@ -72,7 +75,7 @@ cross-origin isolated.
 | Option | |
 |---|---|
 | `images` | the directory, relative to the page. `"images"` if left out |
-| `terminal` | an object with `write(bytes)` and `onData(f)`, where `f` takes text or bytes. That is what xterm.js and its likes have. Leave it out for a machine without a console to look at |
+| `terminal` | [Ghostty](terminal.md): `await Terminal.create(element)` from `term.mjs`. Or any object with `write(bytes)` and `onData(f)`, where `f` takes text or bytes, such as one from xterm.js. If it has `size` and `onResize(f)` too, the guest follows its size. Leave it out for a machine without a console to look at |
 | `page` | what to offer: an object of names and things |
 | `ramMiB`, `args` | 128, and more kernel arguments, such as `"quiet"` |
 | `disks` | read-only disks, if not those in `images/disks`. See `web/disk.mjs` |
@@ -85,7 +88,7 @@ cross-origin isolated.
 | `expose(path, thing)` | offers something more, in place of what was at that path. Returns a function that takes it back |
 | `expose({ name: thing })` | the same for several |
 | `withdraw(path)` | takes back a file or a whole directory |
-| `type(text)` | types at the console |
+| `type(text)`, `resize({ cols, rows })` | types at the console, and says how large it is. `boot()` does both for the terminal |
 | `stop()` | pulls the plug. `poweroff` in the guest is the orderly way |
 | `terminate()` | the same, also if the machine no longer answers |
 | `stopped` | a promise of `{ code }` after a power-off, or `{ error }` |
@@ -290,4 +293,5 @@ These are the ones that would be hard to change once pages and scripts depend on
    same function serves both, and has to convert if it cares.
 5. **JSON for `sys.page.call()`,** so no bytes, dates or cycles. Those are for `object()`
    and files.
-6. **The terminal is `write()` and `onData()`,** and says nothing of its size.
+6. **The terminal is `write()` and `onData()`,** as in xterm.js, with `size` and
+   `onResize()` if it can.

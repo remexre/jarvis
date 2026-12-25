@@ -1,5 +1,6 @@
 // Serves the page to this computer only:
-//   node web/serve.mjs [--port 8000] [--dir target/cheri] [--mount DIR[:/PATH][:ro]]...
+//   node web/serve.mjs [--port 8000] [--dir target/cheri] [--terminal target/terminal]
+//                      [--mount DIR[:/PATH][:ro]]...
 // with the two headers that let a page use shared memory. The guest gets each DIR of
 // this computer, at PATH or /mnt, to read and write or only to read.
 import { existsSync, readFileSync } from "node:fs";
@@ -10,7 +11,12 @@ import { connect, parseMounts } from "./file-server.mjs";
 import { accept } from "./websocket.mjs";
 
 const { values: o } = parseArgs({
-  options: { port: { type: "string", default: "8000" }, dir: { type: "string", default: "target/cheri" }, mount: { type: "string", multiple: true, default: [] } },
+  options: {
+    port: { type: "string", default: "8000" },
+    dir: { type: "string", default: "target/cheri" },
+    terminal: { type: "string", default: "target/terminal" },
+    mount: { type: "string", multiple: true, default: [] },
+  },
 });
 const here = (f) => new URL(f, import.meta.url);
 const files = new Map([["/", [here("index.html"), "text/html"]]]);
@@ -19,13 +25,19 @@ for (const f of await readdir(here(".")))
 for (const f of ["fw_dynamic.bin", "Image", "rootfs.cpio"]) files.set(`/images/${f}`, [`${o.dir}/${f}`, "application/octet-stream"]);
 files.set("/images/jarvis_wasm.wasm", [here("../target/wasm32-unknown-unknown/release/jarvis_wasm.wasm"), "application/wasm"]);
 
+const TERMINAL_TYPES = { js: "text/javascript", css: "text/css", wasm: "application/wasm", woff2: "font/woff2" };
+
 const mounts = parseMounts(o.mount);
 
 const server = createServer(async (req, res) => {
   const { pathname } = new URL(req.url, "http://localhost");
   // Pieces of disks, from scripts/split-disks.mjs, are named by their contents.
   const [, piece] = /^\/images\/disks\/([0-9a-f]+\.gz|index\.json)$/.exec(pathname) ?? [];
-  const [path, type] = piece ? [`${o.dir}/disks/${piece}`, "application/octet-stream"] : (files.get(pathname) ?? []);
+  // From scripts/build-terminal.sh.
+  const [, name, ext] = /^\/terminal\/([\w-]+\.(\w+))$/.exec(pathname) ?? [];
+  const [path, type] = piece ? [`${o.dir}/disks/${piece}`, "application/octet-stream"]
+    : name ? [`${o.terminal}/${name}`, TERMINAL_TYPES[ext] ?? "text/plain"]
+    : (files.get(pathname) ?? []);
   const body = pathname === "/mounts.json" ? JSON.stringify(mounts.map(({ tag }, i) => ({ tag, path: `/mounts/${i}` })))
     : path && (await readFile(path).catch(() => undefined));
   res.writeHead(body ? 200 : 404, {

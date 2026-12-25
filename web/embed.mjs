@@ -11,8 +11,10 @@ export { command, events, feed, file, object, value } from "./page.mjs";
  * @param {object} [o] whatever Machine takes, except `wasm`, and
  * @param {string | URL} [o.images] the directory with jarvis_wasm.wasm, fw_dynamic.bin,
  *   Image, rootfs.cpio and maybe disks/, relative to the page
- * @param {{write(bytes: Uint8Array), onData(f: (data: string | Uint8Array) => void)}} [o.terminal]
- *   the console: anything with these two methods, or nothing for none
+ * @param {{write(bytes: Uint8Array), onData(f: (data: string | Uint8Array) => void),
+ *   size?: {cols, rows}, onResize?(f: (size: {cols, rows}) => void)}} [o.terminal]
+ *   the console: web/term.mjs's Terminal or anything else with these methods, of
+ *   which it needs the first two, or nothing for none
  */
 export async function boot({ images = "images", terminal, onConsole, disks, ...rest } = {}) {
   if (!globalThis.crossOriginIsolated)
@@ -30,6 +32,7 @@ export async function boot({ images = "images", terminal, onConsole, disks, ...r
     disks ?? splitDisks(new URL("disks", base).href),
   ]);
   const machine = new Machine({
+    ...(terminal?.size && { size: terminal.size }),
     ...rest,
     wasm,
     images: { firmware, kernel, initrd },
@@ -40,5 +43,6 @@ export async function boot({ images = "images", terminal, onConsole, disks, ...r
     },
   });
   terminal?.onData((data) => machine.type(data));
+  terminal?.onResize?.((size) => machine.resize(size));
   return machine;
 }

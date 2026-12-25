@@ -24,7 +24,9 @@ done
 hostname jarvis
 export HOME=/ PATH=/bin:/sbin:/usr/bin:/usr/sbin:/page/bin TERM=${TERM:-vt100}
 echo "$(uname -srm), up $(cut -d' ' -f1 /proc/uptime)s"
+# The console that the kernel was told to use: ttyS0, or hvc0 in the page.
 # setsid gives the shell a controlling terminal, so ^C works. Leaving the shell
 # powers off.
-setsid -c sh -i </dev/ttyS0 >/dev/ttyS0 2>&1
+tty=$(cat /sys/class/tty/console/active)
+setsid -c sh -i <"/dev/$tty" >"/dev/$tty" 2>&1
 poweroff -f

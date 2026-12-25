@@ -34,6 +34,7 @@ const raw = !lines && process.stdin.isTTY;
 
 let tail = "";
 let started = 0;
+const size = () => ({ cols: process.stdout.columns ?? 80, rows: process.stdout.rows ?? 24 });
 const machine = new Machine({
   wasm: module,
   images: { firmware, kernel, initrd },
@@ -41,6 +42,7 @@ const machine = new Machine({
   mounts: directMounts(o.mount),
   args: o.append,
   ramMiB: Number(o.ram),
+  size: size(),
   onSpawn: () => started++,
   onConsole(data) {
     process.stdout.write(data);
@@ -64,5 +66,6 @@ const machine = new Machine({
 if (o.page) (await import(pathToFileURL(o.page))).offer(machine);
 if (!lines) {
   if (raw) process.stdin.setRawMode(true);
+  process.stdout.on("resize", () => machine.resize(size()));
   process.stdin.on("data", (k) => (raw && k.includes(0x1d) ? machine.stop() : machine.type(k)));
 }

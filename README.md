@@ -19,6 +19,8 @@ browser or under Node, JavaScript programs run as processes.
   work, what a program can call, and what they cost
 - [docs/embedding.md](docs/embedding.md): jarvis in a page of your own, and how the
   page offers its programs files and commands
+- [docs/terminal.md](docs/terminal.md): Ghostty in the page, its font, and the
+  guest's console
 - [docs/host-files.md](docs/host-files.md): directories of the host in the guest:
   what works, and what keeps the guest inside them
 
@@ -98,12 +100,14 @@ does not expect, with the capability registers and the last jumps.
 JavaScript processes, once CHERI Linux and the wasm module are built:
 
 ```sh
+scripts/build-terminal.sh         # Ghostty and Iosevka, for the page
 node web/serve.mjs                # then open the address it prints
 node web/run-js.mjs               # the same under Node, in the terminal
 scripts/check-js.sh               # the tests, under Node
 scripts/check-js.sh firefox       # and in Firefox; needs geckodriver
 scripts/check-page.sh             # the same for what the page offers its programs
 scripts/check-page.sh firefox     # and for the demo
+scripts/check-terminal.sh         # the page's terminal, in Firefox
 ```
 
 In the guest, try `hello.js`, or write a file that starts with `#!/bin/js`.
@@ -158,14 +162,16 @@ packages.
 | `cheri-images` | firmware, kernel and initramfs, for `--dir` | |
 | `linux-firmware`, `linux-kernel`, `linux-sysroot`, `linux-busybox`, `linux-rootfs`, `linux-images` | the same for the stock kernel, with nixpkgs' clang | |
 | `jarvis-run`, `jarvis-wasm`, `jarvis-cosim` | the native runner, the wasm module, the comparison with Sail | `crates/core` and their own crate; `crates/9p` for the first |
-| `jarvis-web` | the page and its server | `web/`, `jarvis-wasm`, `jarvis-run`, `cheri-images` |
+| `jarvis-terminal` | Ghostty and Iosevka, for the page | pinned sources and `scripts/{build-terminal.sh,split-font.py}` |
+| `jarvis-web` | the page and its server | `web/`, `jarvis-wasm`, `jarvis-terminal`, `jarvis-run`, `cheri-images` |
 | `guest-programs` | the bare-metal programs | `guest/` |
 | `sail-stock`, `sail-profile`, `sail-purecap` | the Sail models. Slow: ten minutes each, x86-64 only | `crates/cosim/sail/` |
 
 The checks are `rust` (`cargo test`), `guest`, `linux` and `cheri` (each kernel
 booted natively and in wasm, by `scripts/check-linux.sh`), `js` and `js-firefox`
 (`scripts/check-js.sh`), `page` and `page-firefox` (`scripts/check-page.sh`), `files` and
-`files-firefox` (`scripts/check-files.sh`), and `sail` (5000 random programs in lockstep).
+`files-firefox` (`scripts/check-files.sh`), `terminal-firefox`
+(`scripts/check-terminal.sh`), and `sail` (5000 random programs in lockstep).
 
 In CI:
 
@@ -196,6 +202,7 @@ are not compared: change both.
 | `0x1002_0000` | JavaScript port, PLIC source 11, if the host has one; word access only |
 | `0x1003_0000` | up to 8 virtio disks, 4 KiB each, PLIC sources 16 to 23 |
 | `0x1004_0000` | up to 8 virtio 9P devices, for directories of the host, PLIC sources 24 to 31 |
+| `0x1005_0000` | virtio console, PLIC source 12, in the page and under `web/run-js.mjs` |
 | `0x8000_0000` | RAM, and the reset pc |
 
 `crates/core/src/fdt.rs` writes the device tree. `mtime` runs at 10 MHz, and

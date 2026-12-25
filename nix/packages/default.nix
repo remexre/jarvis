@@ -84,6 +84,7 @@ let
       patches = [
         ../../linux/cheri/linux.patch
         ../../linux/js/linux.patch
+        ../../linux/js/hvc.patch
         ../../linux/files/linux.patch
       ];
       configs = [
@@ -166,8 +167,10 @@ let
       installPhase = "install -Dm644 target/wasm32-unknown-unknown/release/jarvis_wasm.wasm -t $out";
       dontFixup = true;
     };
+    # Ghostty and Iosevka, for the page.
+    jarvis-terminal = callPackage ./terminal.nix { inherit sources; };
     jarvis-web = callPackage ./web.nix {
-      inherit jarvis-run jarvis-wasm;
+      inherit jarvis-run jarvis-terminal jarvis-wasm;
       inherit (cheri) cheri-images;
     };
     # The bare-metal test programs in guest/.
@@ -194,7 +197,7 @@ let
     inherit rust;
     inherit (linux) linux-images;
     inherit (cheri) cheri-images;
-    inherit (jarvis) jarvis-run jarvis-wasm jarvis-cosim guest-programs;
+    inherit (jarvis) jarvis-run jarvis-terminal jarvis-wasm jarvis-cosim guest-programs;
     sail-stock = sail.sail-stock or null;
   });
 in

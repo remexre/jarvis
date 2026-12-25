@@ -15,11 +15,11 @@
     --strong: light-dark(oklch(52% .14 var(--hue)), oklch(74% .12 var(--hue)));
   }
   body { font: 16px/1.5 system-ui, sans-serif; color: var(--ink); background: var(--paper); margin: 0; }
-  main { display: grid; grid-template-columns: minmax(18rem, 1fr) auto; gap: 2rem; max-width: 84rem;
+  main { display: grid; grid-template-columns: minmax(18rem, 1fr) minmax(0, 46rem); gap: 2rem; max-width: 84rem;
          margin: 0 auto; padding: 2rem; box-sizing: border-box; align-items: start; }
   @media (max-width: 68rem) { main { grid-template-columns: minmax(0, 1fr); } }
   h1 { font-size: 2.2rem; line-height: 1.15; margin: 0 0 1.5rem; text-wrap: balance; min-height: 1.15em; overflow-wrap: anywhere; }
-  code, kbd, #screen { font-family: ui-monospace, monospace; }
+  code { font-family: ui-monospace, monospace; }
   label, h2 { display: flex; justify-content: space-between; align-items: baseline; font-size: 1rem; font-weight: 600; margin: 1.25rem 0 .4rem; }
   label code, h2 code { font-weight: 400; font-size: .85rem; color: var(--quiet); }
   input[type=range] { width: 100%; margin: 0; accent-color: var(--strong); }
@@ -30,11 +30,10 @@
   #bars dd { margin: 0; display: flex; align-items: center; gap: .5rem; font-variant-numeric: tabular-nums; }
   #bars i { background: var(--strong); height: .8rem; border-radius: 0 2px 2px 0; min-width: 1px; }
   #bars:empty::before { content: "Nothing drawn yet"; color: var(--quiet); grid-column: 1 / -1; }
-  canvas { display: block; width: 100%; aspect-ratio: 5 / 2; background: var(--card); border: 1px solid var(--line);
+  #card canvas { display: block; width: 100%; aspect-ratio: 5 / 2; background: var(--card); border: 1px solid var(--line);
            border-radius: 4px; box-sizing: border-box; image-rendering: pixelated; }
-  #screen { font-size: 14px; line-height: 1.25; height: 30em; overflow: auto; max-width: calc(100% - 1.4rem - 2px); margin: 0; padding: .6rem .7rem;
-            background: var(--card); border: 1px solid var(--line); border-radius: 4px; }
-  #screen:focus-visible, textarea:focus-visible, button:focus-visible { outline: 2px solid var(--strong); outline-offset: 1px; }
+  #screen { height: 30rem; padding: .6rem; border-radius: 4px; }
+  textarea:focus-visible, button:focus-visible { outline: 2px solid var(--strong); outline-offset: 1px; }
   #status { color: var(--quiet); font-size: .9rem; margin: 0 0 .4rem; }
   #try { list-style: none; padding: 0; margin: .5rem 0 0; }
   button { font: inherit; color: inherit; background: none; border: 1px solid var(--line); border-radius: 4px; padding: .3rem .8rem; cursor: pointer; }
@@ -60,7 +59,7 @@
   </section>
   <section>
     <p id="status">Loading</p>
-    <pre id="screen"></pre>
+    <div id="screen"></div>
     <h2>Click one to type it</h2>
     <ul id="try"></ul>
   </section>
@@ -94,7 +93,7 @@
 
     // For life.js: a canvas for a program to draw on by itself.
     canvas: object(({ transfer }) => {
-      const old = document.querySelector("canvas");
+      const old = document.querySelector("#card canvas");
       const canvas = old.cloneNode(); // one can only be given away once
       old.replaceWith(canvas);
       return transfer(canvas.transferControlToOffscreen());
@@ -134,7 +133,7 @@
   const paint = () => document.documentElement.style.setProperty("--hue", $("hue").value);
   $("hue").addEventListener("input", paint);
 
-  const term = new Terminal($("screen"));
+  const term = await Terminal.create($("screen"), { fontSize: 14, log: new URLSearchParams(location.search).has("log") });
   for (const line of [
     "cat /page/title",
     "echo 'Hello from the shell' > /page/title",
@@ -147,7 +146,7 @@
   ]) {
     const button = document.createElement("button");
     button.textContent = line;
-    button.onclick = () => (machine?.type(`${line}\r`), $("screen").focus());
+    button.onclick = () => (machine?.type(`${line}\r`), term.focus());
     const li = document.createElement("li");
     li.append(button);
     $("try").append(li);
@@ -157,7 +156,7 @@
   try {
     machine = await boot({ page, terminal: term, args: "quiet", onStop: (why) => ($("status").textContent = why.error ?? `The machine stopped with code ${why.code}`) });
     $("status").textContent = "Running. Ctrl-C ends a command";
-    $("screen").focus();
+    term.focus();
     Object.assign(globalThis, { machine, term }); // for the tests
   } catch (e) {
     $("status").textContent = e.message;
