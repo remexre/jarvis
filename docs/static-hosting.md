@@ -85,18 +85,30 @@ importScripts("jarvis/isolate-worker.js");
   No other type matters.
 - Nothing asks for parts of files, or relies on a 404. A server may also pass off the pieces
   of the disks, which are `.gz` files, as compressed answers.
-- **Compression** is worth having for the kernel and the root filesystem, if the host has a
-  switch for it.
+- **Compression** by the host is not needed. The kernel, the firmware, the root filesystem and
+  the two wasm files are packed with zstd here, under their usual names, and the page unpacks
+  them. So `jarvis-run` cannot use the ones in `images/`.
 
 ## Size, and what hosts allow
 
-93 files, 27.7 MB, on December 25, 2026, without the compiler's disk. The largest is the
-kernel, 17.6 MB. A first visit fetches 26.4 MB up to the prompt, the whole disk of programs among it. With compression, the kernel, the root filesystem
-and the two wasm files would be 3.8 MB in place of 21.1 MB.
+95 files, 9.6 MB, on December 25, 2026, without the compiler's disk. The largest is the
+kernel, 2.1 MB. Up to the first prompt in Firefox 162, a visit takes
+
+| | Fetched | From this computer | At 20 Mbit/s |
+|---|---|---|---|
+| As it is | 8.4 MB | 1.9 s | 4.8 s |
+| Without zstd | 26.4 MB | 1.7 s | 12.1 s |
+
+Of the 8.4 MB, 4.8 MB are the disk of programs, all of which is read on the way to the prompt.
+What is packed is 3.0 MB in place of 21.1 MB. With gzip, which browsers can unpack
+themselves, it would be 3.9 MB.
+
+No browser lets a page use its own zstd yet, so `web/fzstd.mjs` does it: fzstd, 26 KB of
+JavaScript that is fetched only if something is packed. It takes a tenth of a second or two.
 
 | | Limits, as their documentation has them |
 |---|---|
-| GitHub Pages | 1 GB for a site, 100 MiB for a file in git, and a soft limit of 100 GB of traffic a month, which is about 3,800 first visits |
+| GitHub Pages | 1 GB for a site, 100 MiB for a file in git, and a soft limit of 100 GB of traffic a month, which is about 12,000 first visits |
 | Cloudflare Pages | 25 MiB for a file, and 20,000 files in the free plan |
 
 On GitHub Pages, all of a user's projects are one site to the browser, `NAME.github.io`. So
