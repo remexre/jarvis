@@ -86,7 +86,7 @@ async function messages() {
 }
 
 /** Puts an answer of the page's where the driver of /page looks for it. */
-function reply({ id, what, ret, data }) {
+function reply({ id, what, ret, data, last }) {
   for (const [ch, c] of channels) {
     if (c.id !== id) continue;
     const to = j.jsWindow(ch);
@@ -99,6 +99,7 @@ function reply({ id, what, ret, data }) {
     if (data) to.set(data, P.HEADER);
     const [at, done] = { read: [P.READ_RET, P.READ_DONE], write: [P.WRITE_RET, P.WRITE_DONE], commit: [P.COMMIT_RET, P.COMMIT_DONE] }[what];
     head[at] = ret;
+    if (what === "read") head[P.READ_LAST] = last ? 1 : 0;
     head[done] = 1;
     return j.raiseJs(ch, 0, P.HEADER + (data?.length ?? 0));
   }

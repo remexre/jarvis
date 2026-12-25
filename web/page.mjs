@@ -188,7 +188,7 @@ const codeOf = (e) => (typeof e?.code === "string" && e.code in ERRORS ? e.code 
 
 // --- open files ------------------------------------------------------------------
 
-/** An open file, until close(). `reply(what, ret, data)` answers a request. */
+/** An open file, until close(). `reply(what, ret, data, last)` answers a request. */
 class Open {
   controller = new AbortController();
   constructor(entry, { how, pid }, reply, server) {
@@ -198,8 +198,8 @@ class Open {
     /** Requests that have no answer yet. */
     this.waiting = new Set();
   }
-  reply(what, ret, data) {
-    if (this.waiting.delete(what)) this.answer(what, ret, data);
+  reply(what, ret, data, last) {
+    if (this.waiting.delete(what)) this.answer(what, ret, data, last);
   }
   request(what, data) {
     this.waiting.add(what);
@@ -225,6 +225,7 @@ class Open {
 
 class Stream extends Open {
   #items; // an iterator of what get() returned
+  #single; // there is only one
   #rest; // bytes of an item that did not fit
   #parts = []; // for set()
   #before; // what `>>` adds to
@@ -236,7 +237,7 @@ class Stream extends Open {
   async read() {
     try {
       const data = await this.#next();
-      this.reply("read", data.length, data);
+      this.reply("read", data.length, data, this.#single && !this.#rest.length);
     } catch (e) {
       this.#items = [].values(); // the end, from now on
       this.fail("read", e);
@@ -247,7 +248,9 @@ class Stream extends Open {
       // Whoever reads after a write sees it, even if set() takes its time.
       await this.entry.settled;
       const v = this.offer.object ? this.server.ticket(this) : await this.offer.get(this.context);
-      this.#items = iterate(v) ?? [v].values();
+      this.#items = iterate(v);
+      this.#single = !this.#items;
+      this.#items ??= [v].values();
       endWith(this.context.signal, this.#items);
     }
     while (!this.#rest?.length) {
@@ -308,7 +311,7 @@ class Stream extends Open {
 
 /** One call of a command: messages both ways. */
 class Call extends Open {
-  #out = []; // { data, taken }
+  #out = []; // { data, taken, last }
   #reading = false;
   #in = []; // standard input that has come
   #input = () => {};
@@ -322,15 +325,15 @@ class Call extends Open {
   #pass() {
     if (!this.#reading || !this.#out.length) return;
     this.#reading = false;
-    const { data, taken } = this.#out.shift();
-    this.reply("read", data.length, data);
+    const { data, taken, last } = this.#out.shift();
+    this.reply("read", data.length, data, last);
     taken();
   }
-  /** Resolves when somebody has read it. Empty data is the end of the file. */
-  #put(data) {
+  /** Resolves when somebody has read it. */
+  #put(data, last = false) {
     if (this.context.signal.aborted) return Promise.reject(this.context.signal.reason);
     return new Promise((taken) => {
-      this.#out.push({ data, taken });
+      this.#out.push({ data, taken, last });
       this.#pass();
     });
   }
@@ -373,8 +376,7 @@ class Call extends Open {
     }
     try {
       const all = encoder.encode(type + (result ?? ""));
-      for (let at = 0; at < all.length; at += P.HALF) await this.#put(all.slice(at, at + P.HALF));
-      await this.#put(new Uint8Array());
+      for (let at = 0; at < all.length; at += P.HALF) await this.#put(all.slice(at, at + P.HALF), at + P.HALF >= all.length);
     } catch {
       // Nobody is there to hear it.
     }
@@ -583,8 +585,8 @@ export class PageServer {
     }
     if (!f) {
       const entry = this.#entries.get(node);
-      const reply = (what, ret, data) => {
-        this.#held.push({ type: "page-reply", id, what, ret, data });
+      const reply = (what, ret, data, last) => {
+        this.#held.push({ type: "page-reply", id, what, ret, data, last });
         this.#release();
       };
       // It can have gone between open() and now.

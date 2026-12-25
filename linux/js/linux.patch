@@ -28,10 +28,10 @@ index b32a2597d..dcdba3005 100644
 +obj-$(CONFIG_JARVIS_JS)		+= jarvis-js.o jarvis-page.o
 diff --git a/drivers/misc/jarvis-js.c b/drivers/misc/jarvis-js.c
 new file mode 100644
-index 000000000..21c9b1fb8
+index 000000000..62e091b43
 --- /dev/null
 +++ b/drivers/misc/jarvis-js.c
-@@ -0,0 +1,288 @@
+@@ -0,0 +1,320 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The JavaScript port of the jarvis machine, crates/core/src/jsport.rs there.
@@ -67,6 +67,7 @@ index 000000000..21c9b1fb8
 +#define JS_BELL(n)	(0x104 + 8 * (n))
 +#define JS_MAGIC	0x3150534a	/* "JSP1" */
 +#define JS_MAX		64
++#define JS_SPARE	4
 +
 +/* Ring with a code from 1 to 255, or with 0 not at all, and then maybe wait. */
 +#define JSIOC_RING	_IO('J', 0)
@@ -77,8 +78,9 @@ index 000000000..21c9b1fb8
 +	void __iomem *regs;
 +	size_t size;
 +	unsigned int count;
-+	spinlock_t lock;	/* for channel[] */
++	spinlock_t lock;	/* for the rest */
 +	struct js_channel *channel[JS_MAX];
++	void *spare[JS_SPARE];	/* windows to use again */
 +};
 +
 +/* The machine has one. */
@@ -118,7 +120,35 @@ index 000000000..21c9b1fb8
 +	return js_port ? js_port->size : 0;
 +}
 +
-+struct js_channel *js_channel_open(void)
++/* Allocating 16 pages and freeing them takes longer than most uses of a window. */
++static void *js_get_window(struct js_port *port)
++{
++	void *window = NULL;
++	unsigned long flags;
++	unsigned int i;
++
++	spin_lock_irqsave(&port->lock, flags);
++	for (i = 0; i < JS_SPARE && !window; i++)
++		swap(window, port->spare[i]);
++	spin_unlock_irqrestore(&port->lock, flags);
++	return window ? window : alloc_pages_exact(port->size, GFP_KERNEL);
++}
++
++static void js_put_window(struct js_port *port, void *window)
++{
++	unsigned long flags;
++	unsigned int i;
++
++	spin_lock_irqsave(&port->lock, flags);
++	for (i = 0; i < JS_SPARE && window; i++)
++		if (!port->spare[i])
++			swap(window, port->spare[i]);
++	spin_unlock_irqrestore(&port->lock, flags);
++	if (window)
++		free_pages_exact(window, port->size);
++}
++
++struct js_channel *js_channel_open(size_t clear)
 +{
 +	struct js_port *port = js_port;
 +	struct js_channel *ch;
@@ -130,11 +160,12 @@ index 000000000..21c9b1fb8
 +	ch = kzalloc(sizeof(*ch), GFP_KERNEL);
 +	if (!ch)
 +		return ERR_PTR(-ENOMEM);
-+	ch->window = alloc_pages_exact(port->size, GFP_KERNEL | __GFP_ZERO);
++	ch->window = js_get_window(port);
 +	if (!ch->window) {
 +		kfree(ch);
 +		return ERR_PTR(-ENOMEM);
 +	}
++	memset(ch->window, 0, clear);
 +	ch->port = port;
 +	init_waitqueue_head(&ch->wait);
 +
@@ -145,7 +176,7 @@ index 000000000..21c9b1fb8
 +		port->channel[nr] = ch;
 +	spin_unlock_irqrestore(&port->lock, flags);
 +	if (nr == port->count) {
-+		free_pages_exact(ch->window, port->size);
++		js_put_window(port, ch->window);
 +		kfree(ch);
 +		return ERR_PTR(-EAGAIN);
 +	}
@@ -174,7 +205,7 @@ index 000000000..21c9b1fb8
 +	spin_lock_irqsave(&port->lock, flags);
 +	port->channel[ch->nr] = NULL;
 +	spin_unlock_irqrestore(&port->lock, flags);
-+	free_pages_exact(ch->window, port->size);
++	js_put_window(port, ch->window);
 +	kfree(ch);
 +}
 +
@@ -185,7 +216,8 @@ index 000000000..21c9b1fb8
 +
 +static int js_open(struct inode *inode, struct file *file)
 +{
-+	struct js_channel *ch = js_channel_open();
++	/* All of it, since the process can map it. */
++	struct js_channel *ch = js_channel_open(js_window_size());
 +
 +	if (IS_ERR(ch))
 +		return PTR_ERR(ch);
@@ -322,10 +354,10 @@ index 000000000..21c9b1fb8
 +builtin_platform_driver(js_driver);
 diff --git a/drivers/misc/jarvis-js.h b/drivers/misc/jarvis-js.h
 new file mode 100644
-index 000000000..119733078
+index 000000000..a46bb1e9a
 --- /dev/null
 +++ b/drivers/misc/jarvis-js.h
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,28 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +#ifndef JARVIS_JS_H
 +#define JARVIS_JS_H
@@ -347,7 +379,8 @@ index 000000000..119733078
 +};
 +
 +size_t js_window_size(void);
-+struct js_channel *js_channel_open(void);
++/* The first `clear` bytes of the window are zero. */
++struct js_channel *js_channel_open(size_t clear);
 +void js_channel_on_raise(struct js_channel *ch, struct work_struct *work);
 +void js_channel_close(struct js_channel *ch);
 +void js_channel_ring(struct js_channel *ch, u8 code);
@@ -355,10 +388,10 @@ index 000000000..119733078
 +#endif
 diff --git a/drivers/misc/jarvis-page.c b/drivers/misc/jarvis-page.c
 new file mode 100644
-index 000000000..53ce96bcb
+index 000000000..80bf9e66c
 --- /dev/null
 +++ b/drivers/misc/jarvis-page.c
-@@ -0,0 +1,591 @@
+@@ -0,0 +1,598 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * What the web page around the jarvis machine offers to its programs, as a file
@@ -416,6 +449,7 @@ index 000000000..53ce96bcb
 +	u32 write_len;		/* bytes at WRITE_AT */
 +	u32 commit_done;
 +	s32 commit_ret;
++	u32 read_last;		/* nothing follows this answer */
 +};
 +
 +#define HOW_READ	1
@@ -433,6 +467,7 @@ index 000000000..53ce96bcb
 +	struct mutex read_lock;
 +	bool asked;		/* a read is with the host */
 +	size_t at, have;	/* what is left of its answer */
++	bool last;		/* and that is all there will be */
 +	struct mutex write_lock;
 +	bool sent;		/* a write's result has not been looked at */
 +	bool dirty;		/* not committed */
@@ -471,7 +506,8 @@ index 000000000..53ce96bcb
 +
 +	if (!f)
 +		return ERR_PTR(-ENOMEM);
-+	f->ch = js_channel_open();
++	/* Clearing all of the window would take longer than most reads. */
++	f->ch = js_channel_open(DATA_AT);
 +	if (IS_ERR(f->ch)) {
 +		int err = PTR_ERR(f->ch);
 +
@@ -532,7 +568,7 @@ index 000000000..53ce96bcb
 +/* Has the host look for data, unless it is already or there is some. */
 +static void page_ask(struct page_file *f)
 +{
-+	if (f->asked || f->have)
++	if (f->asked || f->have || f->last)
 +		return;
 +	WRITE_ONCE(f->h->read_done, 0);
 +	f->asked = true;
@@ -555,6 +591,9 @@ index 000000000..53ce96bcb
 +	if (mutex_lock_interruptible(&f->read_lock))
 +		return -ERESTARTSYS;
 +	if (!f->have) {
++		ret = 0;
++		if (f->last)
++			goto out;
 +		page_ask(f);
 +		if (wait)
 +			ret = wait_event_interruptible(f->ch->wait, READ_ONCE(f->h->read_done));
@@ -566,6 +605,7 @@ index 000000000..53ce96bcb
 +		ret = f->h->read_ret;
 +		if (ret <= 0)
 +			goto out;
++		f->last = f->h->read_last;
 +		f->at = READ_AT;
 +		f->have = min_t(size_t, ret, f->half);
 +	}
@@ -598,7 +638,7 @@ index 000000000..53ce96bcb
 +/*
 + * Data that the host has been given cannot be taken back. So if a signal comes
 + * while the host is busy with it, it counts as written, and an error is for the
-+ * next call to report.
++ * next call to report. Messages to a command always succeed, so nobody waits.
 + */
 +static ssize_t page_write(struct kiocb *iocb, struct iov_iter *from)
 +{
@@ -626,7 +666,7 @@ index 000000000..53ce96bcb
 +		WRITE_ONCE(f->h->write_done, 0);
 +		f->sent = true;
 +		js_channel_ring(f->ch, RING_WRITE);
-+		if (wait) {
++		if (wait && !(f->h->how & HOW_CALL)) {
 +			ret = page_settle(f, true);
 +			if (ret && ret != -ERESTARTSYS)
 +				break;
@@ -649,7 +689,7 @@ index 000000000..53ce96bcb
 +		/* If somebody is reading, they have asked. */
 +		if (mutex_trylock(&f->read_lock)) {
 +			page_ask(f);
-+			if (f->have || READ_ONCE(f->h->read_done))
++			if (f->have || f->last || READ_ONCE(f->h->read_done))
 +				ret |= EPOLLIN | EPOLLRDNORM;
 +			mutex_unlock(&f->read_lock);
 +		}
@@ -897,7 +937,7 @@ index 000000000..53ce96bcb
 +	err = xa_err(xa_store(&fs->nodes, 0, sb->s_root, GFP_KERNEL));
 +	if (err)
 +		return err;
-+	fs->ch = js_channel_open();
++	fs->ch = js_channel_open(DATA_AT);
 +	if (IS_ERR(fs->ch)) {
 +		err = PTR_ERR(fs->ch);
 +		fs->ch = NULL;

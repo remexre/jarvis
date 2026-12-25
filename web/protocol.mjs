@@ -79,6 +79,7 @@ export const WRITE_RET = 6;
 export const WRITE_LEN = 7;
 export const COMMIT_DONE = 8;
 export const COMMIT_RET = 9;
+export const READ_LAST = 10; // the file ends after this answer
 /** Bytes of data each way: first what the page says, then what the guest does. */
 export const HALF = (WINDOW - HEADER) / 2;
 

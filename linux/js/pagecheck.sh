@@ -87,7 +87,7 @@ many 1500; ok "$(ls /page/many | wc -l)" 1500 "1500 at once"; withdraw many
 expose text back; ok "$(cat /page/text)" back "a file replaced"
 
 # From JavaScript.
-if [ -e /bin/js ]; then pagetest.js || failed=$((failed + 1)); ok "$(log)" "port: process ended" "an object hears when its process ends"; fi
+if [ -e /bin/js ]; then pagetest.js || failed=$((failed + 1)); ok "$(log | grep port)" "port: process ended" "an object hears when its process ends"; fi
 
 umount /page; mount -t page page /page; ok "$(cat /page/text)" back "mounted again"
 rm -f $t $t.err $t.2
