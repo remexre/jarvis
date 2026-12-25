@@ -1,0 +1,45 @@
+Do not wake the console's thread after every write.
+
+diff --git a/drivers/tty/hvc/hvc_console.c b/drivers/tty/hvc/hvc_console.c
+index 45d090b..6f27f7c 100644
+--- a/drivers/tty/hvc/hvc_console.c
++++ b/drivers/tty/hvc/hvc_console.c
+@@ -501,6 +501,7 @@ static ssize_t hvc_write(struct tty_struct *tty, const u8 *buf, size_t count)
+ 	struct hvc_struct *hp = tty->driver_data;
+ 	unsigned long flags;
+ 	size_t rsize, written = 0;
++	bool kick = false;
+ 
+ 	/* This write was probably executed during a tty close. */
+ 	if (!hp)
+@@ -515,6 +516,8 @@ static ssize_t hvc_write(struct tty_struct *tty, const u8 *buf, size_t count)
+ 
+ 		spin_lock_irqsave(&hp->lock, flags);
+ 
++		/* Somebody may be waiting for this to go. */
++		kick |= hp->n_outbuf > 0;
+ 		rsize = hp->outbuf_size - hp->n_outbuf;
+ 
+ 		if (rsize) {
+@@ -529,6 +532,7 @@ static ssize_t hvc_write(struct tty_struct *tty, const u8 *buf, size_t count)
+ 
+ 		if (hp->n_outbuf > 0)
+ 			ret = hvc_push(hp);
++		kick |= hp->n_outbuf > 0;
+ 
+ 		spin_unlock_irqrestore(&hp->lock, flags);
+ 
+@@ -544,9 +548,11 @@ static ssize_t hvc_write(struct tty_struct *tty, const u8 *buf, size_t count)
+ 
+ 	/*
+ 	 * Kick thread to flush if there's still pending data
+-	 * or to wakeup the write queue.
++	 * or to wakeup the write queue. If all of it went at once, there is
++	 * neither, and the thread would cost more than the write did.
+ 	 */
+-	hvc_kick();
++	if (kick)
++		hvc_kick();
+ 
+ 	return written;
+ }

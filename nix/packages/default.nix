@@ -81,7 +81,7 @@ let
     cheri-kernel = callPackage ./kernel.nix {
       name = "cheri-kernel-7.1";
       src = sources.cheri-linux;
-      patches = [ ../../linux/cheri/linux.patch ../../linux/js/linux.patch ];
+      patches = [ ../../linux/cheri/linux.patch ../../linux/js/linux.patch ../../linux/js/hvc.patch ];
       configs = [
         ../../linux/jarvis.config
         ../../linux/cheri/jarvis-cheri.config

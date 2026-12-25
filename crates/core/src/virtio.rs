@@ -258,6 +258,15 @@ impl Virtio {
     /// Gives buffers back, with how many bytes the device wrote to them. After this
     /// the host must call [`crate::Cpu::update_irqs`], unless it is in a store.
     pub fn finish(&mut self, queue: usize, chain: Chain, written: u32, ram: &mut Ram) {
+        // The driver may ask not to be interrupted.
+        let avail = self.queues[queue].avail;
+        if self.live(&chain) && half(ram, avail).is_some_and(|flags| flags & 1 == 0) {
+            self.interrupt |= 1;
+        }
+        self.finish_quietly(queue, chain, written, ram);
+    }
+    /// The same without an interrupt, for a driver that is known to look by itself.
+    pub fn finish_quietly(&mut self, queue: usize, chain: Chain, written: u32, ram: &mut Ram) {
         if !self.live(&chain) {
             return;
         }
@@ -267,9 +276,5 @@ impl Virtio {
         ram.write(slot.wrapping_add(4), &written.to_le_bytes());
         q.done = q.done.wrapping_add(1);
         ram.write(q.used.wrapping_add(2), &q.done.to_le_bytes());
-        // The driver may ask not to be interrupted.
-        if half(ram, q.avail).is_some_and(|flags| flags & 1 == 0) {
-            self.interrupt |= 1;
-        }
     }
 }

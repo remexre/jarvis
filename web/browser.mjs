@@ -65,7 +65,7 @@ try {
   let at = 0; // how much of the console has been seen
   let ready;
   for (;;) {
-    const [text, status] = await js("return [globalThis.log ?? '', document.getElementById('status').textContent]");
+    const [text, status] = await js("return [globalThis.term?.log ?? '', document.getElementById('status').textContent]");
     process.stdout.write(text.slice(at));
     const fresh = at < text.length;
     at = text.length;

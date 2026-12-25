@@ -6,7 +6,8 @@
 #                                  (about an hour on 4 cores)
 #   target/cheri/fw_dynamic.bin    OpenSBI 1.7 + linux/cheri/opensbi.patch
 #   target/cheri/Image             CHERI Linux 7.1 + linux/cheri/linux.patch
-#                                  and linux/js/linux.patch, the driver of /dev/js
+#                                  and linux/js/linux.patch, the driver of /dev/js,
+#                                  and linux/js/hvc.patch, a cheaper console
 #   target/cheri/rootfs.cpio       BusyBox, linux/cheri/abitest.c, linux/selftest.c and
 #                                  linux/js, on musl + linux/cheri/musl.patch
 #
@@ -110,7 +111,7 @@ kernel_make() {
     HOSTCC=cc HOSTCXX=c++ HOSTLD=ld HOSTAR=ar \
     KBUILD_BUILD_TIMESTAMP=2026-12-25 KBUILD_BUILD_USER=jarvis KBUILD_BUILD_HOST=jarvis "$@"
 }
-fetch_linux() { checkout linux CHERI-Alliance/linux "$linux_commit" linux/cheri/linux.patch linux/js/linux.patch; }
+fetch_linux() { checkout linux CHERI-Alliance/linux "$linux_commit" linux/cheri/linux.patch linux/js/linux.patch linux/js/hvc.patch; }
 kernel() {
   : >"$OUT/kernel.log"
   fetch_linux

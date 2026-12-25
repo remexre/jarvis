@@ -34,25 +34,26 @@ function stylesheet(url) {
 export class Terminal {
   #term;
   #fit;
+  #text;
+  /** All text ever written, if create() was asked to keep it. */
+  log;
 
   /**
    * Puts a terminal in an element, as large as fits, and keeps it so. The element
    * has to have a size of its own.
    * @param {HTMLElement} element
    * @param {object} [o]
-   * @param {(data: Uint8Array) => void} [o.onInput] what was typed or pasted, and
-   *   Ghostty's answers to programs that ask it something
-   * @param {(size: {cols: number, rows: number}) => void} [o.onResize]
    * @param {number} [o.fontSize] in CSS pixels
    * @param {string} [o.fontFamily] in place of Iosevka
    * @param {object} [o.theme] colors, by their names in xterm.js
    * @param {number} [o.scrollback] in lines
+   * @param {boolean} [o.log] keep all output, for tests
    * @param {URL} [o.assets]
    */
   static async create(element, o = {}) {
-    const { assets = ASSETS, onInput = () => {}, onResize = () => {} } = o;
-    const { Terminal: Ghost, FitAddon, ghostty } = await load(assets);
+    const { Terminal: Ghost, FitAddon, ghostty } = await load(o.assets ?? ASSETS);
     const t = new Terminal();
+    if (o.log) (t.log = ""), (t.#text = new TextDecoder());
     const term = (t.#term = new Ghost({
       ghostty,
       fontFamily: o.fontFamily ?? `${FONT}, monospace`,
@@ -66,18 +67,30 @@ export class Terminal {
     term.loadAddon(t.#fit);
     t.#fit.fit();
     t.#fit.observeResize();
-    const text = new TextEncoder();
-    term.onData((s) => onInput(text.encode(s)));
-    term.onBinary((s) => onInput(Uint8Array.from(s, (c) => c.charCodeAt(0))));
-    term.onResize(({ cols, rows }) => onResize({ cols, rows }));
     return t;
   }
 
+  /**
+   * What is typed or pasted goes to `f`, and so do Ghostty's answers to programs
+   * that ask it something.
+   * @param {(data: Uint8Array) => void} f
+   */
+  onData(f) {
+    const text = new TextEncoder();
+    this.#term.onData((s) => f(text.encode(s)));
+    this.#term.onBinary((s) => f(Uint8Array.from(s, (c) => c.charCodeAt(0))));
+  }
+  /** @returns {{cols: number, rows: number}} */
   get size() {
     return { cols: this.#term.cols, rows: this.#term.rows };
   }
+  /** Tells `f` the size when it changes. */
+  onResize(f) {
+    this.#term.onResize(() => f(this.size));
+  }
   /** Shows output. @param {Uint8Array | string} data */
   write(data) {
+    if (this.#text) this.log += typeof data === "string" ? data : this.#text.decode(data, { stream: true });
     this.#term.write(data);
   }
   focus() {

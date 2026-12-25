@@ -1,0 +1,99 @@
+// Serves the page and opens it in a real Firefox, for tests, by WebDriver. Needs
+// geckodriver on PATH, and Firefox where it looks for it, or in $FIREFOX.
+import { spawn } from "node:child_process";
+import { writeFile } from "node:fs/promises";
+
+/** What WebDriver calls the keys that are not characters. */
+export const KEY = {
+  Backspace: "\uE003", Tab: "\uE004", Enter: "\uE007", Shift: "\uE008", Control: "\uE009", Alt: "\uE00A",
+  Escape: "\uE00C", PageUp: "\uE00E", Home: "\uE011", Left: "\uE012", Up: "\uE013",
+};
+
+const kids = [];
+/** Starts a program and waits for a line of its output that matches. */
+function start(cmd, args, want) {
+  const p = spawn(cmd, args, { stdio: ["ignore", "pipe", "inherit"] });
+  kids.push(p);
+  return new Promise((done, fail) => {
+    let out = "";
+    p.on("error", fail);
+    p.on("exit", (c) => fail(new Error(`${cmd} ended with ${c}`)));
+    p.stdout.on("data", (d) => {
+      out += d;
+      const m = want.exec(out);
+      if (m) done(m);
+    });
+  });
+}
+
+export class Browser {
+  #port = 20000 + (process.pid % 20000);
+  #session;
+  #url;
+  /** "firefox 162.0" */
+  name;
+
+  /** @param {object} [prefs] for Firefox */
+  static async launch({ dir, terminal = "target/terminal", prefs = {} }) {
+    const b = new Browser();
+    const server = new URL("serve.mjs", import.meta.url).pathname;
+    const [, url] = await start("node", [server, "--port", "0", "--dir", dir, "--terminal", terminal], /(http:\S+)\//);
+    b.#url = url.replace("localhost", "127.0.0.1");
+    const driver = spawn("geckodriver", ["--port", String(b.#port), "--log", "fatal"], { stdio: ["ignore", "ignore", "inherit"] });
+    driver.on("error", () => {}); // said below
+    kids.push(driver);
+    for (let i = 0; !(await b.#wd("GET", "/status").catch(() => false)); i++) {
+      if (i === 100) throw new Error("geckodriver does not answer. Is it on PATH?");
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const options = { args: ["-headless", "--width=1100", "--height=760"], prefs, ...(process.env.FIREFOX && { binary: process.env.FIREFOX }) };
+    const s = await b.#wd("POST", "/session", { capabilities: { alwaysMatch: { browserName: "firefox", "moz:firefoxOptions": options } } });
+    b.#session = `/session/${s.sessionId}`;
+    b.name = `${s.capabilities.browserName} ${s.capabilities.browserVersion}`;
+    return b;
+  }
+
+  async #wd(method, path, body) {
+    const r = await fetch(`http://127.0.0.1:${this.#port}${path}`, { method, headers: { "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
+    const { value } = await r.json();
+    if (value?.error) throw new Error(`${value.error}: ${value.message}`);
+    return value;
+  }
+  #act(source) {
+    return this.#wd("POST", `${this.#session}/actions`, { actions: [{ id: source.type, ...source }] });
+  }
+
+  open(path) {
+    return this.#wd("POST", `${this.#session}/url`, { url: this.#url + path });
+  }
+  /** Runs the body of a function in the page. It may return a promise. */
+  js(script, ...args) {
+    return this.#wd("POST", `${this.#session}/execute/sync`, { script, args });
+  }
+  /** Presses keys, wherever the focus is, with some held down. */
+  keys(text, ...held) {
+    const press = [...text].flatMap((value) => [{ type: "keyDown", value }, { type: "keyUp", value }]);
+    const mods = (type) => held.map((k) => ({ type, value: KEY[k] }));
+    return this.#act({ type: "key", actions: [...mods("keyDown"), ...press, ...mods("keyUp")] });
+  }
+  /** Drags the mouse from one point of the page to another. */
+  drag([x0, y0], [x1, y1]) {
+    const move = (x, y) => ({ type: "pointerMove", duration: 0, x: Math.round(x), y: Math.round(y) });
+    const button = (type) => ({ type, button: 0 });
+    return this.#act({ type: "pointer", actions: [move(x0, y0), button("pointerDown"), move((x0 + x1) / 2, y1), move(x1, y1), button("pointerUp")] });
+  }
+  wheel(x, y, deltaY) {
+    return this.#act({ type: "wheel", actions: [{ type: "scroll", x, y, deltaX: 0, deltaY }] });
+  }
+  async screenshot(file) {
+    await writeFile(file, Buffer.from(await this.#wd("GET", `${this.#session}/screenshot`), "base64"));
+  }
+  async close() {
+    if (this.#session) await this.#wd("DELETE", this.#session).catch(() => {});
+    endAll();
+  }
+}
+/** Stops the programs that launch() started, also if it failed. */
+export function endAll() {
+  for (const k of kids) k.kill();
+}

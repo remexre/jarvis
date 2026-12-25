@@ -23,28 +23,22 @@
   try {
     if (!crossOriginIsolated) throw new Error("this page is not cross-origin isolated. Use web/serve.mjs");
     const query = new URLSearchParams(location.search);
-    const text = new TextDecoder(); // for web/browser.mjs, which asks for a log
-    let machine;
-    const terminal = Terminal.create(document.getElementById("screen"), {
-      onInput: (b) => machine?.type(b),
-      onResize: (size) => machine?.resize(size),
-    });
+    const terminal = Terminal.create(document.getElementById("screen"), { log: query.has("log") });
     const [wasm, firmware, kernel, initrd, disks] = await Promise.all([
       ...["jarvis_wasm.wasm", "fw_dynamic.bin", "Image", "rootfs.cpio"].map((f) => get(`images/${f}`)), splitDisks("images/disks")]);
     const term = await terminal;
-    machine = new Machine({
+    const machine = new Machine({
       wasm: await WebAssembly.compile(wasm),
       images: { firmware, kernel, initrd },
       disks,
       ramMiB: Number(query.get("ram") ?? 128),
       args: query.get("append") ?? "",
       size: term.size,
-      onConsole(b) {
-        term.write(b);
-        if (query.has("log")) globalThis.log = (globalThis.log ?? "") + text.decode(b, { stream: true });
-      },
+      onConsole: (b) => term.write(b),
       onStop: (why) => status(why.error ?? `stopped with code ${why.code}`),
     });
+    term.onData((b) => machine.type(b));
+    term.onResize((size) => machine.resize(size));
     Object.assign(globalThis, { machine, term });
     status("running");
     term.focus();

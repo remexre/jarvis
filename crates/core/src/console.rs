@@ -79,7 +79,9 @@ impl Console {
     fn drain(&mut self, ram: &mut Ram) {
         while let Some(chain) = self.virtio.next(TX, ram) {
             self.tx.extend(chain.read(ram));
-            self.virtio.finish(TX, chain, 0, ram);
+            // Linux waits for the buffer without sleeping, and finds it done. The
+            // interrupt that it does not turn off would double the cost of a line.
+            self.virtio.finish_quietly(TX, chain, 0, ram);
         }
     }
 }
@@ -145,7 +147,7 @@ mod tests {
             d.offer(TX, n, part(1, 4), 5, 0);
             assert_eq!(d.word(part(1, 2)) >> 16, n as u32 + 1);
         }
-        assert_eq!((d.c.tx.clone(), d.get(0x60)), (b"hello".repeat(20), 1));
+        assert_eq!((d.c.tx.clone(), d.get(0x60)), (b"hello".repeat(20), 0));
     }
 
     #[test]
