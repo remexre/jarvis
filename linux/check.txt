@@ -6,5 +6,8 @@ dd if=/dev/zero bs=64k count=64 2>/dev/null | sha256sum
 tar -c /bin/busybox | gzip | gunzip | tar -t
 awk 'BEGIN { for (i = 1; i <= 500; i++) s += 1/i; printf "%.12f\n", s }'
 ls -la /proc/self/fd | wc -l
+printf 'b 2\na 1\nc 3\n' | sort | sed 's/a/A/' | cut -d' ' -f1 | tr '\n' ,; echo
+find /sys/class/tty -name 'ttyS*' | sort | head -2; stat -c %a /init; date -d @0 +%Y
+top -b -n1 | head -4; ps | wc -l; df | head -3; dmesg | wc -l; diff /init /init && echo same
 tty; free
 exit

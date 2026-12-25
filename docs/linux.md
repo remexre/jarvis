@@ -10,7 +10,9 @@ kernel work starts.
 | Kernel | Linux 6.17.0 | `linux/jarvis.config` on top of `allnoconfig`; one hart, no FPU |
 | Userland | BusyBox 1.37.0 and `linux/selftest.c`, static, on musl 1.2.5 | rv32imac, soft float, in an initramfs |
 
-Nothing in any of the four source trees is patched. `scripts/build-linux.sh` pins
+Nothing in any of the four source trees is patched. BusyBox is built with
+`-DBB_GLOBAL_CONST=`, its own switch for compilers that trip over a pointer it
+declares const and then stores to. Without it, clang's `awk` crashes, on QEMU too. `scripts/build-linux.sh` pins
 their tarballs by hash. They come from the Ubuntu archive, which carries
 upstream's own; kernel.org was out of reach when this was written, so they have
 not been compared with it. 6.17 was the nearest release there to 6.16, which the
@@ -41,9 +43,9 @@ Steps are instructions, traps and interrupts together. Times are from one shared
 
 | Run | Native | wasm under Node 22 |
 |---|---|---|
-| Boot to a shell and power off, `--counted` | 35,161,039 steps, 0.7 s | the same steps, 1.1 s |
-| `linux/check.txt`, `--counted` | 1,064,312,651 steps, 19 s | the same steps, 27 s |
-| Speed over the second | 55 million steps/s | 39 million steps/s |
+| Boot to a shell and power off, `--counted` | 35,091,850 steps, 0.7 s | the same steps, 1.2 s |
+| `linux/check.txt`, `--counted` | 1,084,058,075 steps, 20 s | the same steps, 28 s |
+| Speed over the second | 55 million steps/s | 38 million steps/s |
 | Typing at it on a terminal, host clock | works, with ^C, tab and line editing | works |
 
 For `linux/check.txt`, native and wasm print the same bytes and end with the same
@@ -64,7 +66,7 @@ RAM and tags at the end of each window (`scripts/lockstep-linux.sh`):
 | Part | Result |
 |---|---|
 | Boot, to the shell prompt | all 34,484,727 steps agree: 5.3 million in M, 28.1 in S, 1.1 in U |
-| Self-test | a sample of 21,499,728 steps agree, a fifth of it, spread evenly |
+| Self-test | a sample of 21,500,000 steps agree, a fifth of it, spread evenly |
 
 In these runs `mtime` moves once a step, so the kernel sees more timer
 interrupts per instruction than it would otherwise.
@@ -82,9 +84,13 @@ No bug in the hart. Three things around it:
    The PLIC now does. Reading a device can also change its interrupt line, so the
    hart looks again after device loads, and not only after stores.
 
+The self-test's first run and an `awk` crash also looked like hart bugs. QEMU did
+the same in both cases: one was a wrong constant in the test, the other the
+BusyBox problem above.
+
 ## What this does not test
 
-- **Devices against a reference.** Sail has none here: 15,545 device accesses ran
+- **Devices against a reference.** Sail has none here: 15,273 device accesses ran
   on jarvis alone in the lockstep runs. Linux drives them, and QEMU's versions
   behave alike as far as the self-test can see.
 - **The CHERI side.** The kernel runs in integer mode with CHERI off.

@@ -119,7 +119,7 @@ rootfs() {
   quiet rootfs "${mk[@]}" allnoconfig
   local merged=$OUT/bb/.config.new
   grep -vxFf <(sed -n 's/^\(CONFIG_[A-Z0-9_]*\)=.*/# \1 is not set/p' linux/busybox.config) \
-    "$OUT/bb/.config" | grep -vE '^CONFIG_FEATURE_(EDITING_|COPYBUF)' >"$merged"
+    "$OUT/bb/.config" | grep -vE '^CONFIG_(FEATURE_EDITING_|FEATURE_COPYBUF|EXTRA_CFLAGS)' >"$merged"
   grep '^CONFIG_' linux/busybox.config >>"$merged"
   mv "$merged" "$OUT/bb/.config"
   # Options that only now become visible take their defaults.
