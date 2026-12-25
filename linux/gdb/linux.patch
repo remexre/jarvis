@@ -1,0 +1,116 @@
+What a debugger may put into the registers and the memory of a program: any capability
+that a program could hold, if it runs as root, and otherwise what it could before, or
+less than what is there. docs/debugging.md says why. Also PTRACE_POKECAP, which was
+declared and did nothing.
+
+diff --git a/arch/riscv/kernel/ptrace.c b/arch/riscv/kernel/ptrace.c
+index 638c2b524..769f828a7 100644
+--- a/arch/riscv/kernel/ptrace.c
++++ b/arch/riscv/kernel/ptrace.c
+@@ -62,6 +62,33 @@ static int riscv_gpr_get(struct task_struct *target,
+ 	return ret;
+ }
+ 
++#ifdef CONFIG_CHERI_KERNEL
++/*
++ * The capability that a register or a word of memory gets when a debugger
++ * writes @val there, which comes without its tag, in place of @old. The value
++ * that is there stays as it is, sealed or not. Any other has to be within @old,
++ * or within what user space may hold if the debugger has CAP_SYS_PTRACE over
++ * the program: it has to put back registers after calling a function, and it
++ * could make the program do anything as it is.
++ */
++static uintcap_t ptrace_build_cap(struct task_struct *child, uintcap_t old,
++				  uintcap_t val, bool tag)
++{
++	uintcap_t ret;
++
++	val = cheri_tag_clear(val);
++	if (!tag)
++		return val;
++	if (cheri_is_equal_exact(cheri_tag_clear(old), val))
++		return old;
++	ret = (uintcap_t)cheri_cap_build(old, val);
++	if (!cheri_tag_get(ret) && child->mm &&
++	    ptracer_capable(child, child->mm->user_ns))
++		ret = (uintcap_t)cheri_cap_build(cheri_user_root_cap, val);
++	return ret;
++}
++#endif
++
+ static int riscv_gpr_set(struct task_struct *target,
+ 			 const struct user_regset *regset,
+ 			 unsigned int pos, unsigned int count,
+@@ -97,25 +124,7 @@ static int riscv_gpr_set(struct task_struct *target,
+ 		elf_greg_t old = ptregs[i];
+ 		char tag = tags[i / 8] & (1U << (i % 8));
+ 
+-		/*
+-		 * Preserve sealed capability registers unchanged. gpr_set()
+-		 * updates the full register set under ptrace and sealed
+-		 * capabilities cannot be safely rebuilt using cbld.
+-		 *
+-		 * For unsealed capabilities, take provenance from the old cap.
+-		 * This allows for the common cases without the need to worry
+-		 * about security.
+-		 */
+-		if (cheri_is_sealed(old))
+-			val = old;
+-		else if (tag)
+-			asm volatile (
+-#ifdef __riscv_y
+-				"ybld %0, %1, %2"
+-#else
+-				"cbld %0, %1, %2"
+-#endif
+-				: "=C" (val) : "C" (old), "C" (val));
++		val = ptrace_build_cap(target, old, val, tag);
+ #endif
+ 		ptregs[i] = val;
+ 	}
+@@ -629,12 +638,37 @@ static int ptrace_peekcap(struct task_struct *child,
+ 
+ 	return 0;
+ }
++
++static int ptrace_pokecap(struct task_struct *child,
++			  unsigned long addr, void __user *data)
++{
++	struct user_cap ucap;
++	uintcap_t old;
++
++	if (addr % sizeof(uintcap_t))
++		return -EINVAL;
++	if (copy_from_user_no_ptr(&ucap, data, sizeof(ucap)))
++		return -EFAULT;
++	if (ptrace_access_vm(child, addr, &old, sizeof(old), FOLL_FORCE) !=
++	    sizeof(old))
++		return -EIO;
++	ucap.val = ptrace_build_cap(child, old, ucap.val, ucap.tag);
++	if (ptrace_access_vm(child, addr, &ucap.val, sizeof(ucap.val),
++			     FOLL_FORCE | FOLL_WRITE) != sizeof(ucap.val))
++		return -EIO;
++	return 0;
++}
+ #else
+ static inline int ptrace_peekcap(struct task_struct *child,
+ 				 unsigned long addr, void __user *data)
+ {
+ 	return -EIO;
+ }
++static inline int ptrace_pokecap(struct task_struct *child,
++				 unsigned long addr, void __user *data)
++{
++	return -EIO;
++}
+ #endif
+ 
+ long arch_ptrace(struct task_struct *child, long request,
+@@ -647,6 +681,7 @@ long arch_ptrace(struct task_struct *child, long request,
+ 		ret = ptrace_peekcap(child, __c_ua(addr), (void __user *)data);
+ 		break;
+ 	case PTRACE_POKECAP:
++		ret = ptrace_pokecap(child, __c_ua(addr), (void __user *)data);
+ 		break;
+ 	default:
+ 		ret = ptrace_request(child, request, addr, data);

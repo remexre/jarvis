@@ -8,7 +8,8 @@
 #   target/cheri/Image             CHERI Linux 7.1 + linux/cheri/linux.patch
 #                                  and linux/js/linux.patch, the drivers of /dev/js
 #                                  and /page, linux/js/hvc.patch, a cheaper console,
-#                                  and linux/files/linux.patch, fixes for 9p
+#                                  linux/files/linux.patch, fixes for 9p, and
+#                                  linux/gdb/linux.patch, for debuggers
 #   target/cheri/rootfs.cpio       BusyBox, linux/cheri/abitest.c, linux/selftest.c and
 #                                  linux/js and linux/files, on musl + linux/cheri/musl.patch
 #
@@ -113,7 +114,7 @@ kernel_make() {
     KBUILD_BUILD_TIMESTAMP=2026-12-25 KBUILD_BUILD_USER=jarvis KBUILD_BUILD_HOST=jarvis "$@"
 }
 fetch_linux() { checkout linux CHERI-Alliance/linux "$linux_commit" \
-  linux/{cheri,js}/linux.patch linux/js/hvc.patch linux/files/linux.patch; }
+  linux/{cheri,js}/linux.patch linux/js/hvc.patch linux/{files,gdb}/linux.patch; }
 kernel() {
   : >"$OUT/kernel.log"
   fetch_linux

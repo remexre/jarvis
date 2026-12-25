@@ -77,7 +77,7 @@ let
       patches = [ ../../linux/cheri/opensbi.patch ];
       llvm = cheri-llvm;
     };
-    # With the drivers of /dev/js and /page, and fixes for 9p.
+    # With the drivers of /dev/js and /page, fixes for 9p, and one for debuggers.
     cheri-kernel = callPackage ./kernel.nix {
       name = "cheri-kernel-7.1";
       src = sources.cheri-linux;
@@ -86,6 +86,7 @@ let
         ../../linux/js/linux.patch
         ../../linux/js/hvc.patch
         ../../linux/files/linux.patch
+        ../../linux/gdb/linux.patch
       ];
       configs = [
         ../../linux/jarvis.config
