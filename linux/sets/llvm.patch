@@ -155,6 +155,76 @@ index 14588a723eb807139be3e0e0088cb0715df98834..39f01ab02bcc529cb97b207aa5bfc754
                    DiagnosticsEngine::ak_qualtype);
    return PD;
  }
+diff --git a/clang/include/clang/AST/TypeLoc.h b/clang/include/clang/AST/TypeLoc.h
+index 4f13a868a9dce59dc08119717e8f0a58f7083205..b683bb7db6ef85c2bf50039d768565480213d400 100644
+--- a/clang/include/clang/AST/TypeLoc.h
++++ b/clang/include/clang/AST/TypeLoc.h
+@@ -23,6 +23,7 @@
+ #include "clang/Basic/SourceLocation.h"
+ #include "clang/Basic/Specifiers.h"
+ #include "llvm/ADT/ArrayRef.h"
++#include "llvm/Support/Alignment.h"
+ #include "llvm/Support/Casting.h"
+ #include "llvm/Support/Compiler.h"
+ #include "llvm/Support/MathExtras.h"
+@@ -294,8 +295,7 @@ public:
+   UnqualTypeLoc getUnqualifiedLoc() const {
+     unsigned align =
+         TypeLoc::getLocalAlignmentForType(QualType(getTypePtr(), 0));
+-    auto dataInt = reinterpret_cast<uintptr_t>(Data);
+-    dataInt = llvm::alignTo(dataInt, align);
++    auto dataInt = llvm::alignAddr(Data, llvm::Align(align));
+     return UnqualTypeLoc(getTypePtr(), reinterpret_cast<void*>(dataInt));
+   }
+ 
+@@ -448,9 +448,9 @@ protected:
+   }
+ 
+   void *getNonLocalData() const {
+-    auto data = reinterpret_cast<uintptr_t>(Base::Data);
+-    data += asDerived()->getLocalDataSize();
+-    data = llvm::alignTo(data, getNextTypeAlign());
++    auto data = llvm::alignAddr(static_cast<char *>(Base::Data) +
++                                    asDerived()->getLocalDataSize(),
++                                llvm::Align(getNextTypeAlign()));
+     return reinterpret_cast<void*>(data);
+   }
+ 
+diff --git a/clang/include/clang/AST/VTableBuilder.h b/clang/include/clang/AST/VTableBuilder.h
+index a5de41dbc22f14b66c644b0ae6d2525bdf146ca3..432e213131ade2fd4648ce5929ce73cd3a9e8618 100644
+--- a/clang/include/clang/AST/VTableBuilder.h
++++ b/clang/include/clang/AST/VTableBuilder.h
+@@ -205,7 +205,7 @@ private:
+ 
+     assert((Ptr & 7) == 0 && "Pointer not sufficiently aligned!");
+ 
+-    Value = Ptr | ComponentKind;
++    this->Ptr = Ptr | ComponentKind;
+   }
+ 
+   CharUnits getOffset() const {
+@@ -219,7 +219,7 @@ private:
+     assert((getKind() == CK_RTTI || isFunctionPointerKind()) &&
+            "Invalid component kind!");
+ 
+-    return static_cast<uintptr_t>(Value & ~7ULL);
++    return Ptr & ~static_cast<uintptr_t>(7);
+   }
+ 
+   /// The kind is stored in the lower 3 bits of the value. For offsets, we
+@@ -227,7 +227,11 @@ private:
+   /// so we store the offset in the lower part of the 61 bits that remain.
+   /// (The reason that we're not simply using a PointerIntPair here is that we
+   /// need the offsets to be 64-bit, even when on a 32-bit machine).
+-  int64_t Value;
++  /// A capability doesn't survive being held in an int64_t.
++  union {
++    int64_t Value;
++    uintptr_t Ptr;
++  };
+ };
+ 
+ class VTableLayout {
 diff --git a/clang/include/clang/Basic/AttributeCommonInfo.h b/clang/include/clang/Basic/AttributeCommonInfo.h
 index dd0aad05e3ffa149fd84804f6378c076f2da950b..98ce485e299025c74b7515280ef15c10d0da72c7 100644
 --- a/clang/include/clang/Basic/AttributeCommonInfo.h
@@ -1049,6 +1119,22 @@ index 9df4efd8e0853b729f530ff54f88bb391a5430e1..dc0c2129199df9a881052800ce519d94
  #include "llvm/ProfileData/MIBEntryDef.inc"
  #undef MIBEntryDef
      if (AccessHistogramSize > 0) {
+diff --git a/llvm/include/llvm/Support/Alignment.h b/llvm/include/llvm/Support/Alignment.h
+index 61f8febe882fd179f8291cf836d3abed1ad4c8a0..d5580ba0fba7decd7347e7f4cc9e262755b6289f 100644
+--- a/llvm/include/llvm/Support/Alignment.h
++++ b/llvm/include/llvm/Support/Alignment.h
+@@ -189,7 +189,10 @@ inline uintptr_t alignAddr(const void *Addr, Align Alignment) {
+   assert(static_cast<uintptr_t>(ArithAddr + Alignment.value() - 1) >=
+              ArithAddr &&
+          "Overflow");
+-  return alignTo(ArithAddr, Alignment);
++  // Only the distance goes through uint64_t, which can't hold a capability.
++  return ArithAddr + static_cast<size_t>(
++                         alignTo(static_cast<size_t>(ArithAddr), Alignment) -
++                         static_cast<size_t>(ArithAddr));
+ }
+ 
+ /// Returns the offset to the next integer (mod 2**64) that is greater than
 diff --git a/llvm/include/llvm/Support/SwapByteOrder.h b/llvm/include/llvm/Support/SwapByteOrder.h
 index e6d4c26838c6a79e909ec19952ba36c665cc7bff..9336102d4114a52b38768222d78a294a2429c23d 100644
 --- a/llvm/include/llvm/Support/SwapByteOrder.h
