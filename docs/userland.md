@@ -26,6 +26,8 @@ that misses one wants `-U_LIBCPP_REMOVE_TRANSITIVE_INCLUDES`. Use
 in `/home` in the page, which the browser keeps ([browser-files.md](browser-files.md)), or
 in a directory of the host ([host-files.md](host-files.md)).
 
+**The dev disk is not in the Nix images yet.** `scripts/build-sets.sh` makes it.
+
 ### How long it takes
 
 The guest runs about 100 million instructions a second, and clang is a big program. On
