@@ -117,12 +117,12 @@ into `target/`.
 nix build .#cheri-images          # one piece, by name
 nix build .#all                   # every piece; result/ has a link to each
 nix build .#checks                # all the tests, or one: .#checks.js
-nix run .#jarvis-web              # serves the page, with CHERI Linux
-nix run . -- linux --dir "$(nix build .#cheri-images --no-link --print-out-paths)"
+nix run                           # serves the page, with CHERI Linux: .#jarvis-web
+nix run .#jarvis-run -- linux --dir "$(nix build .#cheri-images --no-link --print-out-paths)"
 ```
 
-The default app is `jarvis-run`, which does nothing until told what to run. Give it
-arguments with `nix run . --`, not `nix run --`.
+The page is on port 8000. For another, `nix run . -- --port 8001`; the `.` is needed
+before `--`.
 
 A flake sees only what git tracks, so `git add` a new file first. Without flakes, it
 is `nix build -f . cheri-images` or `nix-build -A cheri-images`, for the same

@@ -19,8 +19,8 @@
       apps = eachSystem (pkgs: {
         default = {
           type = "app";
-          program = nixpkgs.lib.getExe (jarvis pkgs).jarvis-run;
-          meta.description = "Runs Linux or bare-metal programs on jarvis";
+          program = nixpkgs.lib.getExe (jarvis pkgs).jarvis-web;
+          meta.description = "Serves the page, with CHERI Linux";
         };
       });
 
