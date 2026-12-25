@@ -57,8 +57,8 @@ called `.js`. By hand, it is
   `scripts/build-terminal.sh` beside them if you use `term.mjs`, on the page's own origin, because
   browsers start workers from nowhere else. They need no bundler.
 - **The images,** in one directory: `jarvis_wasm.wasm`, `fw_dynamic.bin`, `Image`,
-  `rootfs.cpio`, and `disks/` if there are any. `web/serve.mjs` shows where each comes
-  from.
+  `rootfs.cpio`, and `disks/` if there are any. All but the disks may be packed with zstd,
+  without another name. `web/serve.mjs` shows where each comes from.
 - **Two headers** on the page and on the `.mjs` files, for shared memory:
 
   ```

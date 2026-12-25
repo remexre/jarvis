@@ -1,6 +1,7 @@
 // jarvis in a page of your own. docs/embedding.md is the manual.
 import { splitDisks } from "./disk.mjs";
 import { Machine } from "./host.mjs";
+import { unpacked } from "./unpack.mjs";
 
 export { Machine };
 export { browserFiles, canPickFolders, discardBrowserFiles, PickedFolders } from "./files.mjs";
@@ -12,7 +13,8 @@ export { command, events, feed, file, object, value } from "./page.mjs";
  *
  * @param {object} [o] whatever Machine takes, except `wasm`, and
  * @param {string | URL} [o.images] the directory with jarvis_wasm.wasm, fw_dynamic.bin,
- *   Image, rootfs.cpio and maybe disks/, relative to the page
+ *   Image, rootfs.cpio and maybe disks/, relative to the page. Files other than disks
+ *   may be packed with zstd
  * @param {{write(bytes: Uint8Array), onData(f: (data: string | Uint8Array) => void),
  *   size?: {cols, rows}, onResize?(f: (size: {cols, rows}) => void)}} [o.terminal]
  *   the console: web/term.mjs's Terminal or anything else with these methods, of
@@ -22,12 +24,11 @@ export async function boot({ images = "images", terminal, onConsole, disks, ...r
   if (!globalThis.crossOriginIsolated)
     throw new Error("jarvis needs shared memory, so its page has to be cross-origin isolated: have the server send two headers, or call isolate() first. See docs/embedding.md");
   const base = new URL(`${images}`.replace(/\/?$/, "/"), document.baseURI);
-  const get = async (name) => {
+  const bytes = async (name) => {
     const r = await fetch(new URL(name, base));
     if (!r.ok) throw new Error(`${r.url}: ${r.status}`);
-    return r;
+    return unpacked(r);
   };
-  const bytes = async (name) => new Uint8Array(await (await get(name)).arrayBuffer());
   const [wasm, firmware, kernel, initrd, found] = await Promise.all([
     bytes("jarvis_wasm.wasm").then((b) => WebAssembly.compile(b)),
     ...["fw_dynamic.bin", "Image", "rootfs.cpio"].map(bytes),

@@ -47,7 +47,8 @@ browser or under Node, JavaScript programs run as processes.
 
 ## Build and test
 
-Rust 1.82 or later, and Node 18 or later for the wasm runners.
+Rust 1.82 or later, and Node 18 or later for the wasm runners, 22.15 for
+`scripts/build-static.mjs`.
 
 With Nix, no rustup needed, either of these gives a shell with everything below:
 
