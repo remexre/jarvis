@@ -25,8 +25,11 @@ function splitDisk(url, name, { size, piece, pieces }) {
     const r = await fetch(`${url}/${pieces[n]}`);
     if (!r.ok) throw new Error(`${r.url}: ${r.status}`);
     const packed = await r.arrayBuffer();
+    const magic = new Uint8Array(packed, 0, 2);
     stats.pieces++;
     stats.bytes += packed.byteLength;
+    // Some servers call a .gz file a compressed answer, and then the browser unpacks it.
+    if (magic[0] !== 0x1f || magic[1] !== 0x8b) return new Uint8Array(packed);
     const plain = new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip"));
     return new Uint8Array(await new Response(plain).arrayBuffer());
   };

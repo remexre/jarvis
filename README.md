@@ -23,6 +23,8 @@ browser or under Node, JavaScript programs run as processes.
   page offers its programs files and commands
 - [docs/terminal.md](docs/terminal.md): Ghostty in the page, its font, and the
   guest's console
+- [docs/static-hosting.md](docs/static-hosting.md): the page from any web server, as plain
+  files
 - [docs/host-files.md](docs/host-files.md): directories of the host in the guest:
   what works, and what keeps the guest inside them
 
@@ -116,6 +118,8 @@ scripts/check-js.sh firefox       # and in Firefox; needs geckodriver
 scripts/check-page.sh             # the same for what the page offers its programs
 scripts/check-page.sh firefox     # and for the demo
 scripts/check-terminal.sh         # the page's terminal, in Firefox
+node scripts/build-static.mjs     # the page for any web server, in target/static
+scripts/check-static.sh           # that, from servers that know nothing of it
 ```
 
 In the guest, try `hello.js`, or write a file that starts with `#!/bin/js`.
@@ -172,6 +176,7 @@ packages.
 | `jarvis-run`, `jarvis-wasm`, `jarvis-cosim` | the native runner, the wasm module, the comparison with Sail | `crates/core` and their own crate; `crates/9p` for the first |
 | `jarvis-terminal` | Ghostty and Iosevka, for the page | pinned sources and `scripts/{build-terminal.sh,split-font.py}` |
 | `jarvis-web` | the page and its server | `web/`, `jarvis-wasm`, `jarvis-terminal`, `jarvis-run`, `cheri-images` |
+| `jarvis-static` | the page as plain files, for any web server | the same, without the server and `jarvis-run` |
 | `guest-programs` | the bare-metal programs | `guest/` |
 | `sail-stock`, `sail-profile`, `sail-purecap` | the Sail models. Slow: ten minutes each, x86-64 only | `crates/cosim/sail/` |
 
@@ -180,6 +185,7 @@ booted natively and in wasm, by `scripts/check-linux.sh`), `js` and `js-firefox`
 (`scripts/check-js.sh`), `page` and `page-firefox` (`scripts/check-page.sh`), `files` and
 `files-firefox`, `store`, `home-firefox` and `folder-chromium`
 (`scripts/check-files.sh`), `terminal-firefox` (`scripts/check-terminal.sh`),
+`static-firefox` (`scripts/check-static.sh`),
 and `sail` (5000 random programs in lockstep).
 
 In CI:
