@@ -70,8 +70,10 @@ try {
   const write = (text) => b.js("return navigator.clipboard.writeText(arguments[0])", text);
   await write("echo päste 日本\necho again");
   await b.keys("v", "Control");
-  await see("^V pastes lines", (all) => all.includes("päste 日本") && all.at(-1) === `${PROMPT} echo again`);
+  // bash holds pasted lines until Enter. BusyBox's shell has run the first by then.
+  await see("^V pastes lines", (all) => ["echo again", `${PROMPT} echo again`].includes(all.at(-1)));
   await run("");
+  await see("and they run", (all) => all.includes("päste 日本") && all.includes("again"));
 
   await run("echo pick this one");
   await see("a line to select", says("echo pick", "pick this one"));
