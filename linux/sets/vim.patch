@@ -1,0 +1,113 @@
+--- a/src/regexp_bt.c
++++ b/src/regexp_bt.c
+@@ -352,7 +352,7 @@
+     long	count;
+     long	minval;
+     long	maxval;
+-} regstar_T;
++} __attribute__((aligned(sizeof(void *)))) regstar_T;	// the stack has pointers next
+ 
+ // used to store input position when a BACK was encountered, so that we now if
+ // we made any progress since the last time.
+--- a/src/regexp_nfa.c
++++ b/src/regexp_nfa.c
+@@ -246,6 +246,9 @@
+ // Variables only used in nfa_regcomp() and descendants.
+ static int nfa_re_flags; // re_flags passed to nfa_regcomp()
+ static int *post_start;  // holds the postfix form of r.e.
++// The one of the previous r.e., for the next, as with nfa_spare.
++static int *post_spare;
++static int post_spare_max;
+ static int *post_end;
+ static int *post_ptr;
+ 
+@@ -302,7 +305,14 @@
+     // Size for postfix representation of expr.
+     postfix_size = sizeof(int) * nstate_max;
+ 
+-    post_start = alloc(postfix_size);
++    if (post_spare != NULL && post_spare_max >= nstate_max)
++    {
++	post_start = post_spare;
++	nstate_max = post_spare_max;
++	post_spare = NULL;
++    }
++    else
++	post_start = alloc(postfix_size);
+     if (post_start == NULL)
+ 	return FAIL;
+     post_ptr = post_start;
+@@ -5720,6 +5730,10 @@
+     return 0L;
+ }
+ 
++// The lists of the previous match, for the next. musl maps and unmaps memory for
++// blocks of this size, which took longer than most matches.
++static nfa_list_T nfa_spare[2];
++
+ /*
+  * Main matching routine.
+  *
+@@ -5784,10 +5798,17 @@
+     // Allocate memory for the lists of nodes.
+     size = (prog->nstate + 1) * sizeof(nfa_thread_T);
+ 
+-    list[0].t = alloc(size);
+-    list[0].len = prog->nstate + 1;
+-    list[1].t = alloc(size);
+-    list[1].len = prog->nstate + 1;
++    for (int i = 0; i < 2; ++i)
++	if (nfa_spare[i].t != NULL && nfa_spare[i].len > prog->nstate)
++	{
++	    list[i] = nfa_spare[i];
++	    nfa_spare[i].t = NULL;
++	}
++	else
++	{
++	    list[i].t = alloc(size);
++	    list[i].len = prog->nstate + 1;
++	}
+     if (list[0].t == NULL || list[1].t == NULL)
+ 	goto theend;
+ 
+@@ -7275,8 +7296,14 @@
+ 
+ theend:
+     // Free memory
+-    vim_free(list[0].t);
+-    vim_free(list[1].t);
++    for (int i = 0; i < 2; ++i)
++	if (list[i].len > 500)
++	    vim_free(list[i].t);
++	else
++	{
++	    vim_free(nfa_spare[i].t);
++	    nfa_spare[i] = list[i];
++	}
+     vim_free(listids);
+ #undef ADD_STATE_IF_MATCH
+ #ifdef NFA_REGEXP_DEBUG_LOG
+@@ -7667,7 +7694,10 @@
+ #endif
+ 
+ out:
+-    VIM_CLEAR(post_start);
++    vim_free(post_spare);
++    post_spare = post_start;
++    post_spare_max = (int)(post_end - post_start);
++    post_start = NULL;
+     post_ptr = post_end = NULL;
+     state_ptr = NULL;
+     return (regprog_T *)prog;
+--- a/src/strings.c
++++ b/src/strings.c
+@@ -652,7 +652,8 @@
+ 	}
+ 	return NULL;
+     }
+-    if (has_mbyte)
++    // In UTF-8, a byte below 0x80 is always a character.
++    if (has_mbyte && !enc_utf8)
+     {
+ 	while ((b = *p) != NUL)
+ 	{

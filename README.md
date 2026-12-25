@@ -15,7 +15,7 @@ browser or under Node, JavaScript programs run as processes.
   does and does not test
 - [docs/cheri-linux.md](docs/cheri-linux.md): the CHERI kernel: the system call
   ABI, what we changed, and what is untested
-- [docs/userland.md](docs/userland.md): bash, coreutils and a compiler in the guest,
+- [docs/userland.md](docs/userland.md): bash, vim, git and a compiler in the guest,
   on disks that are read as they are needed
 - [docs/js-processes.md](docs/js-processes.md): JavaScript processes: how they
   work, what a program can call, and what they cost
@@ -85,7 +85,7 @@ CHERI Linux (the first build takes about an hour, most of it LLVM):
 
 ```sh
 scripts/build-cheri.sh
-scripts/build-sets.sh base disks  # bash, coreutils and others: docs/userland.md
+scripts/build-sets.sh base tools disks  # bash, coreutils, vim, git and others: docs/userland.md
 target/release/jarvis-run linux --dir target/cheri
 scripts/check-linux.sh cheri
 scripts/check-sets.sh

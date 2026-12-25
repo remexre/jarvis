@@ -113,14 +113,33 @@ try {
   const small = await size();
   await see("programs hear of a new one", (all) => all.at(-2) === small);
   await run("vi /init");
-  await see("vi takes the whole of it", (all) => `${all.length}` === small.split(" ")[0] && /^- \/init 1\//.test(all.at(-1)));
+  await see("vi takes the whole of it", (all) => `${all.length}` === small.split(" ")[0] && /^"\/init" \d+L/.test(all.at(-1)));
   await shot("vi");
   await b.js("document.body.style.width = document.body.style.height = ''");
+  await see("and again when that grows", (all) => `${all.length}` === large.split(" ")[0] && /1,1 +Top$/.test(all.at(-1)));
   await run(":q!");
   await see("and gives it back", (all) => all.at(-1) === PROMPT && all.some((l) => l.endsWith("vi /init")));
   await same("the terminal is large again", async () => [await size()], large);
   // The shell hears of it, and draws its prompt again.
   await new Promise((r) => setTimeout(r, 500));
+
+  await run("tmux");
+  await see("tmux", (all) => all.at(-1)?.startsWith("[0] 0:bash*") && all[0] === PROMPT);
+  await b.keys("b", "Control");
+  await b.keys("%");
+  await see("splits its window", (all) => all.slice(0, -1).every((l) => l.includes("│")) && / │~ #$/.test(all[0]));
+  await run("tmux set -g mouse on; vi -c 'syntax on' /init");
+  await see("vi in one half", (all) => all.some((l) => /│"\/init" \d+L/.test(l)));
+  await shot("tmux");
+  await b.drag(await point(3, 9), await point(3, 9));
+  await run("echo here");
+  await see("a click goes to the other", (all) => all.some((l) => /^here +│/.test(l)));
+  await b.js("document.body.style.width = '600px'; document.body.style.height = '400px'");
+  await see("all of it follows the page", (all) => `${all.length}` === small.split(" ")[0] && all.at(-1)?.startsWith("[0] 0:"));
+  await b.js("document.body.style.width = document.body.style.height = ''");
+  await same("and grows again", async () => [await size()], large);
+  await run("tmux kill-server");
+  await see("the end of tmux", (all) => all.at(-1) === PROMPT && all.some((l) => l.startsWith("[server exited]")));
 
   // Colors, by the pixels in the middle of cells that are filled with them.
   await b.js("term.write(arguments[0])", `\x1b[2J\x1b[H${Array.from({ length: 256 }, (_, i) => `\x1b[48;5;${i}m \x1b[m${i % 16 === 15 ? "\r\n" : ""}`).join("")}` +

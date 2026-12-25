@@ -1,0 +1,12 @@
+--- a/unwind_prot.c
++++ b/unwind_prot.c
+@@ -56,7 +56,8 @@
+ typedef struct {
+   char *variable;
+   int size;
+-  char desired_setting[1]; /* actual size is `size' */
++  /* Actual size is `size'. It holds pointers and jmp_bufs. */
++  char desired_setting[1] __attribute__ ((aligned (sizeof (void *))));
+ } SAVED_VAR;
+ 
+ /* If HEAD.CLEANUP is null, then ARG.V contains a tag to throw back to.

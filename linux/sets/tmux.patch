@@ -1,0 +1,75 @@
+--- a/arguments.c
++++ b/arguments.c
+@@ -281,9 +281,11 @@
+ 		for (/* nothing */; i < count; i++) {
+ 			value = &values[i];
+ 
+-			s = args_value_as_string(value);
+-			log_debug("%s: %u = %s (type %s)", __func__, i, s,
+-			    args_type_to_string (value->type));
++			if (log_get_level() != 0) {
++				s = args_value_as_string(value);
++				log_debug("%s: %u = %s (type %s)", __func__, i,
++				    s, args_type_to_string (value->type));
++			}
+ 
+ 			if (parse->cb != NULL) {
+ 				type = parse->cb(args, args->count, cause);
+--- a/cmd-parse.c
++++ b/cmd-parse.c
+@@ -475,6 +475,10 @@
+ 	u_int				 i, j;
+ 	char				*s;
+ 
++	/* Nobody reads it, and it was most of the time to start a server. */
++	if (log_get_level() == 0)
++		return;
++
+ 	i = 0;
+ 	TAILQ_FOREACH(cmd, cmds, entry) {
+ 		j = 0;
+@@ -666,9 +670,11 @@
+ 		cmd_list_free(current);
+ 	}
+ 
+-	s = cmd_list_print(result, 0);
+-	log_debug("%s: %s", __func__, s);
+-	free(s);
++	if (log_get_level() != 0) {
++		s = cmd_list_print(result, 0);
++		log_debug("%s: %s", __func__, s);
++		free(s);
++	}
+ 
+ 	pr->status = CMD_PARSE_SUCCESS;
+ 	pr->cmdlist = result;
+@@ -907,7 +913,9 @@
+ {
+ 	if (addlen > SIZE_MAX - 1 || *len > SIZE_MAX - 1 - addlen)
+ 		fatalx("buffer is too big");
+-	*buf = xrealloc(*buf, (*len) + 1 + addlen);
++	/* In steps of 32. This is called for each character. */
++	if ((*len) % 32 == 0 || (*len) / 32 != ((*len) + addlen) / 32)
++		*buf = xrealloc(*buf, ((*len) + addlen) / 32 * 32 + 32);
+ 	memcpy((*buf) + *len, add, addlen);
+ 	(*len) += addlen;
+ }
+--- a/key-bindings.c
++++ b/key-bindings.c
+@@ -258,10 +258,12 @@
+ 		bd->flags |= KEY_BINDING_REPEAT;
+ 	bd->cmdlist = cmdlist;
+ 
+-	s = cmd_list_print(bd->cmdlist, 0);
+-	log_debug("%s: %#llx %s = %s", __func__, bd->key,
+-	    key_string_lookup_key(bd->key, 1), s);
+-	free(s);
++	if (log_get_level() != 0) {
++		s = cmd_list_print(bd->cmdlist, 0);
++		log_debug("%s: %#llx %s = %s", __func__, bd->key,
++		    key_string_lookup_key(bd->key, 1), s);
++		free(s);
++	}
+ }
+ 
+ void

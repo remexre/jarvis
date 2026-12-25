@@ -1,17 +1,23 @@
 # The sets of programs on read-only disks. Each piece is a step of
 # scripts/build-sets.sh, which has the versions, the flags and the reasons.
 {
-  lib, stdenv, runCommand, fetchurl, cmake, ninja, python3, erofs-utils, nodejs-slim,
+  lib, stdenv, runCommand, fetchurl, cmake, ninja, python3, erofs-utils, ncurses, nodejs-slim,
   llvm, sysroot, llvm-source,
 }:
 
 let
-  tarballs = map (line: let s = lib.splitString " " line; in fetchurl {
+  # What a list such as linux/sets/sources.list has, and where build-sets.sh looks for it.
+  tarballs = list: map (line: let s = lib.splitString " " line; in fetchurl {
     sha256 = lib.elemAt s 1;
-    url = "http://archive.ubuntu.com/ubuntu/pool/${lib.elemAt s 2}";
+    url = lib.optionalString (! lib.hasPrefix "https:" (lib.elemAt s 2)) "http://archive.ubuntu.com/ubuntu/pool/" + lib.elemAt s 2;
     # A + in a store path is fine, but build-sets.sh looks for the name as it is.
     name = baseNameOf (lib.elemAt s 2);
-  }) (lib.splitString "\n" (lib.trim (builtins.readFile ../../linux/sets/sources.list)));
+  }) (lib.splitString "\n" (lib.trim (builtins.readFile list)));
+  link-tarballs = list: ''
+    for f in ${toString (tarballs list)}; do ln -s $f "$OUT/dl/''${f#*-}"; done
+  '';
+  # For steps that build packages with configure and make.
+  gnu = [ ../../linux/sets/gnu.sh ../../linux/sets/rawmemchr.c ];
 
   # Runs a step with `files` of linux/sets, and what it needs of earlier steps in $OUT.
   step = name: files: attrs: setup: install: stdenv.mkDerivation ({
@@ -27,7 +33,7 @@ let
       cp -r ${lib.fileset.toSource {
         root = ../..;
         fileset = lib.fileset.unions ([
-          ../../scripts/build-sets.sh
+          ../../linux/sets/step.sh
           (../../linux/sets + "/${name}.sh")
         ] ++ files);
       }} tree
@@ -36,7 +42,7 @@ let
       mkdir -p $OUT/dl $OUT/sets-build
       ln -s ${sysroot} $OUT/sysroot
       ${setup}
-      bash tree/scripts/build-sets.sh ${name}
+      bash tree/linux/sets/step.sh ${name}
     '';
     installPhase = install;
   } // attrs);
@@ -67,12 +73,27 @@ let
 in
 rec {
   # bash, coreutils, make and so on, and ncurses for programs of one's own.
-  guest-base = step "base" [ ../../linux/sets/sources.list ../../linux/sets/rawmemchr.c ] { } ''
-    for f in ${toString tarballs}; do ln -s $f "$OUT/dl/''${f#*-}"; done
-  '' ''
+  guest-base = step "base" ([ ../../linux/sets/sources.list ../../linux/sets/bash.patch ] ++ gnu) {
+    # Its tic and infocmp make the terminal descriptions that go into the guest's.
+    nativeBuildInputs = [ ncurses ];
+  }
+    (link-tarballs ../../linux/sets/sources.list) ''
     mkdir $out
     cp -r $OUT/sets/base $out/set
     cp -r $OUT/sets-build/ncurses/root $out/ncurses
+  '';
+  # vim, tmux and git.
+  guest-tools = step "tools" ([
+    ../../linux/sets/tools-sources.list
+    ../../linux/sets/vim.patch
+    ../../linux/sets/tmux.patch
+  ] ++ gnu) { } ''
+    ${link-tarballs ../../linux/sets/tools-sources.list}
+    mkdir $OUT/sets-build/ncurses
+    ln -s ${guest-base}/ncurses $OUT/sets-build/ncurses/root
+  '' ''
+    mkdir $out
+    cp -r $OUT/sets/tools $out/set
   '';
   # The C++ libraries, and `c++` beside the sysroot's `cc`.
   cheri-cxx = step "cxx" [ ] { LLVM_GUEST = guest-llvm-source; } "export CXX_PREFIX=$out" "true";
@@ -100,6 +121,7 @@ rec {
   } ''
     mkdir $OUT/sets
     ln -s ${guest-base}/set $OUT/sets/base
+    ln -s ${guest-tools}/set $OUT/sets/tools
     ln -s ${guest-dev}/set $OUT/sets/dev
   '' "cp -r $OUT/disks $out";
 }
