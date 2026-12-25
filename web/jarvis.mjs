@@ -15,20 +15,22 @@ export class Jarvis {
 
   /**
    * A machine about to boot Linux. All but `args` are bytes; `initrd` may be
-   * left out. `js` adds a JavaScript port, for web/machine.mjs to serve.
+   * left out. `js` adds a JavaScript port, for web/machine.mjs to serve, and
+   * `disks`, a list of { name, size }, disks whose requests nextDiskRequest() returns.
    * @param {BufferSource | WebAssembly.Module} wasm
    */
-  static async createLinux(wasm, { firmware, kernel, initrd = new Uint8Array(), args = "", ramMiB = 128, js = false }) {
+  static async createLinux(wasm, { firmware, kernel, initrd = new Uint8Array(), args = "", ramMiB = 128, js = false, disks = [] }) {
     const j = await Jarvis.create(wasm, { ramMiB: 1 });
     const x = j.#x;
     x.jarvis_destroy(j.#h);
     const parts = [firmware, kernel, initrd, new TextEncoder().encode(args)];
+    parts.push(new TextEncoder().encode(disks.map((d) => `${Math.floor(d.size / 512)} ${d.name}\n`).join("")));
     const refs = parts.map((p) => {
       const at = x.jarvis_alloc(p.length);
       j.#bytes(at, p.length).set(p);
       return [at, p.length];
     });
-    j.#h = x.jarvis_create_linux(ramMiB, ...refs.flat(), js);
+    j.#h = x.jarvis_create_linux(ramMiB, ...refs.slice(0, 4).flat(), js, ...refs[4]);
     for (const r of refs) x.jarvis_free(...r);
     if (j.#h === 0) throw new Error("the kernel is not a RISC-V Image, or RAM is too small");
     return j;
@@ -106,6 +108,18 @@ export class Jarvis {
   /** Interrupts the guest, after a write of `len` bytes at `off` in the window. */
   raiseJs(ch, off, len) {
     this.#x.jarvis_js_raise(this.#h, ch, off, len);
+  }
+  /** What the guest wants from a disk next: { disk, id, offset, length }, the last two in bytes. */
+  nextDiskRequest() {
+    const p = this.#x.jarvis_alloc(16);
+    const id = this.#x.jarvis_disk_request(this.#h, p) >>> 0;
+    const [disk, low, high, length] = new Uint32Array(this.#bytes(p, 16).slice().buffer);
+    this.#x.jarvis_free(p, 16);
+    return id === 0 ? undefined : { disk, id, offset: low + high * 2 ** 32, length };
+  }
+  /** Answers a request. Fewer bytes than it asked for are an I/O error. */
+  completeDisk({ disk, id }, data) {
+    this.#with(data, (p, n) => this.#x.jarvis_disk_complete(this.#h, disk, id, p, n));
   }
   /** A view of guest RAM. Do not hold it across other calls. */
   get ram() {

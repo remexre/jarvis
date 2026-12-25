@@ -1,8 +1,9 @@
 //! Loading Linux: OpenSBI in M-mode, which starts the kernel in S-mode.
 
-use crate::bus::{Board, RAM_BASE};
+use crate::bus::{Board, Bus, DISKS, RAM_BASE};
 use crate::cap::Cap;
 use crate::cpu::{Config, Cpu};
+use crate::disk::Disk;
 use crate::fdt;
 
 /// What to boot. `firmware` is OpenSBI's `fw_dynamic.bin`, `kernel` a RISC-V
@@ -14,6 +15,9 @@ pub struct Linux<'a> {
     pub bootargs: &'a str,
     /// Give the machine a JavaScript port, for a host that can run one.
     pub js: bool,
+    /// Names and sizes, in sectors, of the disks to give the machine. The host answers
+    /// for what is on them.
+    pub disks: &'a [(&'a str, u32)],
 }
 
 /// An rv32 kernel must be loaded at a multiple of 4 MiB.
@@ -37,7 +41,7 @@ pub fn linux(ram: u32, cfg: Config, l: &Linux) -> Result<Cpu<Board>, &'static st
     }
     let (fdt_at, initrd_at) = (fdt_at as u32, initrd_at as u32);
     let initrd = (!l.initrd.is_empty()).then_some((initrd_at, initrd_at + l.initrd.len() as u32));
-    let tree = fdt::board(ram, l.bootargs, initrd, l.js);
+    let tree = fdt::board(ram, l.bootargs, initrd, l.js, l.disks.len());
     // struct fw_dynamic_info: magic "OSBI", version 2, next address, next mode
     // (S), options, boot hart. It goes after the tree.
     let info: Vec<u8> =
@@ -46,9 +50,13 @@ pub fn linux(ram: u32, cfg: Config, l: &Linux) -> Result<Cpu<Board>, &'static st
     if tree.len() as u32 > FDT_ROOM / 2 {
         return Err("the boot arguments are too long");
     }
+    if l.disks.len() > DISKS {
+        return Err("too many disks");
+    }
 
     let mut cpu = Cpu::new(Board::new(ram), cfg, RAM_BASE);
     cpu.bus.js = l.js.then(Default::default);
+    cpu.bus.disks = l.disks.iter().map(|&(name, sectors)| Disk::new(name, sectors)).collect();
     for (at, data) in [
         (RAM_BASE, l.firmware),
         (KERNEL, l.kernel),
@@ -70,8 +78,8 @@ impl Cpu<Board> {
     /// Given the same calls and input, every host runs this the same way.
     ///
     /// Returns early when the machine powers off, when it is idle and has
-    /// printed something or has no timer set, or when the JavaScript port has an
-    /// event.
+    /// printed something or has no timer set, or when the JavaScript port or the
+    /// disk has something for the host.
     pub fn run_counted(&mut self, n: u32) -> u32 {
         const SLICE: u32 = 800;
         let mut done = 0;
@@ -79,7 +87,7 @@ impl Cpu<Board> {
             let ran = self.run(SLICE);
             done += ran;
             self.bus.clint.mtime += (SLICE / 8) as u64;
-            if self.bus.js.as_ref().is_some_and(|js| js.busy()) {
+            if self.bus.wants_host() {
                 return done;
             }
             if ran < SLICE && self.wfi {

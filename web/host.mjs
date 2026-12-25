@@ -18,10 +18,11 @@ export class Machine {
    * @param {object} o
    * @param {WebAssembly.Module} o.wasm
    * @param {{firmware, kernel, initrd}} o.images bytes
+   * @param {{name, size, read}[]} [o.disks] read-only disks: see web/disk.mjs
    * @param {(data: Uint8Array) => void} o.onConsole
    * @param {(why: {code?, error?, steps?, ms?, busy?}) => void} o.onStop
    */
-  constructor({ wasm, images, args = "", ramMiB = 128, onConsole, onStop, onSpawn = () => {} }) {
+  constructor({ wasm, images, disks = [], args = "", ramMiB = 128, onConsole, onStop, onSpawn = () => {} }) {
     let over = false;
     const done = (why) => {
       if (over) return;
@@ -35,11 +36,12 @@ export class Machine {
         if (m.type === "console") onConsole(m.data);
         else if (m.type === "spawn") onSpawn(), this.#spawn(m);
         else if (m.type === "exit") this.#exit(m.id);
+        else if (m.type === "disk") this.#read(disks, m);
         else if (m.type === "stopped") done(m);
       },
       (error) => done({ error: String(error?.stack ?? error) }),
     );
-    this.#worker.postMessage({ type: "boot", wasm, images, ramMiB, sab: this.#control, args: `${BOOTARGS} ${args}`.trim() });
+    this.#worker.postMessage({ type: "boot", wasm, images, ramMiB, disks: disks.map(({ name, size }) => ({ name, size })), sab: this.#control, args: `${BOOTARGS} ${args}`.trim() });
     this.#spare = this.#proc();
   }
 
@@ -67,6 +69,12 @@ export class Machine {
   /** How many JavaScript processes there are. */
   get processes() {
     return this.#procs.size;
+  }
+
+  /** Reads for the guest. A failure is an I/O error there. */
+  async #read(disks, { disk, id, offset, length }) {
+    const data = await disks[disk].read(offset, length).catch((e) => (console.error(`jarvis: ${disks[disk].name}:`, e), new Uint8Array()));
+    this.#post({ type: "disk", disk, id, data });
   }
 
   #proc() {

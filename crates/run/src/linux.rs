@@ -7,12 +7,18 @@
 //!                  of the terminal
 //!   --append ARGS  more kernel arguments
 //!   --dir DIR      where the images are (target/linux)
+//!   --disk FILE    a disk image, to go with those in DIR/disks
+//!   --no-disks     without those in DIR/disks
 
 use crate::{flush_console, ticks, SLICE};
 use jarvis_core::boot::{self, Linux};
+use jarvis_core::disk::SECTOR;
 use jarvis_core::{Board, Config, Cpu};
 use std::collections::VecDeque;
+use std::fs::File;
 use std::io::{IsTerminal, Read};
+use std::os::unix::fs::FileExt;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -82,6 +88,7 @@ fn stdin_thread() -> Receiver<Vec<u8>> {
 pub fn main(mut args: impl Iterator<Item = String>) -> i32 {
     let (mut ram, mut max, mut counted, mut script) = (128, u64::MAX, false, None);
     let (mut append, mut dir) = (String::new(), "target/linux".to_string());
+    let (mut disks, mut own_disks) = (vec![], true);
     while let Some(a) = args.next() {
         let mut val = || args.next().unwrap_or_else(|| panic!("{a} needs a value"));
         match a.as_str() {
@@ -91,6 +98,8 @@ pub fn main(mut args: impl Iterator<Item = String>) -> i32 {
             "--type" => script = Some(val()),
             "--append" => append = val(),
             "--dir" => dir = val(),
+            "--disk" => disks.push(PathBuf::from(val())),
+            "--no-disks" => own_disks = false,
             _ => panic!("unknown option {a}"),
         }
     }
@@ -107,8 +116,29 @@ pub fn main(mut args: impl Iterator<Item = String>) -> i32 {
     });
     let bootargs = format!("{BOOTARGS} {append}");
     let (firmware, kernel, initrd) = (read("fw_dynamic.bin"), read("Image"), read("rootfs.cpio"));
-    let image =
-        Linux { firmware: &firmware, kernel: &kernel, initrd: &initrd, bootargs: bootargs.trim(), js: false };
+    if own_disks {
+        let own = std::fs::read_dir(format!("{dir}/disks")).into_iter().flatten().flatten();
+        disks.extend(own.map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "img")));
+    }
+    let mut disks: Vec<(String, File)> = disks.iter().map(|p| {
+        let file = File::open(p).unwrap_or_else(|e| {
+            eprintln!("{}: {e}", p.display());
+            std::process::exit(2);
+        });
+        (p.file_stem().unwrap_or_default().to_string_lossy().into(), file)
+    }).collect();
+    disks.sort_by(|a, b| a.0.cmp(&b.0));
+    let sizes: Vec<(&str, u32)> = disks.iter().map(|(name, f)| {
+        (&name[..], f.metadata().map_or(0, |m| m.len() / SECTOR as u64) as u32)
+    }).collect();
+    let image = Linux {
+        firmware: &firmware,
+        kernel: &kernel,
+        initrd: &initrd,
+        bootargs: bootargs.trim(),
+        js: false,
+        disks: &sizes,
+    };
     let mut cpu = boot::linux(ram << 20, Config::default(), &image).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(2);
@@ -121,10 +151,21 @@ pub fn main(mut args: impl Iterator<Item = String>) -> i32 {
     let mut busy = Duration::ZERO;
     let why = loop {
         let t = Instant::now();
+        let mut served = false;
         let slice = if counted { COUNTED_SLICE } else { SLICE };
         let ran = if counted { cpu.run_counted(slice) } else { cpu.run(slice) };
         steps += ran as u64;
         busy += t.elapsed();
+        while let Some((n, r)) = cpu.bus.disk_request() {
+            let mut data = vec![0; r.len as usize];
+            if let Err(e) = disks[n].1.read_exact_at(&mut data, r.offset) {
+                eprintln!("{}: {e}\r", disks[n].0);
+                data.clear();
+            }
+            cpu.bus.disk_complete(n, r.id, &data);
+            cpu.update_irqs();
+            served = true;
+        }
         let out = flush_console(&mut cpu);
         if let Some(c) = cpu.bus.exit {
             break if c == 0 { "powered off".into() } else { format!("stopped with code {c}") };
@@ -140,7 +181,7 @@ pub fn main(mut args: impl Iterator<Item = String>) -> i32 {
             cpu.update_irqs();
         }
         // Idle: sleep until the next timer or a key.
-        let wait = if ran == slice {
+        let wait = if ran == slice || served {
             Duration::ZERO
         } else if counted {
             Duration::from_millis(if input.is_some() { 100 } else { 0 })

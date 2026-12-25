@@ -41,7 +41,8 @@ pub extern "C" fn jarvis_create(ram_mib: u32) -> *mut Machine {
 /// A machine about to boot Linux: OpenSBI's fw_dynamic.bin, a RISC-V Image, a
 /// cpio archive (or nothing), and UTF-8 boot arguments. Null if they do not
 /// fit in RAM or the kernel is not an Image. `js` adds a JavaScript port, which
-/// the host then has to serve.
+/// the host then has to serve. `disks` is text, with a line for each disk: its
+/// size in sectors of 512 bytes, a space, and its name.
 #[no_mangle]
 pub unsafe extern "C" fn jarvis_create_linux(
     ram_mib: u32,
@@ -54,17 +55,27 @@ pub unsafe extern "C" fn jarvis_create_linux(
     args: *const u8,
     args_len: usize,
     js: bool,
+    disks: *const u8,
+    disks_len: usize,
 ) -> *mut Machine {
     let bytes = |p, n| std::slice::from_raw_parts(p, n);
-    let Ok(bootargs) = std::str::from_utf8(bytes(args, args_len)) else {
+    let (Ok(bootargs), Ok(disks)) =
+        (std::str::from_utf8(bytes(args, args_len)), std::str::from_utf8(bytes(disks, disks_len)))
+    else {
         return std::ptr::null_mut();
     };
+    let disks: Vec<(&str, u32)> = disks
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .filter_map(|(sectors, name)| Some((name, sectors.parse().ok()?)))
+        .collect();
     let image = Linux {
         firmware: bytes(firmware, firmware_len),
         kernel: bytes(kernel, kernel_len),
         initrd: bytes(initrd, initrd_len),
         bootargs,
         js,
+        disks: &disks,
     };
     match boot::linux(ram_mib.clamp(1, 2047) << 20, Config::default(), &image) {
         Ok(cpu) => Box::into_raw(Box::new(Machine { cpu, tohost: None })),
@@ -198,6 +209,30 @@ pub extern "C" fn jarvis_js_window_size() -> u32 {
 pub unsafe extern "C" fn jarvis_js_raise(h: *mut Machine, ch: usize, off: u32, len: u32) {
     let m = m(h);
     m.cpu.bus.js_raise(ch, off, len);
+    m.cpu.update_irqs();
+}
+
+/// What the guest wants next from a disk. Returns the request's number, or 0 if
+/// there is none; `at` gets the disk's number, the offset in bytes, as two words, and
+/// the length.
+#[no_mangle]
+pub unsafe extern "C" fn jarvis_disk_request(h: *mut Machine, at: *mut u32) -> u32 {
+    let Some((n, r)) = m(h).cpu.bus.disk_request() else { return 0 };
+    let words = [n as u32, r.offset as u32, (r.offset >> 32) as u32, r.len];
+    std::ptr::copy_nonoverlapping(words.as_ptr(), at, 4);
+    r.id
+}
+/// Answer a request with its bytes, or with none if they cannot be had.
+#[no_mangle]
+pub unsafe extern "C" fn jarvis_disk_complete(
+    h: *mut Machine,
+    disk: usize,
+    id: u32,
+    ptr: *const u8,
+    len: usize,
+) {
+    let m = m(h);
+    m.cpu.bus.disk_complete(disk, id, std::slice::from_raw_parts(ptr, len));
     m.cpu.update_irqs();
 }
 
