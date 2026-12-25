@@ -1,24 +1,29 @@
 # The sets of programs on read-only disks. Each piece is a step of
 # scripts/build-sets.sh, which has the versions, the flags and the reasons.
 {
-  lib, stdenv, runCommand, fetchurl, applyPatches, bison, flex, cmake, ncurses, ninja, python3,
-  erofs-utils, nodejs-slim,
+  lib, stdenv, runCommand, fetchurl, applyPatches, bison, flex, cmake, ninja, python3,
+  erofs-utils, ncurses, nodejs-slim,
   llvm, sysroot, llvm-source, gdb-source,
 }:
 
 let
-  tarballs = map (line: let s = lib.splitString " " line; in fetchurl {
+  # What a list such as linux/sets/sources.list has, and where build-sets.sh looks for it.
+  tarballs = list: map (line: let s = lib.splitString " " line; in fetchurl {
     sha256 = lib.elemAt s 1;
-    url = "http://archive.ubuntu.com/ubuntu/pool/${lib.elemAt s 2}";
+    url = lib.optionalString (! lib.hasPrefix "https:" (lib.elemAt s 2)) "http://archive.ubuntu.com/ubuntu/pool/" + lib.elemAt s 2;
     # A + in a store path is fine, but build-sets.sh looks for the name as it is.
     name = baseNameOf (lib.elemAt s 2);
-  }) (lib.splitString "\n" (lib.trim (builtins.readFile ../../linux/sets/sources.list)));
+  }) (lib.splitString "\n" (lib.trim (builtins.readFile list)));
+  link-tarballs = list: ''
+    for f in ${toString (tarballs list)}; do ln -s $f "$OUT/dl/''${f#*-}"; done
+  '';
+  # For steps that build packages with configure and make.
+  gnu = [ ../../linux/sets/gnu.sh ../../linux/sets/rawmemchr.c ];
 
   # Runs a step with `files` of linux/sets, and what it needs of earlier steps in $OUT.
   step = name: files: attrs: setup: install: stdenv.mkDerivation ({
     name = "cheri-set-${name}";
-    nativeBuildInputs = [ cmake ninja python3 ]
-      ++ lib.optional (name == "base") ncurses;   # tic and infocmp
+    nativeBuildInputs = [ cmake ninja python3 ];
     dontUnpack = true;
     dontConfigure = true;
     dontFixup = true;
@@ -42,10 +47,6 @@ let
     '';
     installPhase = install;
   } // attrs);
-
-  link-tarballs = ''
-    for f in ${toString tarballs}; do ln -s $f "$OUT/dl/''${f#*-}"; done
-  '';
 
   # What the guest runs differs from the cross compiler by linux/sets/llvm.patch.
   guest-llvm-source = runCommand "guest-llvm-source" { } ''
@@ -73,23 +74,38 @@ let
 in
 rec {
   # bash, coreutils, make and so on, and ncurses for programs of one's own.
-  guest-base = step "base" [ ../../linux/sets/sources.list ../../linux/sets/rawmemchr.c ] { } link-tarballs ''
+  guest-base = step "base" ([ ../../linux/sets/sources.list ../../linux/sets/bash.patch ] ++ gnu) {
+    # Its tic and infocmp make the terminal descriptions that go into the guest's.
+    nativeBuildInputs = [ ncurses ];
+  }
+    (link-tarballs ../../linux/sets/sources.list) ''
     mkdir $out
     cp -r $OUT/sets/base $out/set
     cp -r $OUT/sets-build/ncurses/root $out/ncurses
   '';
+  # vim, tmux and git.
+  guest-tools = step "tools" ([
+    ../../linux/sets/tools-sources.list
+    ../../linux/sets/vim.patch
+    ../../linux/sets/tmux.patch
+  ] ++ gnu) { } ''
+    ${link-tarballs ../../linux/sets/tools-sources.list}
+    mkdir $OUT/sets-build/ncurses
+    ln -s ${guest-base}/ncurses $OUT/sets-build/ncurses/root
+  '' ''
+    mkdir $out
+    cp -r $OUT/sets/tools $out/set
+  '';
   # The C++ libraries, and `c++` beside the sysroot's `cc`.
   cheri-cxx = step "cxx" [ ] { LLVM_GUEST = guest-llvm-source; } "export CXX_PREFIX=$out" "true";
   # gdb that runs in the guest, and a program to try it on.
-  guest-gdb = step "gdb" [
-    ../../linux/sets/base.sh
+  guest-gdb = step "gdb" ([
+    ../../linux/sets/gdb-sources.list
     ../../linux/sets/gdb.patch
-    ../../linux/sets/rawmemchr.c
-    ../../linux/sets/sources.list
     ../../linux/gdb/check.sh
     ../../linux/gdb/list.c
     ../../linux/gdb/ptracetest.c
-  ] {
+  ] ++ gnu) {
     GDB_SOURCE = applyPatches {
       name = "guest-gdb-source";
       src = gdb-source;
@@ -97,7 +113,7 @@ rec {
     };
     nativeBuildInputs = [ bison flex ];
   } ''
-    ${link-tarballs}
+    ${link-tarballs ../../linux/sets/gdb-sources.list}
     ln -s ${cheri-cxx} $OUT/cxx
     mkdir $OUT/sets-build/ncurses
     ln -s ${guest-base}/ncurses $OUT/sets-build/ncurses/root
@@ -114,7 +130,7 @@ rec {
     export NATIVE_TBLGEN=${tblgen}/bin
   '' "install -D $OUT/sets-build/compiler/bin/llvm -t $out/bin";
   # The same with headers and libraries.
-  guest-dev = step "dev" [ ../../linux/sets/clang.cfg ] { LLVM_GUEST = guest-llvm-source; } ''
+  guest-dev = step "dev" [ ../../linux/sets/clang.cfg (../../linux/sets + "/clang++.cfg") ] { LLVM_GUEST = guest-llvm-source; } ''
     ln -s ${cheri-cxx} $OUT/cxx
     mkdir -p $OUT/sets-build/{compiler/bin,ncurses}
     ln -s ${guest-llvm}/bin/llvm $OUT/sets-build/compiler/bin/
@@ -126,10 +142,11 @@ rec {
   # Images of them, whole and in the pieces that a page fetches.
   cheri-disks = step "disks" [ ../../scripts/split-disks.mjs ] {
     nativeBuildInputs = [ erofs-utils nodejs-slim ];
-    SETS = "base gdb";
+    SETS = "base tools gdb"; # and dev, once its build has been tried
   } ''
     mkdir $OUT/sets
     ln -s ${guest-base}/set $OUT/sets/base
+    ln -s ${guest-tools}/set $OUT/sets/tools
     ln -s ${guest-gdb}/set $OUT/sets/gdb
   '' "cp -r $OUT/disks $out";
 }

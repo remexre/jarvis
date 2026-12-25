@@ -132,6 +132,7 @@ let
           ../../linux/files/check.sh
           ../../linux/sets/rootfs.list
           ../../linux/sets/check.sh
+          ../../linux/sets/toolcheck.sh
           (lib.fileset.fileFilter (f: f.hasExt "js") ../../linux/js)
         ];
       };

@@ -113,6 +113,8 @@ Stock differs from the draft or the profile in three places:
 3. **`mstatus.FS` and `VS`.** The model lets them be written without F or V, as
    the privileged manual allows. In the profile they are zero.
 
-The model also accepts byte and halfword `lr` and `sc`, which Zalrsc does not
-define, and has the debug CSR `tselect`. The hart treats all of these as illegal.
-The comparison stops a test that reaches one; 7 of the 160,000 did.
+The model also has the debug CSR `tselect`, which the hart treats as illegal. The
+comparison stops a test that reaches it.
+
+The hart used to treat byte and halfword `lr` and `sc` as illegal too, since Zalrsc
+does not define them. It has them since LLVM uses them, and they are compared.

@@ -85,7 +85,7 @@ cross-origin isolated.
 | `images` | the directory, relative to the page. `"images"` if left out |
 | `terminal` | [Ghostty](terminal.md): `await Terminal.create(element)` from `term.mjs`. Or any object with `write(bytes)` and `onData(f)`, where `f` takes text or bytes, such as one from xterm.js. If it has `size` and `onResize(f)` too, the guest follows its size. Leave it out for a machine without a console to look at |
 | `page` | what to offer: an object of names and things |
-| `ramMiB`, `args` | 128, and more kernel arguments, such as `"quiet"` |
+| `ramMiB`, `args` | 256, and more kernel arguments, such as `"quiet"` |
 | `disks` | read-only disks, if not those in `images/disks`. See `web/disk.mjs` |
 | `mounts` | file systems: files that the browser keeps, folders that the user picks, [browser-files.md](browser-files.md), or directories of a server's computer, [host-files.md](host-files.md). None if left out |
 | `onConsole(bytes)` | console output, whether or not there is a terminal |

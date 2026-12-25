@@ -1,6 +1,8 @@
 # shellcheck shell=bash
 # A step of scripts/build-sets.sh.
 
+. linux/sets/gnu.sh
+
 # gdb that runs in the guest and debugs purecap programs there: the CHERI Alliance's,
 # with linux/sets/gdb.patch, and the two libraries that it needs. See docs/debugging.md.
 gdb_commit=84174c23d9efe48e69c7aefb2b0c9a3250ceec4b
@@ -24,7 +26,6 @@ gdb_source() {
 }
 
 gdb() {
-  . linux/sets/base.sh          # for unpack and gnu
   gnu gmp --disable-assembly --disable-shared
   gnu mpfr --disable-shared --with-gmp="$work/gmp/root/usr"
   rm -f "$work"/{gmp,mpfr}/root/usr/lib/*.la   # libtool would look where they say

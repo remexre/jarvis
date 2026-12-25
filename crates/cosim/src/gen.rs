@@ -310,7 +310,8 @@ fn insn32(r: &mut Rng, which: u32) -> u32 {
         37..=41 => {
             let f5 = r.pick(&[2, 2, 3, 3, 1, 0, 4, 12, 8, 16, 20, 24, 28, 5]);
             let rs2 = if f5 == 2 && r.pct(95) { 0 } else { rs2 };
-            f5 << 27 | r.below(4) << 25 | rs2 << 20 | rs1 << 15 | 2 << 12 | rd << 7 | 0x2f
+            let f3 = if r.pct(80) { 2 } else { r.below(3) };
+            f5 << 27 | r.below(4) << 25 | rs2 << 20 | rs1 << 15 | f3 << 12 | rd << 7 | 0x2f
         }
         // Capability memory
         42..=48 => i(0x7b, 1, small(r) & if r.pct(90) { 0xff8 } else { !0 }),

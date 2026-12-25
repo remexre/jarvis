@@ -5,6 +5,10 @@
 mount -t devtmpfs dev /dev
 mkdir -p /dev/pts /dev/shm
 mount -t proc proc /proc
+ln -s /proc/self/fd /dev/fd
+ln -s fd/0 /dev/stdin
+ln -s fd/1 /dev/stdout
+ln -s fd/2 /dev/stderr
 mount -t sysfs sys /sys
 mount -t devpts pts /dev/pts
 mount -t tmpfs tmp /tmp
@@ -50,7 +54,7 @@ for t in /sys/bus/virtio/drivers/9pnet_virtio/virtio*/mount_tag; do
   mount -t 9p -o "$mode,trans=virtio,cache=${p9cache:-$how},msize=131072" "$tag" "$dir"
 done
 
-export HOME=/root PATH=/usr/bin:/usr/sbin:/bin:/sbin:/page/bin TERM=${TERM:-vt100}
+export LANG=C.UTF-8 HOME=/root PATH=/usr/bin:/usr/sbin:/bin:/sbin:/page/bin TERM=${TERM:-vt100}
 # A shell starts where files are kept, if that is there.
 if grep -q " /home 9p rw" /proc/mounts; then
   export HOME=/home
@@ -61,9 +65,9 @@ echo "$(uname -srm), up $(cut -d' ' -f1 /proc/uptime)s"
 # The console that the kernel was told to use: ttyS0, or hvc0 in the page.
 # bash if a disk has it, and otherwise BusyBox's shell.
 # setsid gives the shell a controlling terminal, so ^C works. Leaving the shell
-# powers off.
+# powers off. tmux writes to its standard input, as one may on a terminal, hence the <>.
 tty=$(cat /sys/class/tty/console/active)
 if [ -x /usr/bin/bash ]; then SHELL=/usr/bin/bash; else SHELL=/bin/sh; fi
 export SHELL PS1='\w \$ '
-setsid -c $SHELL -i <"/dev/$tty" >"/dev/$tty" 2>&1
+setsid -c $SHELL -i <>"/dev/$tty" >&0 2>&1
 poweroff -f

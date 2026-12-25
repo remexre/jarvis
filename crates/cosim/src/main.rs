@@ -185,10 +185,6 @@ impl Pair {
 
 /// Encodings where the pinned Sail model goes beyond the extensions it claims.
 fn known(insn: u32) -> Option<&'static str> {
-    let f5 = insn >> 27;
-    if insn & 0x7f == 0x2f && insn >> 12 & 7 < 2 && (f5 == 2 || f5 == 3) {
-        return Some("byte/halfword LR/SC, which Zalrsc does not define");
-    }
     if insn & 0x7f == 0x73 && insn >> 12 & 7 != 0 && insn >> 20 == 0x7a0 {
         return Some("tselect, a debug CSR");
     }

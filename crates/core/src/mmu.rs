@@ -68,17 +68,28 @@ struct Entry {
 pub(crate) struct Tlb {
     e: Box<[Entry]>,
     flushes: u32,
+    /// The 4 MiB regions with entries that come from a superpage.
+    large: [u32; 32],
 }
 
 impl Tlb {
     pub fn new() -> Self {
-        Tlb { e: vec![Entry { key: 0, val: 0 }; TLB_SIZE * 4].into(), flushes: 0 }
+        Tlb { e: vec![Entry { key: 0, val: 0 }; TLB_SIZE * 4].into(), flushes: 0, large: [0; 32] }
     }
     pub fn flush(&mut self) {
         self.flushes = self.flushes.wrapping_add(1);
+        self.large = [0; 32];
         if self.flushes == 0 {
             self.e.fill(Entry { key: 0, val: 0 });
         }
+    }
+    /// Forgets what the page table entry for `va` allowed.
+    pub fn flush_page(&mut self, va: u32) {
+        if self.large[(va >> 27) as usize] & 1 << (va >> 22 & 31) != 0 {
+            return self.flush();
+        }
+        let idx = ((va >> 12) as usize & (TLB_SIZE - 1)) * 4;
+        self.e[idx..idx + 4].fill(Entry { key: 0, val: 0 });
     }
 }
 
@@ -207,7 +218,12 @@ impl<B: Bus> Cpu<B> {
             if ppn >> 20 != 0 {
                 return Err(access);
             }
-            let ppn = if level == 1 { ppn | va >> 12 & 0x3ff } else { ppn };
+            let ppn = if level == 1 {
+                self.tlb.large[(va >> 27) as usize] |= 1 << (va >> 22 & 31);
+                ppn | va >> 12 & 0x3ff
+            } else {
+                ppn
+            };
             let mut attr = if user { PG_U } else { 0 };
             if !caps || p & pte::Y != 0 {
                 attr |= PG_Y;

@@ -27,6 +27,10 @@ pkgs.mkShell {
     (python3.withPackages (p: [ p.brotli p.fonttools ]))
     rsync
 
+    # scripts/build-sets.sh
+    erofs-utils
+    ncurses
+
     # scripts/build-terminal.sh
     esbuild
   ] ++ lib.optionals sail [

@@ -15,7 +15,7 @@ browser or under Node, JavaScript programs run as processes.
   does and does not test
 - [docs/cheri-linux.md](docs/cheri-linux.md): the CHERI kernel: the system call
   ABI, what we changed, and what is untested
-- [docs/userland.md](docs/userland.md): bash, coreutils and a compiler in the guest,
+- [docs/userland.md](docs/userland.md): bash, vim, git and a compiler in the guest,
   on disks that are read as they are needed
 - [docs/debugging.md](docs/debugging.md): gdb in the guest: how to use it, how it shows
   capabilities, and what a debugger may write
@@ -88,7 +88,7 @@ CHERI Linux (the first build takes about an hour, most of it LLVM):
 
 ```sh
 scripts/build-cheri.sh
-SETS="base gdb" scripts/build-sets.sh base cxx gdb disks    # bash, coreutils, gdb and others
+SETS="base tools gdb" scripts/build-sets.sh base tools cxx gdb disks  # bash, vim, git, gdb and others
 target/release/jarvis-run linux --dir target/cheri
 scripts/check-linux.sh cheri
 scripts/check-sets.sh

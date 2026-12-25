@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Boots target/cheri, or the images in DIR if it is set, with the disks that are there,
-# and runs linux/sets/check.sh, which compiles too if there is a compiler. The guest runs
-# natively, or, given "node" or "firefox", in wasm: web/browser.mjs says what Firefox
-# needs. HOST=1 builds in a directory of the host.
+# and runs linux/sets/check.sh, which compiles too if there is a compiler, and
+# linux/sets/toolcheck.sh, for vim, tmux and git. ONLY=setcheck or ONLY=toolcheck runs
+# one of them. The guest runs natively, or, given "node" or "firefox", in wasm:
+# web/browser.mjs says what Firefox needs. HOST=1 builds in a directory of the host.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 dir=${DIR:-target/cheri} how=${1:-native}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/host"
-echo "time ${HOST:+DIR=/mnt} setcheck" >"$tmp/script"
+for check in ${ONLY:-setcheck toolcheck}; do echo "time ${HOST:+DIR=/mnt} $check"; done >"$tmp/script"
 mount=(${HOST:+--mount "$tmp/host"})
 case $how in
   native) echo exit >>"$tmp/script"
@@ -21,6 +22,6 @@ esac
 out=$dir/sets-$how.txt
 [ -w "$dir" ] || out=$tmp/out
 timeout "${TIMEOUT:-600}" "${run[@]}" --dir "$dir" "${mount[@]}" >"$out" || { tail -40 "$out"; exit 1; }
-sed -n '/setcheck/,$p' "$out" | tr -d '\r'
+sed -n '/time .*check/,$p' "$out" | tr -d '\r'
 if grep -aE "Oops|BUG:|WARNING:" "$out"; then echo "something crashed"; exit 1; fi
-grep -q "setcheck: 0 failed" "$out"
+for check in ${ONLY:-setcheck toolcheck}; do grep -q "$check: 0 failed" "$out"; done

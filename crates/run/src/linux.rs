@@ -91,7 +91,7 @@ fn stdin_thread() -> Receiver<Vec<u8>> {
 }
 
 pub fn main(mut args: impl Iterator<Item = String>) -> i32 {
-    let (mut ram, mut max, mut counted, mut script) = (128, u64::MAX, false, None);
+    let (mut ram, mut max, mut counted, mut script) = (256, u64::MAX, false, None);
     let (mut append, mut dir) = (String::new(), "target/linux".to_string());
     let (mut disks, mut own_disks) = (vec![], true);
     let mut mounts: Vec<Mount> = vec![];
