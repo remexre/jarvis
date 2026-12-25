@@ -45,7 +45,7 @@ ok "$(head -n 3 /page/ticks | tail -n 1)" "tick 2" "a file that goes on"
 ok "$(log)" "ticks: ended" "get() ends when it is closed"
 n=0; while read a b; do n=$((n + b)); [ $b = 4 ] && break; done </page/ticks; ok $n 10 "read in a loop"
 log >/dev/null
-timeout 1 cat /page/never; ok $? 143 "a signal ends a read that waits"
+busybox timeout 1 cat /page/never; ok $? 143 "a signal ends a read that waits"
 ok "$(log)" "never: aborted" "and the page hears of it"
 cat /page/news >$t & a=$!; cat /page/news >$t.2 & b=$!
 usleep 200000; push one; push two; usleep 100000; kill $a $b; wait $a $b

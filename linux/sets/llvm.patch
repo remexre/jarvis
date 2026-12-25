@@ -195,6 +195,21 @@ index e33e843db6a44c52f8db5c421a68741a21a577a8..228513eee3b0ef2d4ade08a491228090
      else
        FormattedArgs.push_back(
            std::make_pair(DiagnosticsEngine::ak_c_string,
+diff --git a/clang/lib/Basic/Stack.cpp b/clang/lib/Basic/Stack.cpp
+index 8cbb84943f8d3e3697f1a8f2a2f0a98eb2fb6d64..174a6cb9e410a1d07d0f2dd387684b8486201412 100644
+--- a/clang/lib/Basic/Stack.cpp
++++ b/clang/lib/Basic/Stack.cpp
+@@ -31,8 +31,8 @@ bool clang::isStackNearlyExhausted() {
+   if (!BottomOfStack)
+     return false;
+ 
+-  intptr_t StackDiff =
+-      (intptr_t)llvm::getStackPointer() - (intptr_t)BottomOfStack;
++  ptrdiff_t StackDiff =
++      (ptrdiff_t)llvm::getStackPointer() - (ptrdiff_t)BottomOfStack;
+   size_t StackUsage = (size_t)std::abs(StackDiff);
+ 
+   // If the stack pointer has a surprising value, we do not understand this
 diff --git a/libunwind/src/AddressSpace.hpp b/libunwind/src/AddressSpace.hpp
 index 0eb4358ee0b38461fa63f209f01ce4a672a8f2d5..d00d6f4da574bbaa3fe7da0a8415a31509b1417b 100644
 --- a/libunwind/src/AddressSpace.hpp
@@ -661,6 +676,91 @@ index 240a41715793d26fa05d412c9a38733138d2ecd5..2c7a7a1f9aaf5bee0a5ebd2eec7dface
                         uint32_t>;
  
  /// Figure out the offset of the first element.
+diff --git a/llvm/include/llvm/CHERI/cheri-compressed-cap/cheri_compressed_cap.h b/llvm/include/llvm/CHERI/cheri-compressed-cap/cheri_compressed_cap.h
+index 8c6e4e182b9690c2c7cc48e06a2937bb8cb31753..a253e91b545fc561fef3ca1c99e5847b2e69ed82 100644
+--- a/llvm/include/llvm/CHERI/cheri-compressed-cap/cheri_compressed_cap.h
++++ b/llvm/include/llvm/CHERI/cheri-compressed-cap/cheri_compressed_cap.h
+@@ -46,6 +46,15 @@
+ #include <stdint.h>
+ #include <string.h>
+ 
++// 32-bit targets have no __int128, but clang has this for all of them.
++#ifdef __SIZEOF_INT128__
++#define CC_INT128 __int128
++#define CC_UINT128 unsigned __int128
++#else
++#define CC_INT128 _BitInt(128)
++#define CC_UINT128 unsigned _BitInt(128)
++#endif
++
+ // clang-format off
+ #include "cheri_compressed_cap_64.h"
+ #include "cheri_compressed_cap_64r.h"
+diff --git a/llvm/include/llvm/CHERI/cheri-compressed-cap/cheri_compressed_cap_128.h b/llvm/include/llvm/CHERI/cheri-compressed-cap/cheri_compressed_cap_128.h
+index 86591525c36e6cadc4a7a154c41ab068d40a7f25..3eb9f00930f2d28ca26e67fc08199daa838def45 100644
+--- a/llvm/include/llvm/CHERI/cheri-compressed-cap/cheri_compressed_cap_128.h
++++ b/llvm/include/llvm/CHERI/cheri-compressed-cap/cheri_compressed_cap_128.h
+@@ -58,8 +58,8 @@
+ #define CC128_SPECIAL_OTYPE_VAL_SIGNED(subtract) (((int64_t)-1) - subtract##u)
+ 
+ /* Use __uint128 to represent 65 bit length */
+-__extension__ typedef unsigned __int128 cc128_length_t;
+-__extension__ typedef signed __int128 cc128_offset_t;
++__extension__ typedef CC_UINT128 cc128_length_t;
++__extension__ typedef CC_INT128 cc128_offset_t;
+ typedef uint64_t cc128_addr_t;
+ typedef int64_t cc128_saddr_t;
+ #include "cheri_compressed_cap_macros.h"
+diff --git a/llvm/include/llvm/CHERI/cheri-compressed-cap/cheri_compressed_cap_128m.h b/llvm/include/llvm/CHERI/cheri-compressed-cap/cheri_compressed_cap_128m.h
+index 2cc27a6f11fbae3be45fb6620a9734c73f06f330..bb86537700bc4246c37dcfc9d78ad3ea17451ca4 100644
+--- a/llvm/include/llvm/CHERI/cheri-compressed-cap/cheri_compressed_cap_128m.h
++++ b/llvm/include/llvm/CHERI/cheri-compressed-cap/cheri_compressed_cap_128m.h
+@@ -81,8 +81,8 @@
+ #define CC128M_SPECIAL_OTYPE_VAL_SIGNED(val) (val##u)
+ 
+ /* Use __uint128 to represent 65 bit length */
+-__extension__ typedef unsigned __int128 cc128m_length_t;
+-__extension__ typedef signed __int128 cc128m_offset_t;
++__extension__ typedef CC_UINT128 cc128m_length_t;
++__extension__ typedef CC_INT128 cc128m_offset_t;
+ typedef uint64_t cc128m_addr_t;
+ typedef int64_t cc128m_saddr_t;
+ #include "cheri_compressed_cap_macros.h"
+diff --git a/llvm/include/llvm/CHERI/cheri-compressed-cap/cheri_compressed_cap_128r.h b/llvm/include/llvm/CHERI/cheri-compressed-cap/cheri_compressed_cap_128r.h
+index d512bc15a4aa17363af11cd4d5d6ae1e16c2ed2c..066202da5d010835e70aac216138086420726c74 100644
+--- a/llvm/include/llvm/CHERI/cheri-compressed-cap/cheri_compressed_cap_128r.h
++++ b/llvm/include/llvm/CHERI/cheri-compressed-cap/cheri_compressed_cap_128r.h
+@@ -33,8 +33,8 @@
+ #define CC128R_SPECIAL_OTYPE_VAL_SIGNED(subtract) (((int64_t)-1) - subtract##u)
+ 
+ /* Use __uint128 to represent 65 bit length */
+-__extension__ typedef unsigned __int128 cc128r_length_t;
+-__extension__ typedef signed __int128 cc128r_offset_t;
++__extension__ typedef CC_UINT128 cc128r_length_t;
++__extension__ typedef CC_INT128 cc128r_offset_t;
+ typedef uint64_t cc128r_addr_t;
+ typedef int64_t cc128r_saddr_t;
+ #include "cheri_compressed_cap_macros.h"
+diff --git a/llvm/include/llvm/CHERI/cheri-compressed-cap/cheri_compressed_cap_macros.h b/llvm/include/llvm/CHERI/cheri-compressed-cap/cheri_compressed_cap_macros.h
+index dc8004c977f3392aee5997b5a7b6ac2e9599d68e..7d6acd04e6748db50760bbde9d13721894900760 100644
+--- a/llvm/include/llvm/CHERI/cheri-compressed-cap/cheri_compressed_cap_macros.h
++++ b/llvm/include/llvm/CHERI/cheri-compressed-cap/cheri_compressed_cap_macros.h
+@@ -93,13 +93,13 @@
+ #define _CC_EXTRACT_FIELD(value, name) _cc_N(getbits)((value), _CC_N(FIELD_##name##_START), _CC_N(FIELD_##name##_SIZE))
+ 
+ #define _CC_ENCODE_EBT_FIELD(value, name)                                                                              \
+-    ((uint64_t)((value)&_CC_N(FIELD_##name##_MAX_VALUE)) << (_CC_N(FIELD_##name##_START) + _CC_N(FIELD_EBT_START)))
++    ((uint64_t)((uint64_t)(value)&_CC_N(FIELD_##name##_MAX_VALUE)) << (_CC_N(FIELD_##name##_START) + _CC_N(FIELD_EBT_START)))
+ 
+ #define _CC_SPECIAL_OTYPE(name, val)                                                                                   \
+     _CC_N(name) = (_CC_N(SPECIAL_OTYPE_VAL)(val)), _CC_N(name##_SIGNED) = (_CC_N(SPECIAL_OTYPE_VAL_SIGNED)(val))
+ 
+ #ifdef __cplusplus
+-template <size_t a, size_t b> static constexpr bool check_same() {
++template <unsigned long long a, unsigned long long b> static constexpr bool check_same() {
+     static_assert(a == b, "");
+     return true;
+ }
 diff --git a/llvm/include/llvm/CodeGen/ValueTypes.h b/llvm/include/llvm/CodeGen/ValueTypes.h
 index 966a55f5e365804d2679d46779924c8e7cfdd2ad..547fd381f428fdbc0dedb3000e4a65dec476eeed 100644
 --- a/llvm/include/llvm/CodeGen/ValueTypes.h
