@@ -26,8 +26,6 @@ that misses one wants `-U_LIBCPP_REMOVE_TRANSITIVE_INCLUDES`. Use
 in `/home` in the page, which the browser keeps ([browser-files.md](browser-files.md)), or
 in a directory of the host ([host-files.md](host-files.md)).
 
-**The dev disk is not in the Nix images yet.** `scripts/build-sets.sh` makes it.
-
 ### How long it takes
 
 The guest runs about 100 million instructions a second, and clang is a big program. On
@@ -56,7 +54,8 @@ The page can't read an image a little at a time from a server that knows nothing
 it, so `scripts/split-disks.mjs` cuts the images into pieces of 1 MiB, packed, and
 named by their contents. The page fetches a piece when the guest reads from it, and
 the next one ahead of time. The browser caches them for good, since a piece never
-changes. A visitor who does not compile never fetches the compiler.
+changes. A visitor who does not compile fetches one of its 118
+pieces. The first `cc` fetches most of the others, about 40 MB.
 
 `/init` puts each disk on `/run/sets/NAME`, and all of them, one over the other, on
 `/usr`. The top layer is in memory, so `/usr` can be written to, until the machine

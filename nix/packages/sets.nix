@@ -75,7 +75,7 @@ rec {
     cp -r $OUT/sets-build/ncurses/root $out/ncurses
   '';
   # The C++ libraries, and `c++` beside the sysroot's `cc`.
-  cheri-cxx = step "cxx" [ ] { LLVM_GUEST = guest-llvm-source; } "export CXX_PREFIX=$out" "";
+  cheri-cxx = step "cxx" [ ] { LLVM_GUEST = guest-llvm-source; } "export CXX_PREFIX=$out" "true";
   # clang and lld that run in the guest. As much work as cheri-llvm.
   guest-llvm = step "compiler" [ ] {
     LLVM_GUEST = guest-llvm-source;
@@ -97,9 +97,9 @@ rec {
   # Images of them, whole and in the pieces that a page fetches.
   cheri-disks = step "disks" [ ../../scripts/split-disks.mjs ] {
     nativeBuildInputs = [ erofs-utils nodejs-slim ];
-    SETS = "base"; # and dev, once its build has been tried
   } ''
     mkdir $OUT/sets
     ln -s ${guest-base}/set $OUT/sets/base
+    ln -s ${guest-dev}/set $OUT/sets/dev
   '' "cp -r $OUT/disks $out";
 }
