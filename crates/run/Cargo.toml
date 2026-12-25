@@ -6,4 +6,5 @@ publish.workspace = true
 description = "Runs bare-metal RV32Y programs on the jarvis core"
 
 [dependencies]
+jarvis-9p = { path = "../9p" }
 jarvis-core = { path = "../core" }

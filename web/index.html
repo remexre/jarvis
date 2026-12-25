@@ -12,6 +12,7 @@
 <script type="module">
   import { splitDisks } from "./disk.mjs";
   import { Machine } from "./host.mjs";
+  import { serverMounts } from "./mount.mjs";
   import { Terminal } from "./term.mjs";
 
   const status = (s) => (document.getElementById("status").textContent = s);
@@ -22,8 +23,8 @@
   };
   try {
     if (!crossOriginIsolated) throw new Error("this page is not cross-origin isolated. Use web/serve.mjs");
-    const [wasm, firmware, kernel, initrd, disks] = await Promise.all([
-      ...["jarvis_wasm.wasm", "fw_dynamic.bin", "Image", "rootfs.cpio"].map((f) => get(`images/${f}`)), splitDisks("images/disks")]);
+    const [wasm, firmware, kernel, initrd, disks, mounts] = await Promise.all([
+      ...["jarvis_wasm.wasm", "fw_dynamic.bin", "Image", "rootfs.cpio"].map((f) => get(`images/${f}`)), splitDisks("images/disks"), serverMounts("mounts.json")]);
     const query = new URLSearchParams(location.search);
     let machine;
     const term = new Terminal(document.getElementById("screen"), (b) => machine.type(b));
@@ -31,6 +32,7 @@
       wasm: await WebAssembly.compile(wasm),
       images: { firmware, kernel, initrd },
       disks,
+      mounts,
       ramMiB: Number(query.get("ram") ?? 128),
       args: query.get("append") ?? "",
       onConsole: (b) => term.write(b),

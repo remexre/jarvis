@@ -1,6 +1,7 @@
 // Starts a machine and the workers of its JavaScript processes. Works in a page
 // and in Node. The page has to be cross-origin isolated: web/serve.mjs sends the
 // headers for that.
+import { ioError } from "./mount.mjs";
 import * as P from "./protocol.mjs";
 import { startWorker } from "./platform.mjs";
 
@@ -19,10 +20,11 @@ export class Machine {
    * @param {WebAssembly.Module} o.wasm
    * @param {{firmware, kernel, initrd}} o.images bytes
    * @param {{name, size, read}[]} [o.disks] read-only disks: see web/disk.mjs
+   * @param {{tag, request}[]} [o.mounts] file systems: see web/mount.mjs
    * @param {(data: Uint8Array) => void} o.onConsole
    * @param {(why: {code?, error?, steps?, ms?, busy?}) => void} o.onStop
    */
-  constructor({ wasm, images, disks = [], args = "", ramMiB = 128, onConsole, onStop, onSpawn = () => {} }) {
+  constructor({ wasm, images, disks = [], mounts = [], args = "", ramMiB = 128, onConsole, onStop, onSpawn = () => {} }) {
     let over = false;
     const done = (why) => {
       if (over) return;
@@ -37,11 +39,12 @@ export class Machine {
         else if (m.type === "spawn") onSpawn(), this.#spawn(m);
         else if (m.type === "exit") this.#exit(m.id);
         else if (m.type === "disk") this.#read(disks, m);
+        else if (m.type === "mount") this.#request(mounts, m);
         else if (m.type === "stopped") done(m);
       },
       (error) => done({ error: String(error?.stack ?? error) }),
     );
-    this.#worker.postMessage({ type: "boot", wasm, images, ramMiB, disks: disks.map(({ name, size }) => ({ name, size })), sab: this.#control, args: `${BOOTARGS} ${args}`.trim() });
+    this.#worker.postMessage({ type: "boot", wasm, images, ramMiB, disks: disks.map(({ name, size }) => ({ name, size })), mounts: mounts.map((m) => m.tag), sab: this.#control, args: `${BOOTARGS} ${args}`.trim() });
     this.#spare = this.#proc();
   }
 
@@ -75,6 +78,12 @@ export class Machine {
   async #read(disks, { disk, id, offset, length }) {
     const data = await disks[disk].read(offset, length).catch((e) => (console.error(`jarvis: ${disks[disk].name}:`, e), new Uint8Array()));
     this.#post({ type: "disk", disk, id, data });
+  }
+
+  /** Passes on a 9P message. */
+  async #request(mounts, { mount, id, message }) {
+    const answer = await mounts[mount].request(message).catch((e) => (console.error(`jarvis: ${mounts[mount].tag}:`, e), ioError(message)));
+    this.#post({ type: "mount", mount, id, answer });
   }
 
   #proc() {
