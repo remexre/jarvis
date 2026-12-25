@@ -32,7 +32,8 @@ JavaScript processes yet.
 
 Rust 1.82 or later, and Node 18 or later for the wasm runners.
 
-With Nix, `nix-shell` gives a shell with everything below, no rustup needed.
+With Nix, `nix-shell` gives a shell with everything below but Sail, no rustup
+needed. `nix-shell --arg sail true` adds what `build-sail.sh` needs.
 There is no flake: this repository uses SHA-256 object names, and flakes in Nix
 2.36 and Lix 2.95 cannot open such a checkout. `nix develop -f shell.nix` works.
 
