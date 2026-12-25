@@ -17,6 +17,10 @@ browser or under Node, JavaScript programs run as processes.
   ABI, what we changed, and what is untested
 - [docs/js-processes.md](docs/js-processes.md): JavaScript processes: how they
   work, what a program can call, and what they cost
+- [docs/terminal.md](docs/terminal.md): Ghostty in the page, its font, and the
+  guest's console
+- [docs/embedding.md](docs/embedding.md): jarvis in a page of your own, and how the
+  page offers its programs files and commands
 
 ## Layout
 
@@ -29,7 +33,7 @@ browser or under Node, JavaScript programs run as processes.
 | `guest/` | bare-metal test programs |
 | `linux/` | kernel and BusyBox configs, `/init`, and a self-test to run in the guest |
 | `linux/cheri/` | patches, config and tests for the CHERI kernel |
-| `linux/js/` | the guest's half of JavaScript processes: a driver, `/bin/js`, examples and tests |
+| `linux/js/` | the guest's half of JavaScript processes and of `/page`: drivers, `/bin/js`, `/bin/page`, examples and tests |
 | `flake.nix`, `nix/` | the shell, and a [Nix package](#nix-packages) for each piece; `default.nix` and `shell.nix` are the same without flakes |
 
 ## Build and test
@@ -82,13 +86,18 @@ does not expect, with the capability registers and the last jumps.
 JavaScript processes, once CHERI Linux and the wasm module are built:
 
 ```sh
+scripts/build-terminal.sh         # Ghostty and Iosevka, for the page
 node web/serve.mjs                # then open the address it prints
 node web/run-js.mjs               # the same under Node, in the terminal
 scripts/check-js.sh               # the tests, under Node
 scripts/check-js.sh firefox       # and in Firefox; needs geckodriver
+scripts/check-page.sh             # the same for what the page offers its programs
+scripts/check-page.sh firefox     # and for the demo
+scripts/check-terminal.sh         # the page's terminal, in Firefox
 ```
 
 In the guest, try `hello.js`, or write a file that starts with `#!/bin/js`.
+`/demo.html` at the same address is a page that shell commands read and change.
 
 Against the Sail model (the first build takes about ten minutes):
 
@@ -131,20 +140,23 @@ packages.
 | Package | What | Built from |
 |---|---|---|
 | `cheri-llvm` | clang, lld and binutils with RVY. **Slow: over an hour on 4 cores** | `linux/cheri/llvm.patch` |
-| `cheri-firmware`, `cheri-kernel` | OpenSBI; the purecap kernel with the `/dev/js` driver | their patches and configs |
+| `cheri-firmware`, `cheri-kernel` | OpenSBI; the purecap kernel with the drivers of `/dev/js` and `/page` | their patches and configs |
 | `cheri-sysroot` | purecap musl, headers and builtins, and a `cc` for guest programs | `linux/cheri/{musl,linux}.patch` |
 | `cheri-busybox`, `js-stub` | BusyBox; `/bin/js` | `linux/busybox.config`; `linux/js/js.c` |
 | `cheri-rootfs` | those, with the tests and examples, as an initramfs | `linux/{cheri,js}/` |
 | `cheri-images` | firmware, kernel and initramfs, for `--dir` | |
 | `linux-firmware`, `linux-kernel`, `linux-sysroot`, `linux-busybox`, `linux-rootfs`, `linux-images` | the same for the stock kernel, with nixpkgs' clang | |
 | `jarvis-run`, `jarvis-wasm`, `jarvis-cosim` | the native runner, the wasm module, the comparison with Sail | `crates/core` and their own crate |
-| `jarvis-web` | the page and its server | `web/`, `jarvis-wasm`, `cheri-images` |
+| `jarvis-terminal` | Ghostty and Iosevka, for the page | pinned sources and `scripts/{build-terminal.sh,split-font.py}` |
+| `jarvis-web` | the page and its server | `web/`, `jarvis-wasm`, `jarvis-terminal`, `cheri-images` |
 | `guest-programs` | the bare-metal programs | `guest/` |
 | `sail-stock`, `sail-profile`, `sail-purecap` | the Sail models. Slow: ten minutes each, x86-64 only | `crates/cosim/sail/` |
 
 The checks are `rust` (`cargo test`), `guest`, `linux` and `cheri` (each kernel
 booted natively and in wasm, by `scripts/check-linux.sh`), `js` and `js-firefox`
-(`scripts/check-js.sh`), and `sail` (5000 random programs in lockstep).
+(`scripts/check-js.sh`), `page` and `page-firefox` (`scripts/check-page.sh`),
+`terminal-firefox` (`scripts/check-terminal.sh`), and `sail` (5000 random programs in
+lockstep).
 
 In CI:
 
@@ -173,6 +185,7 @@ are not compared: change both.
 | `0x1000_0000` | 16550A serial port, PLIC source 10; byte access only |
 | `0x1001_0000` | power off, with an exit code; reads as all ones |
 | `0x1002_0000` | JavaScript port, PLIC source 11, if the host has one; word access only |
+| `0x1004_0000` | virtio console, PLIC source 12, in the page and under `web/run-js.mjs` |
 | `0x8000_0000` | RAM, and the reset pc |
 
 `crates/core/src/fdt.rs` writes the device tree. `mtime` runs at 10 MHz, and

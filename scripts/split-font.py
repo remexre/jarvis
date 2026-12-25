@@ -76,13 +76,13 @@ def split(src, out, face):
     """Writes the pieces of a face, and returns their CSS."""
     weight, style = FACES[face]
     # Once without what no piece keeps, which is most of the work.
-    font = TTFont(src / f"IosevkaTerm-{face}.woff2")
+    font = TTFont(src / f"IosevkaTerm-{face}.woff2", recalcTimestamp=False)
     small = BytesIO()
     cut(font, font.getBestCmap()).save(small)
     css = []
     for name, chars in pieces(TTFont(small).getBestCmap()).items():
         file = f"iosevka-term-{face.lower()}-{name}.woff2"
-        piece = cut(TTFont(small), chars)
+        piece = cut(TTFont(small, recalcTimestamp=False), chars)
         piece.flavor = "woff2"
         piece.save(out / file)
         css.append(

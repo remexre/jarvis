@@ -1,0 +1,47 @@
+// jarvis in a page of your own. docs/embedding.md is the manual.
+import { splitDisks } from "./disk.mjs";
+import { Machine } from "./host.mjs";
+
+export { Machine };
+export { command, events, feed, file, object, value } from "./page.mjs";
+
+/**
+ * Fetches CHERI Linux and boots it. Returns the Machine when it starts to run.
+ *
+ * @param {object} [o] whatever Machine takes, except `wasm`, and
+ * @param {string | URL} [o.images] the directory with jarvis_wasm.wasm, fw_dynamic.bin,
+ *   Image, rootfs.cpio and maybe disks/, relative to the page
+ * @param {{write(bytes: Uint8Array), onData(f: (data: string | Uint8Array) => void)}} [o.terminal]
+ *   the console: anything with these two methods, or nothing for none. If it also has
+ *   a `size` of { cols, rows } and onResize(f), the guest knows its size
+ */
+export async function boot({ images = "images", terminal, onConsole, disks, ...rest } = {}) {
+  if (!globalThis.crossOriginIsolated)
+    throw new Error("jarvis needs shared memory, so its page has to be cross-origin isolated: see docs/embedding.md");
+  const base = new URL(`${images}`.replace(/\/?$/, "/"), document.baseURI);
+  const get = async (name) => {
+    const r = await fetch(new URL(name, base));
+    if (!r.ok) throw new Error(`${r.url}: ${r.status}`);
+    return r;
+  };
+  const bytes = async (name) => new Uint8Array(await (await get(name)).arrayBuffer());
+  const [wasm, firmware, kernel, initrd, found] = await Promise.all([
+    bytes("jarvis_wasm.wasm").then((b) => WebAssembly.compile(b)),
+    ...["fw_dynamic.bin", "Image", "rootfs.cpio"].map(bytes),
+    disks ?? splitDisks(new URL("disks", base).href),
+  ]);
+  const machine = new Machine({
+    size: terminal?.size,
+    ...rest,
+    wasm,
+    images: { firmware, kernel, initrd },
+    disks: found,
+    onConsole(data) {
+      terminal?.write(data);
+      onConsole?.(data);
+    },
+  });
+  terminal?.onData((data) => machine.type(data));
+  terminal?.onResize?.((size) => machine.resize(size));
+  return machine;
+}

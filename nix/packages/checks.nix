@@ -33,6 +33,8 @@ let
     ../../web/run-linux.mjs
   ];
   js = [ ../../scripts/check-js.sh ../../web ];
+  terminal = [ ../../scripts/check-terminal.sh ../../web ];
+  page = [ ../../scripts/check-page.sh ../../linux/js/demo.txt ../../web ];
 in
 {
   # cargo test, for all of the workspace.
@@ -83,6 +85,38 @@ in
     export HOME=$PWD FIREFOX=${lib.getExe firefox-unwrapped} TIMEOUT=1800
     bash scripts/check-js.sh firefox
     cp target/cheri/js-*.txt $out/
+  '';
+
+  # Files and commands of the page, and in Firefox the demo.
+  page = check "page" { files = page; native = false; dir = "cheri"; images = cheri-images; } ''
+    bash scripts/check-page.sh
+    cp target/cheri/page-*.txt $out/
+  '';
+  page-firefox = check "page-firefox" {
+    files = page;
+    native = false;
+    dir = "cheri";
+    images = cheri-images;
+    inputs = [ geckodriver ];
+  } ''
+    ln -s ${jarvis-terminal} target/terminal
+    export HOME=$PWD FIREFOX=${lib.getExe firefox-unwrapped} TIMEOUT=1800
+    bash scripts/check-page.sh firefox
+    cp target/cheri/page-*.txt $out/
+  '';
+
+  # Keys, mouse and clipboard in the page's terminal.
+  terminal-firefox = check "terminal-firefox" {
+    files = terminal;
+    native = false;
+    dir = "cheri";
+    images = cheri-images;
+    inputs = [ geckodriver ];
+  } ''
+    ln -s ${jarvis-terminal} target/terminal
+    export HOME=$PWD FIREFOX=${lib.getExe firefox-unwrapped}
+    bash scripts/check-terminal.sh --shots $out
+    cp target/cheri/terminal.txt $out/
   '';
 } // lib.optionalAttrs (sail-stock != null) {
   # Random programs in lockstep with the unmodified Sail model.

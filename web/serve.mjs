@@ -2,7 +2,7 @@
 //   node web/serve.mjs [--port 8000] [--dir target/cheri] [--terminal target/terminal]
 // with the two headers that let a page use shared memory.
 import { createServer } from "node:http";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 
 const { values: o } = parseArgs({
@@ -14,8 +14,8 @@ const { values: o } = parseArgs({
 });
 const here = (f) => new URL(f, import.meta.url);
 const files = new Map([["/", [here("index.html"), "text/html"]]]);
-for (const f of ["index.html", "disk.mjs", "host.mjs", "machine.mjs", "proc.mjs", "sys.mjs", "numbers.mjs", "protocol.mjs", "platform.mjs", "jarvis.mjs", "term.mjs"])
-  files.set(`/${f}`, [here(f), f.endsWith("html") ? "text/html" : "text/javascript"]);
+for (const f of await readdir(here(".")))
+  if (/\.(mjs|html)$/.test(f)) files.set(`/${f}`, [here(f), f.endsWith("html") ? "text/html" : "text/javascript"]);
 for (const f of ["fw_dynamic.bin", "Image", "rootfs.cpio"]) files.set(`/images/${f}`, [`${o.dir}/${f}`, "application/octet-stream"]);
 files.set("/images/jarvis_wasm.wasm", [here("../target/wasm32-unknown-unknown/release/jarvis_wasm.wasm"), "application/wasm"]);
 

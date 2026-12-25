@@ -195,7 +195,8 @@ jarvis itself needed one change: its device tree now says `y` and `zyhybrid`.
 
 The kernel also has `linux/js/linux.patch`, a driver for
 [JavaScript processes](js-processes.md). It does nothing in the runs below, which
-have no host for them.
+have no host for them. `linux/js/hvc.patch` makes the console that the page's
+[terminal](terminal.md) uses cheaper; the runs below use the serial port.
 
 ## Results, 2026-12-25
 

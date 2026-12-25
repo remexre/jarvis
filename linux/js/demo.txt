@@ -1,0 +1,24 @@
+cat /page/title
+echo 'Hello from the shell' > /page/title
+js: document.title + "/" + title.textContent
+echo purple > /page/hue; echo status $?; echo 300 > /page/hue; cat /page/hue
+js: document.documentElement.style.getPropertyValue("--hue")
+js: note.value = "typed by hand"
+tr a-z A-Z < /page/note | tee /page/note
+js: note.value
+printf '3 three\n1 one\n' | bars
+js: bars.textContent
+echo nonsense | bars; echo status $?
+ask 'Go on?' && echo went on
+now: ask.open + ask.firstChild.textContent
+now: ask.querySelector("[value=yes]").click()
+ask 'And again?' || echo stayed
+now: ask.querySelector("[value=no]").click()
+ask 'Never mind'
+now: ask.open
+^C
+js: ask.open
+cat /page/clicks
+now: hue.click()
+now: note.click()
+^C

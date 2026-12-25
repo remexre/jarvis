@@ -6,8 +6,8 @@
 #                                  (about an hour on 4 cores)
 #   target/cheri/fw_dynamic.bin    OpenSBI 1.7 + linux/cheri/opensbi.patch
 #   target/cheri/Image             CHERI Linux 7.1 + linux/cheri/linux.patch
-#                                  and linux/js/linux.patch, the driver of /dev/js,
-#                                  and linux/js/hvc.patch, a cheaper console
+#                                  and linux/js/linux.patch, the drivers of /dev/js
+#                                  and /page, and linux/js/hvc.patch, a cheaper console
 #   target/cheri/rootfs.cpio       BusyBox, linux/cheri/abitest.c, linux/selftest.c and
 #                                  linux/js, on musl + linux/cheri/musl.patch
 #
@@ -179,7 +179,7 @@ rootfs() {
   quiet rootfs "${mk[@]}" -j"$jobs" busybox
   cp "$OUT/bb/busybox" "$OUT/"
   local p
-  for p in linux/selftest.c linux/cheri/{abitest,layout}.c linux/js/{js,replay,bench}.c; do
+  for p in linux/selftest.c linux/cheri/{abitest,layout}.c linux/js/{js,page,replay,bench}.c; do
     quiet rootfs "$OUT/sysroot/cc" -O2 -Wall -Wno-cheri-capability-misuse -o "$OUT/$(basename "$p" .c)" "$p"
   done
   cc -O2 -o "$OUT/gen_init_cpio" "$src/linux/usr/gen_init_cpio.c"

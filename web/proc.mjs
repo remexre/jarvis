@@ -1,6 +1,6 @@
 // The worker of one JavaScript process. It waits to be given a process, reads
 // the program through that process's own system calls, runs it and exits.
-import { connect } from "./sys.mjs";
+import { connect, given } from "./sys.mjs";
 import { isNode, onParentMessage } from "./platform.mjs";
 
 let sys;
@@ -29,7 +29,10 @@ function fail(e) {
   }
 }
 
-onParentMessage(async ({ sab, control }) => {
+onParentMessage(async (m) => {
+  if (m.type === "given") return given(m);
+  if (m.type !== "start") return;
+  const { sab, control } = m;
   sys = connect(sab, control);
   if (isNode) process.on("uncaughtException", fail);
   else {

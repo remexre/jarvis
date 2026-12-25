@@ -1,9 +1,13 @@
 file /bin/js ${OUT}/js 0755 0 0
+file /bin/page ${OUT}/page 0755 0 0
 file /bin/replay ${OUT}/replay 0755 0 0
 file /bin/hello.js linux/js/hello.js 0755 0 0
 file /bin/wc.js linux/js/wc.js 0755 0 0
+file /bin/life.js linux/js/life.js 0755 0 0
 file /bin/jstest.js linux/js/jstest.js 0755 0 0
 file /bin/replay.js linux/js/replay.js 0755 0 0
 file /bin/jsbench.js linux/js/jsbench.js 0755 0 0
 file /bin/jscheck linux/js/check.sh 0755 0 0
+file /bin/pagecheck linux/js/pagecheck.sh 0755 0 0
+file /bin/pagetest.js linux/js/pagetest.js 0755 0 0
 file /bin/jsbench ${OUT}/bench 0755 0 0
