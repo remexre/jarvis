@@ -10,32 +10,21 @@
 <div id="status">loading</div>
 <pre id="screen"></pre>
 <script type="module">
-  import { splitDisks } from "./disk.mjs";
-  import { Machine } from "./host.mjs";
+  import { boot } from "./embed.mjs";
   import { Terminal } from "./term.mjs";
 
   const status = (s) => (document.getElementById("status").textContent = s);
-  const get = async (url) => {
-    const r = await fetch(url);
-    if (!r.ok) throw new Error(`${url}: ${r.status}. Has it been built?`);
-    return new Uint8Array(await r.arrayBuffer());
-  };
   try {
-    if (!crossOriginIsolated) throw new Error("this page is not cross-origin isolated. Use web/serve.mjs");
-    const [wasm, firmware, kernel, initrd, disks] = await Promise.all([
-      ...["jarvis_wasm.wasm", "fw_dynamic.bin", "Image", "rootfs.cpio"].map((f) => get(`images/${f}`)), splitDisks("images/disks")]);
     const query = new URLSearchParams(location.search);
-    let machine;
-    const term = new Terminal(document.getElementById("screen"), (b) => machine.type(b));
-    machine = new Machine({
-      wasm: await WebAssembly.compile(wasm),
-      images: { firmware, kernel, initrd },
-      disks,
+    const term = new Terminal(document.getElementById("screen"));
+    const machine = await boot({
+      terminal: term,
       ramMiB: Number(query.get("ram") ?? 128),
       args: query.get("append") ?? "",
-      onConsole: (b) => term.write(b),
       onStop: (why) => status(why.error ?? `stopped with code ${why.code}`),
     });
+    // For scripts/check-page.sh.
+    if (query.get("page") === "test") (await import("./pagetest.mjs")).offer(machine);
     Object.assign(globalThis, { machine, term });
     status("running");
     document.getElementById("screen").focus();

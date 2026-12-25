@@ -8,6 +8,8 @@ import { startWorker } from "./platform.mjs";
 export const BOOTARGS = "console=ttyS0 earlycon=sbi panic=-1";
 
 export class Machine {
+  /** Resolves when the machine has stopped, to { code } or { error }, and more. */
+  stopped;
   #control = new SharedArrayBuffer(P.CONTROL_BYTES);
   #words = new Int32Array(this.#control);
   #worker;
@@ -15,29 +17,34 @@ export class Machine {
   #procs = new Map();
   #spare;
   #page;
+  #done;
 
   /**
    * @param {object} o
    * @param {WebAssembly.Module} o.wasm
    * @param {{firmware, kernel, initrd}} o.images bytes
    * @param {{name, size, read}[]} [o.disks] read-only disks: see web/disk.mjs
-   * @param {(data: Uint8Array) => void} o.onConsole
-   * @param {(why: {code?, error?, steps?, ms?, busy?}) => void} o.onStop
-   * @param {object} o.page what the page offers to programs, for expose()
-   * @param {(error, path: string) => void} o.onPageError an error in a function of
+   * @param {(data: Uint8Array) => void} [o.onConsole]
+   * @param {(why: {code?, error?, steps?, ms?, busy?}) => void} [o.onStop]
+   * @param {object} [o.page] what the page offers to programs, for expose()
+   * @param {(error, path: string) => void} [o.onPageError] an error in a function of
    *   a file, of which the program sees only a number. Goes to the browser's console
    *   if left out.
    */
-  constructor({ wasm, images, disks = [], args = "", ramMiB = 128, onConsole, onStop, onSpawn = () => {}, page = {}, onPageError }) {
+  constructor({ wasm, images, disks = [], args = "", ramMiB = 128, onConsole = () => {}, onStop = () => {}, onSpawn = () => {}, page = {}, onPageError }) {
     this.#page = new PageServer((m) => this.#post(m), onPageError);
     this.expose(page);
     let over = false;
+    let stopped;
+    this.stopped = new Promise((f) => (stopped = f));
     const done = (why) => {
       if (over) return;
       over = true;
       this.terminate();
       onStop(why);
+      stopped(why);
     };
+    this.#done = done;
     this.#worker = startWorker(
       new URL("./machine.mjs", import.meta.url),
       (m) => {
@@ -60,14 +67,16 @@ export class Machine {
     Atomics.add(this.#words, P.BELL, 1);
     Atomics.notify(this.#words, P.BELL);
   }
-  /** Console input. */
+  /** Console input, bytes or text. */
   type(data) {
+    if (typeof data === "string") data = new TextEncoder().encode(data);
     this.#post({ type: "type", data });
   }
+  /** Pulls the plug. `stopped` resolves when it has. */
   stop() {
     this.#post({ type: "stop" });
   }
-  /** Ends everything at once. */
+  /** Ends everything at once, whether or not the machine still answers. */
   terminate() {
     this.#page.end();
     this.#worker.terminate();
@@ -75,6 +84,7 @@ export class Machine {
     this.#spare = undefined;
     for (const p of this.#procs.values()) p.life.abort(), p.worker.terminate();
     this.#procs.clear();
+    this.#done({});
   }
   /**
    * Offers something to programs: `expose(path, thing)`, or `expose({ name: thing,

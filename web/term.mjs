@@ -5,7 +5,7 @@ const COLORS = ["#444", "#c33", "#2a2", "#a80", "#36c", "#a3a", "#088", "#aaa"];
 
 export class Terminal {
   #el;
-  #send;
+  #send = () => {};
   #rows;
   #cols;
   #lines = []; // scrolled off
@@ -24,8 +24,8 @@ export class Terminal {
   /** All text ever written, for tests. */
   log = "";
 
-  constructor(el, send, { rows = 24, cols = 80 } = {}) {
-    [this.#el, this.#send, this.#rows, this.#cols] = [el, send, rows, cols];
+  constructor(el, { rows = 24, cols = 80 } = {}) {
+    [this.#el, this.#rows, this.#cols] = [el, rows, cols];
     this.#bottom = rows - 1;
     this.#screen = Array.from({ length: rows }, () => this.#blank());
     el.tabIndex = 0;
@@ -35,6 +35,11 @@ export class Terminal {
       this.#send(new TextEncoder().encode(e.clipboardData.getData("text").replace(/\r?\n/g, "\r")));
       e.preventDefault();
     });
+  }
+
+  /** What is typed goes to `f`, as bytes. */
+  onData(f) {
+    this.#send = f;
   }
 
   #blank() {

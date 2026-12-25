@@ -1,5 +1,6 @@
 // Boots the page in a real Firefox and types at it, by WebDriver:
-//   node web/browser.mjs FILE [--dir target/cheri] [--shot PNG] [--timeout SECONDS]
+//   node web/browser.mjs FILE [--dir target/cheri] [--path /?QUERY] [--shot PNG]
+//                        [--timeout SECONDS]
 // types the lines of FILE, one at each shell prompt, and prints the console. A line
 // like ^C is pressed half a second after the one before it, prompt or not.
 // Needs geckodriver on PATH, and Firefox where it looks for it, or in $FIREFOX.
@@ -11,6 +12,7 @@ const { values: o, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     dir: { type: "string", default: "target/cheri" },
+    path: { type: "string", default: "/" },
     shot: { type: "string" },
     timeout: { type: "string", default: "60" },
   },
@@ -60,7 +62,7 @@ try {
   const s = await wd("POST", "/session", { capabilities: { alwaysMatch: { browserName: "firefox", "moz:firefoxOptions": options } } });
   session = `/session/${s.sessionId}`;
   const t0 = performance.now();
-  await wd("POST", `${session}/url`, { url: url.replace("localhost", "127.0.0.1") });
+  await wd("POST", `${session}/url`, { url: new URL(o.path, url.replace("localhost", "127.0.0.1")).href });
   const end = Date.now() + 1000 * Number(o.timeout);
   let at = 0; // how much of the console has been seen
   let ready;
