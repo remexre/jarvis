@@ -22,6 +22,7 @@ unpack() {
   case $name in
     make) no_doc make/doc; touch "$src/make/doc/make.1" ;;
     gawk) no_doc gawk/doc; no_doc gawk/awklib ;;
+    gmp) no_doc gmp/doc ;;
   esac
   echo "$sum" >"$src/$name/.ok"
 }

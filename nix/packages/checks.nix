@@ -83,6 +83,28 @@ in
     cp target/cheri/sets-*.txt $out/
   '';
 
+  # gdb, natively and in Firefox.
+  gdb = check "gdb" {
+    files = [ ../../scripts/check-gdb.sh ];
+    dir = "cheri";
+    images = cheri-images;
+  } ''
+    bash scripts/check-gdb.sh
+    cp target/cheri/gdb-*.txt $out/
+  '';
+  gdb-firefox = check "gdb-firefox" {
+    files = [ ../../scripts/check-gdb.sh ../../web ];
+    native = false;
+    dir = "cheri";
+    images = cheri-images;
+    inputs = [ geckodriver ];
+  } ''
+    ln -s ${jarvis-terminal} target/terminal
+    export HOME=$PWD FIREFOX=${lib.getExe firefox-unwrapped} TIMEOUT=1800
+    bash scripts/check-gdb.sh firefox
+    cp target/cheri/gdb-*.txt $out/
+  '';
+
   # Directories of the host.
   files = check "files" { inherit files; dir = "cheri"; images = cheri-images; } ''
     bash scripts/check-files.sh

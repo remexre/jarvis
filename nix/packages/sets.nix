@@ -1,8 +1,9 @@
 # The sets of programs on read-only disks. Each piece is a step of
 # scripts/build-sets.sh, which has the versions, the flags and the reasons.
 {
-  lib, stdenv, runCommand, fetchurl, cmake, ninja, python3, erofs-utils, nodejs-slim,
-  llvm, sysroot, llvm-source,
+  lib, stdenv, runCommand, fetchurl, applyPatches, bison, flex, cmake, ninja, python3,
+  erofs-utils, nodejs-slim,
+  llvm, sysroot, llvm-source, gdb-source,
 }:
 
 let
@@ -41,6 +42,10 @@ let
     installPhase = install;
   } // attrs);
 
+  link-tarballs = ''
+    for f in ${toString tarballs}; do ln -s $f "$OUT/dl/''${f#*-}"; done
+  '';
+
   # What the guest runs differs from the cross compiler by linux/sets/llvm.patch.
   guest-llvm-source = runCommand "guest-llvm-source" { } ''
     cp -r ${llvm-source} $out
@@ -67,15 +72,38 @@ let
 in
 rec {
   # bash, coreutils, make and so on, and ncurses for programs of one's own.
-  guest-base = step "base" [ ../../linux/sets/sources.list ../../linux/sets/rawmemchr.c ] { } ''
-    for f in ${toString tarballs}; do ln -s $f "$OUT/dl/''${f#*-}"; done
-  '' ''
+  guest-base = step "base" [ ../../linux/sets/sources.list ../../linux/sets/rawmemchr.c ] { } link-tarballs ''
     mkdir $out
     cp -r $OUT/sets/base $out/set
     cp -r $OUT/sets-build/ncurses/root $out/ncurses
   '';
   # The C++ libraries, and `c++` beside the sysroot's `cc`.
   cheri-cxx = step "cxx" [ ] { LLVM_GUEST = guest-llvm-source; } "export CXX_PREFIX=$out" "true";
+  # gdb that runs in the guest, and a program to try it on.
+  guest-gdb = step "gdb" [
+    ../../linux/sets/base.sh
+    ../../linux/sets/gdb.patch
+    ../../linux/sets/rawmemchr.c
+    ../../linux/sets/sources.list
+    ../../linux/gdb/check.sh
+    ../../linux/gdb/list.c
+    ../../linux/gdb/ptracetest.c
+  ] {
+    GDB_SOURCE = applyPatches {
+      name = "guest-gdb-source";
+      src = gdb-source;
+      patches = [ ../../linux/sets/gdb.patch ];
+    };
+    nativeBuildInputs = [ bison flex ];
+  } ''
+    ${link-tarballs}
+    ln -s ${cheri-cxx} $OUT/cxx
+    mkdir $OUT/sets-build/ncurses
+    ln -s ${guest-base}/ncurses $OUT/sets-build/ncurses/root
+  '' ''
+    mkdir $out
+    cp -r $OUT/sets/gdb $out/set
+  '';
   # clang and lld that run in the guest. As much work as cheri-llvm.
   guest-llvm = step "compiler" [ ] {
     LLVM_GUEST = guest-llvm-source;
@@ -97,9 +125,10 @@ rec {
   # Images of them, whole and in the pieces that a page fetches.
   cheri-disks = step "disks" [ ../../scripts/split-disks.mjs ] {
     nativeBuildInputs = [ erofs-utils nodejs-slim ];
-    SETS = "base";
+    SETS = "base gdb";
   } ''
     mkdir $OUT/sets
     ln -s ${guest-base}/set $OUT/sets/base
+    ln -s ${guest-gdb}/set $OUT/sets/gdb
   '' "cp -r $OUT/disks $out";
 }

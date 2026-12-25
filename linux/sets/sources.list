@@ -9,3 +9,5 @@ sed 6e226b732e1cd739464ad6862bd1a1aba42d7982922da7a53519631d24975181 main/s/sed/
 grep 1db2aedde89d0dea42b16d9528f894c8d15dae4e190b59aecc78f5a951276eab main/g/grep/grep_3.11.orig.tar.xz
 gawk 2337a0283b180ec1b9c727973a34781c6478b3ae9bcbdcca0a4dc49861d75a65 main/g/gawk/gawk_5.2.1.orig.tar.xz
 less 6aadf54be8bf57d0e2999a3c5d67b1de63808bb90deb8f77b028eafae3a08e10 main/l/less/less_590.orig.tar.gz
+gmp bd2966e6d277f79328e894a5a9f3ba3fbf2ed2be81def5f48623e30c23fb1572 main/g/gmp/gmp_6.3.0+dfsg.orig.tar.xz
+mpfr 277807353a6726978996945af13e52829e3abd7a9a5b7fb2793894e18f1fcbb2 main/m/mpfr4/mpfr4_4.2.1.orig.tar.xz

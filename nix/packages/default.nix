@@ -156,6 +156,7 @@ let
       llvm = cheri-llvm;
       sysroot = cheri-sysroot;
       llvm-source = sources.guest-llvm;
+      gdb-source = sources.guest-gdb;
     };
     cheri-program = program cheri-sysroot "-Wno-cheri-capability-misuse";
   };

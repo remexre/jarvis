@@ -63,6 +63,15 @@ in
     "sha256-/BjlLEzF4TXyXWvb4KMgAZlYznIF6TPWM8D1h5wj7Cg=" { };
   cheri-busybox = build-cheri "busybox" "33383d196512cb40d8fe4a3bda8793651b5647dc"
     "sha256-X/x5aljU+OGiu4vrqef9GKtM6dEtQBATRRho+SAlg5o=" { };
+  # gdb without the rest of binutils, for the guest.
+  guest-gdb = cheri ../../linux/sets/gdb.sh "gdb" "84174c23d9efe48e69c7aefb2b0c9a3250ceec4b"
+    "sha256-exCE+EOecYn/TaJF/XyEZecYcaA00NphwUX71RJ+SQI="
+    {
+      postFetch = ''
+        cd $out
+        rm -r binutils elfcpp gas gold gprof gprofng ld sim {bfd,gdb}/po {gdb,libctf,libiberty}/testsuite
+      '';
+    };
   sail-riscv = cheri ../../scripts/build-sail.sh "sail-riscv" "f76bb1985d22a779e1131002617d06ddb9cbee3b"
     "sha256-hwHoNaw9vxJy193n97vSXvikKYcGhY8clNfuAzDPIwg=" { };
 

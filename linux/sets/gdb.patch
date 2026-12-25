@@ -1,0 +1,462 @@
+gdb for 32-bit RISC-V Y, on top of the CHERI Alliance's, which had been used on 64 bits.
+docs/debugging.md says what does not work.
+
+- Registers: an integer register is the address of a capability register, tags of what is
+  written were stored upside down, and writing $pc did not reach the program.
+- Calling functions: a return address and arguments that are capabilities.
+- Prologues and single steps: loads, stores, moves and atomics of capabilities.
+- Disassembly: `sy` had its offset wrong; atomics and 16-bit `ly` and `sy` were missing.
+- Linux: signal frames, PTRACE_POKECAP, and a kernel without floating point.
+- Building it with clang for a 32-bit machine.
+
+diff --git a/gdb/cheri-compressed-cap/cheri_compressed_cap_macros.h b/gdb/cheri-compressed-cap/cheri_compressed_cap_macros.h
+index dc8004c977..78a76b9510 100644
+--- a/gdb/cheri-compressed-cap/cheri_compressed_cap_macros.h
++++ b/gdb/cheri-compressed-cap/cheri_compressed_cap_macros.h
+@@ -88,18 +88,18 @@
+     _CC_N(FIELD_##name##_MAX_VALUE) = _CC_N(FIELD_##name##_MASK_NOT_SHIFTED)
+ 
+ #define _CC_ENCODE_FIELD(value, name)                                                                                  \
+-    ((uint64_t)((value)&_CC_N(FIELD_##name##_MAX_VALUE)) << _CC_N(FIELD_##name##_START))
++    ((uint64_t)((uint64_t)(value)&_CC_N(FIELD_##name##_MAX_VALUE)) << _CC_N(FIELD_##name##_START))
+ 
+ #define _CC_EXTRACT_FIELD(value, name) _cc_N(getbits)((value), _CC_N(FIELD_##name##_START), _CC_N(FIELD_##name##_SIZE))
+ 
+ #define _CC_ENCODE_EBT_FIELD(value, name)                                                                              \
+-    ((uint64_t)((value)&_CC_N(FIELD_##name##_MAX_VALUE)) << (_CC_N(FIELD_##name##_START) + _CC_N(FIELD_EBT_START)))
++    ((uint64_t)((uint64_t)(value)&_CC_N(FIELD_##name##_MAX_VALUE)) << (_CC_N(FIELD_##name##_START) + _CC_N(FIELD_EBT_START)))
+ 
+ #define _CC_SPECIAL_OTYPE(name, val)                                                                                   \
+     _CC_N(name) = (_CC_N(SPECIAL_OTYPE_VAL)(val)), _CC_N(name##_SIGNED) = (_CC_N(SPECIAL_OTYPE_VAL_SIGNED)(val))
+ 
+ #ifdef __cplusplus
+-template <size_t a, size_t b> static constexpr bool check_same() {
++template <unsigned long long a, unsigned long long b> static constexpr bool check_same() {
+     static_assert(a == b, "");
+     return true;
+ }
+diff --git a/gdb/nat/riscv-linux-tdesc.c b/gdb/nat/riscv-linux-tdesc.c
+index 95e9a8d060..2c61ce3843 100644
+--- a/gdb/nat/riscv-linux-tdesc.c
++++ b/gdb/nat/riscv-linux-tdesc.c
+@@ -47,6 +47,9 @@ riscv_linux_read_features (int tid)
+   gdb_static_assert(2 * sizeof(unsigned long) == sizeof(void *));
+   features.clen = sizeof(void *);
+   features.xlen = features.clen / 2;
++#ifdef __riscv_y
++  features.y = true;
++#endif
+ #else
+   features.xlen = sizeof(elf_greg_t);
+ #endif
+diff --git a/gdb/regcache.c b/gdb/regcache.c
+index a7aef06a92..f1639cacef 100644
+--- a/gdb/regcache.c
++++ b/gdb/regcache.c
+@@ -946,6 +946,9 @@ regcache::raw_write (int regnum, gdb::array_view<const gdb_byte> src)
+   /* If we have a valid copy of the register, and new value == old
+      value, then don't bother doing the actual store.  */
+   if (get_register_status (regnum) == REG_VALID
++      /* The caller has already set a new tag, so there is nothing to compare
++	 the old one with.  */
++      && !register_has_tag (arch (), regnum)
+       && (memcmp (register_buffer (regnum).data (), src.data (), src.size ())
+ 	  == 0))
+     return;
+diff --git a/gdb/riscv-linux-nat.c b/gdb/riscv-linux-nat.c
+index 8d506ecb0f..a69a091ed6 100644
+--- a/gdb/riscv-linux-nat.c
++++ b/gdb/riscv-linux-nat.c
+@@ -55,6 +55,8 @@ class riscv_linux_nat_target final : public linux_nat_target
+   const struct target_desc *read_description () override;
+ 
+   gdb::byte_vector read_capability (CORE_ADDR addr) override;
++  bool write_capability (CORE_ADDR addr,
++			 gdb::array_view<const gdb_byte> buffer) override;
+ };
+ 
+ static riscv_linux_nat_target the_riscv_linux_nat_target;
+@@ -205,6 +207,20 @@ fill_gregset (const struct regcache *regcache, prgregset_t *gregs, int regnum)
+ #ifdef __CHERI__
+   uint8_t *tags = (uint8_t *)(regp + TAG_IDX);
+ 
++  /* An integer register is the address of a capability register.  Writing
++     one leaves the rest as it is.  The kernel clears the tag if the bounds
++     do not allow the address.  */
++  if (regnum > RISCV_ZERO_REGNUM && regnum <= RISCV_PC_REGNUM)
++    {
++      elf_greg_t *reg = regp + (regnum == RISCV_PC_REGNUM ? PCC_IDX : regnum);
++      ULONGEST addr;
++
++      regcache->raw_collect_integer (regnum, (gdb_byte *) &addr,
++				     sizeof (addr), false);
++      *reg = __builtin_cheri_address_set (*reg, addr);
++      return;
++    }
++
+   if (RISCV_CNULL_REGNUM <= regnum && regnum <= RISCV_PCC_REGNUM)
+     regnum = RISCV_ZERO_REGNUM + (regnum - RISCV_CNULL_REGNUM);
+   off = RISCV_CNULL_REGNUM - RISCV_ZERO_REGNUM;
+@@ -212,9 +228,9 @@ fill_gregset (const struct regcache *regcache, prgregset_t *gregs, int regnum)
+ 
+ #define SET_TAG(IDX, VAL) do { \
+   if (VAL) \
+-    tags[(IDX) / 8] &= ~(1U << ((IDX) % 8)); \
++    tags[(IDX) / 8] |= 1U << ((IDX) % 8); \
+   else \
+-    tags[(IDX) / 8] |= ~(1U << ((IDX) % 8)); \
++    tags[(IDX) / 8] &= ~(1U << ((IDX) % 8)); \
+ } while (0)
+   if (regnum == -1)
+     {
+@@ -229,6 +245,7 @@ fill_gregset (const struct regcache *regcache, prgregset_t *gregs, int regnum)
+ 
+       regcache->raw_collect (RISCV_PC_REGNUM + off, regp + PCC_IDX);
+ #ifdef __CHERI__
++      SET_TAG(PCC_IDX, regcache->raw_collect_tag(RISCV_PC_REGNUM + off));
+       regcache->raw_collect (RISCV_DDC_REGNUM, regp + DDC_IDX);
+       SET_TAG(DDC_IDX, regcache->raw_collect_tag(RISCV_DDC_REGNUM));
+ #endif
+@@ -340,7 +357,7 @@ riscv_linux_nat_target::fetch_registers (struct regcache *regcache, int regnum)
+   if ((regnum >= RISCV_FIRST_FP_REGNUM
+        && regnum <= RISCV_LAST_FP_REGNUM)
+       || (regnum == RISCV_CSR_FCSR_REGNUM)
+-      || (regnum == -1))
++      || (regnum == -1 && riscv_isa_flen (regcache->arch ()) != 0))
+     {
+       struct iovec iov;
+       elf_fpregset_t regs;
+@@ -399,13 +416,21 @@ riscv_linux_nat_target::store_registers (struct regcache *regcache, int regnum)
+ 	  if (ptrace (PTRACE_SETREGSET, tid, NT_PRSTATUS,
+ 		      (PTRACE_TYPE_ARG3) &iov) == -1)
+ 	    perror_with_name (_("Couldn't set registers"));
++#ifdef __CHERI__
++	  /* What the registers hold now: each has two numbers here, and the
++	     kernel may have cleared a tag.  */
++	  if (ptrace (PTRACE_GETREGSET, tid, NT_PRSTATUS,
++		      (PTRACE_TYPE_ARG3) &iov) == -1)
++	    perror_with_name (_("Couldn't get registers"));
++	  supply_gregset_regnum (regcache, &regs, regnum);
++#endif
+ 	}
+     }
+ 
+   if ((regnum >= RISCV_FIRST_FP_REGNUM
+        && regnum <= RISCV_LAST_FP_REGNUM)
+       || (regnum == RISCV_CSR_FCSR_REGNUM)
+-      || (regnum == -1))
++      || (regnum == -1 && riscv_isa_flen (regcache->arch ()) != 0))
+     {
+       struct iovec iov;
+       elf_fpregset_t regs;
+@@ -453,6 +478,24 @@ riscv_linux_nat_target::read_capability (CORE_ADDR addr)
+   return ret;
+ }
+ 
++/* Implement the "write_capability" target_ops method.  */
++
++bool
++riscv_linux_nat_target::write_capability (CORE_ADDR addr,
++					  gdb::array_view<const gdb_byte> buffer)
++{
++  int tid;
++  struct user_cap ucap {};
++
++  if (buffer.size () != 1 + sizeof (ucap.val))
++    return false;
++
++  tid = get_ptrace_pid (inferior_ptid);
++  ucap.tag = buffer[0];
++  memcpy (&ucap.val, buffer.data () + 1, sizeof (ucap.val));
++  return ptrace (PTRACE_POKECAP, tid, addr, (PTRACE_TYPE_ARG3) &ucap) == 0;
++}
++
+ /* Initialize RISC-V Linux native support.  */
+ 
+ void _initialize_riscv_linux_nat ();
+diff --git a/gdb/riscv-linux-tdep.c b/gdb/riscv-linux-tdep.c
+index a8bb053a79..c603e43c1f 100644
+--- a/gdb/riscv-linux-tdep.c
++++ b/gdb/riscv-linux-tdep.c
+@@ -122,6 +122,8 @@ static const struct tramp_frame riscv_linux_sigframe = {
+ 
+ #define SIGFRAME_SIGINFO_SIZE		128
+ #define UCONTEXT_MCONTEXT_OFFSET	176
++/* With 64-bit capabilities, a stack_t is 16 bytes and not 24.  */
++#define UCONTEXT_MCONTEXT_OFFSET_CHERI64	160
+ 
+ static void
+ riscv_linux_sigframe_init (const struct tramp_frame *self,
+@@ -143,7 +145,9 @@ riscv_linux_sigframe_init (const struct tramp_frame *self,
+       cheri = 1;
+     }
+ 
+-  mcontext_base = frame_sp + SIGFRAME_SIGINFO_SIZE + UCONTEXT_MCONTEXT_OFFSET;
++  mcontext_base = (frame_sp + SIGFRAME_SIGINFO_SIZE
++		   + (cheri && xlen == 8 ? UCONTEXT_MCONTEXT_OFFSET_CHERI64
++		      : UCONTEXT_MCONTEXT_OFFSET));
+ 
+   /* Handle the integer registers.  The first one is PC, followed by x1
+      through x31.  */
+diff --git a/gdb/riscv-tdep.c b/gdb/riscv-tdep.c
+index 5da0ea6bdd..7b41531dc8 100644
+--- a/gdb/riscv-tdep.c
++++ b/gdb/riscv-tdep.c
+@@ -57,6 +57,9 @@
+ #include "arch/riscv.h"
+ #include "riscv-ravenscar-thread.h"
+ #include "gdbsupport/gdb-safe-ctype.h"
++#include <assert.h>
++/* What the program holds is printed as it is, right or wrong.  */
++#define cheri_debug_assert(cond) ((void) 0)
+ #include "cheri-compressed-cap/cheri_compressed_cap.h"
+ 
+ /* The stack must be 16-byte aligned.  */
+@@ -1995,6 +1998,10 @@ riscv_insn::decode (struct gdbarch *gdbarch, CORE_ADDR pc)
+ {
+   ULONGEST ival;
+ 
++  int xlen = riscv_isa_xlen (gdbarch);
++  /* On RV32Y, c.ly and c.sy are what c.ld and c.sd are on RV64.  */
++  bool has_c_ld = xlen != 4 || riscv_isa_y (gdbarch);
++
+   /* Fetch the instruction, and the instructions length.  */
+   ival = fetch_instruction (gdbarch, pc, &m_length);
+ 
+@@ -2040,6 +2047,24 @@ riscv_insn::decode (struct gdbarch *gdbarch, CORE_ADDR pc)
+ 	decode_r_type_insn (SC, ival);
+       else if (is_sc_d_insn (ival))
+ 	decode_r_type_insn (SC, ival);
++      else if (riscv_isa_y (gdbarch) && is_lr_y_insn (ival))
++	decode_r_type_insn (LR, ival);
++      else if (riscv_isa_y (gdbarch) && is_sc_y_insn (ival))
++	decode_r_type_insn (SC, ival);
++      /* A capability has 8 bytes on RV32, as a doubleword.  */
++      else if (riscv_isa_y (gdbarch) && xlen == 4 && is_ly_insn (ival))
++	decode_i_type_insn (LD, ival);
++      else if (riscv_isa_y (gdbarch) && xlen == 4 && is_sy_insn (ival))
++	decode_s_type_insn (SD, ival);
++      else if (riscv_isa_y (gdbarch) && is_yaddi_insn (ival))
++	decode_i_type_insn (ADDI, ival);
++      else if (riscv_isa_y (gdbarch) && is_ymv_insn (ival))
++	{
++	  decode_r_type_insn (MV, ival);
++	  m_rs2 = m_rs1;
++	}
++      else if (riscv_isa_y (gdbarch) && is_yadd_insn (ival))
++	decode_r_type_insn (ADD, ival);
+       else if (is_ecall_insn (ival))
+ 	decode_i_type_insn (ECALL, ival);
+       else if (is_ld_insn (ival))
+@@ -2052,8 +2077,6 @@ riscv_insn::decode (struct gdbarch *gdbarch, CORE_ADDR pc)
+     }
+   else if (m_length == 2)
+     {
+-      int xlen = riscv_isa_xlen (gdbarch);
+-
+       /* C_ADD and C_JALR have the same opcode.  If RS2 is 0, then this is a
+ 	 C_JALR.  So must try to match C_JALR first as it has more bits in
+ 	 mask.  */
+@@ -2098,13 +2121,13 @@ riscv_insn::decode (struct gdbarch *gdbarch, CORE_ADDR pc)
+ 	decode_ci_type_insn (LI, ival);
+       /* C_SD and C_FSW have the same opcode.  C_SD is RV64 and RV128 only,
+ 	 and C_FSW is RV32 only.  */
+-      else if (xlen != 4 && is_c_sd_insn (ival))
++      else if (has_c_ld && is_c_sd_insn (ival))
+ 	decode_cs_type_insn (SD, ival, EXTRACT_CLTYPE_LD_IMM (ival));
+       else if (is_c_sw_insn (ival))
+ 	decode_cs_type_insn (SW, ival, EXTRACT_CLTYPE_LW_IMM (ival));
+       else if (is_c_swsp_insn (ival))
+ 	decode_css_type_insn (SW, ival, EXTRACT_CSSTYPE_SWSP_IMM (ival));
+-      else if (xlen != 4 && is_c_sdsp_insn (ival))
++      else if (has_c_ld && is_c_sdsp_insn (ival))
+ 	decode_css_type_insn (SD, ival, EXTRACT_CSSTYPE_SDSP_IMM (ival));
+       /* C_JR and C_MV have the same opcode.  If RS2 is 0, then this is a C_JR.
+ 	 So must try to match C_JR first as it has more bits in mask.  */
+@@ -2118,11 +2141,11 @@ riscv_insn::decode (struct gdbarch *gdbarch, CORE_ADDR pc)
+ 	decode_cb_type_insn (BEQ, ival);
+       else if (is_c_bnez_insn (ival))
+ 	decode_cb_type_insn (BNE, ival);
+-      else if (is_c_ld_insn (ival))
++      else if (has_c_ld && is_c_ld_insn (ival))
+ 	decode_cl_type_insn (LD, ival);
+       else if (is_c_lw_insn (ival))
+ 	decode_cl_type_insn (LW, ival);
+-      else if (is_c_ldsp_insn (ival))
++      else if (has_c_ld && is_c_ldsp_insn (ival))
+ 	decode_ci_type_insn (LD, ival, RISCV_SP_REGNUM);
+       else if (is_c_lwsp_insn (ival))
+ 	decode_ci_type_insn (LW, ival, RISCV_SP_REGNUM);
+@@ -2570,6 +2593,9 @@ riscv_scan_prologue (struct gdbarch *gdbarch,
+ 					   gdbarch_register_name (gdbarch, i),
+ 					   plongest ((LONGEST) offset));
+ 	      cache->regs[i].set_addr (offset);
++	      /* What is there is the capability.  */
++	      if (riscv_has_cheriabi (gdbarch))
++		cache->regs[RISCV_CNULL_REGNUM + i].set_addr (offset);
+ 	    }
+ 	}
+     }
+@@ -2673,6 +2699,9 @@ struct riscv_arg_info
+   /* Contents of the argument.  */
+   const gdb_byte *contents;
+ 
++  /* Whether it is a capability with a tag.  */
++  bool tag;
++
+   /* Length of argument.  */
+   int length;
+ 
+@@ -3538,6 +3567,7 @@ riscv_push_dummy_call (struct gdbarch *gdbarch,
+       if (info->type != arg_type)
+ 	arg_value = value_cast (info->type, arg_value);
+       info->contents = arg_value->contents ().data ();
++      info->tag = arg_value->tagged () && arg_value->tag ();
+     }
+ 
+   /* Adjust the stack pointer and align it.  */
+@@ -3602,6 +3632,9 @@ riscv_push_dummy_call (struct gdbarch *gdbarch,
+ 	  {
+ 	    gdb_assert (info->argloc[0].c_length <= info->length);
+ 
++	    if (info->argloc[0].loc_data.regno >= RISCV_CNULL_REGNUM)
++	      regcache->raw_supply_tag (info->argloc[0].loc_data.regno,
++					info->tag);
+ 	    riscv_regcache_cooked_write (info->argloc[0].loc_data.regno,
+ 					 (info->contents
+ 					  + info->argloc[0].c_offset),
+@@ -3673,7 +3706,20 @@ riscv_push_dummy_call (struct gdbarch *gdbarch,
+ 
+   riscv_infcall_debug_printf ("writing $ra = %s",
+ 			      core_addr_to_string (bp_addr));
+-  regcache_cooked_write_unsigned (regcache, RISCV_RA_REGNUM, bp_addr);
++  if (riscv_has_cheriabi (gdbarch))
++    {
++      /* The function returns through a capability.  $cra may hold anything
++	 now, so make one from $pcc.  */
++      gdb_byte buf[sizeof (ULONGEST) * 2];
++
++      regcache->raw_read (RISCV_PCC_REGNUM, buf);
++      store_unsigned_integer (buf, call_info.xlen, byte_order, bp_addr);
++      regcache->raw_supply_tag (RISCV_CRA_REGNUM,
++				regcache->raw_collect_tag (RISCV_PCC_REGNUM));
++      regcache->cooked_write (RISCV_CRA_REGNUM, buf);
++    }
++  else
++    regcache_cooked_write_unsigned (regcache, RISCV_RA_REGNUM, bp_addr);
+ 
+   /* Finally, update the stack pointer.  */
+ 
+@@ -3964,7 +4010,14 @@ riscv_frame_cache (frame_info_ptr this_frame, void **this_cache)
+   /* The previous $pc can be found wherever the $ra value can be found.
+      The previous $ra value is gone, this would have been stored be the
+      previous frame if required.  */
+-  cache->regs[gdbarch_pc_regnum (gdbarch)] = cache->regs[RISCV_RA_REGNUM];
++  if (riscv_has_cheriabi (gdbarch))
++    {
++      cache->regs[RISCV_PCC_REGNUM] = cache->regs[RISCV_CRA_REGNUM];
++      cache->regs[RISCV_CRA_REGNUM].set_unknown ();
++      cache->regs[RISCV_PC_REGNUM] = cache->regs[RISCV_RA_REGNUM];
++    }
++  else
++    cache->regs[gdbarch_pc_regnum (gdbarch)] = cache->regs[RISCV_RA_REGNUM];
+   cache->regs[RISCV_RA_REGNUM].set_unknown ();
+ 
+   /* Build the frame id.  */
+@@ -4535,7 +4588,7 @@ riscv_cheriabi_write_pc (struct regcache *regcache, CORE_ADDR pc)
+     }
+ 
+   store_unsigned_integer (buf, xlen, byte_order, pc);
+-  regcache->raw_supply (RISCV_PCC_REGNUM, buf);
++  regcache->cooked_write (RISCV_PCC_REGNUM, buf);
+ }
+ 
+ /* Implement the gcc_target_options method.  We have to select the arch and abi
+@@ -4863,7 +4916,9 @@ riscv_gdbarch_init (struct gdbarch_info info,
+   set_gdbarch_frame_align (gdbarch, riscv_frame_align);
+ 
+   /* Functions handling dummy frames.  */
+-  set_gdbarch_call_dummy_location (gdbarch, ON_STACK);
++  /* No capability allows running code on the stack.  */
++  set_gdbarch_call_dummy_location (gdbarch, (riscv_has_cheriabi (gdbarch)
++					     ? AT_ENTRY_POINT : ON_STACK));
+   set_gdbarch_push_dummy_code (gdbarch, riscv_push_dummy_code);
+   set_gdbarch_push_dummy_call (gdbarch, riscv_push_dummy_call);
+ 
+diff --git a/include/opcode/riscv-opc.h b/include/opcode/riscv-opc.h
+index b63fe98ecf..836525e8f8 100644
+--- a/include/opcode/riscv-opc.h
++++ b/include/opcode/riscv-opc.h
+@@ -2554,6 +2554,12 @@
+ #define MASK_LY 0x0000707f
+ #define MATCH_SY 0x0000207b
+ #define MASK_SY 0x0000707f
++#define MATCH_LR_Y 0x1000307b
++#define MASK_LR_Y 0xf9f0707f
++#define MATCH_SC_Y 0x1800307b
++#define MASK_SC_Y 0xf800707f
++#define MATCH_AMOSWAP_Y 0x0800307b
++#define MASK_AMOSWAP_Y 0xf800707f
+ #define MATCH_YADD 0x0600007b
+ #define MASK_YADD 0xfe00707f
+ #define MATCH_YADDI 0x0000407b
+@@ -3696,6 +3702,14 @@ DECLARE_INSN(th_sync, MATCH_TH_SYNC, MASK_TH_SYNC)
+ DECLARE_INSN(th_sync_i, MATCH_TH_SYNC_I, MASK_TH_SYNC_I)
+ DECLARE_INSN(th_sync_is, MATCH_TH_SYNC_IS, MASK_TH_SYNC_IS)
+ DECLARE_INSN(th_sync_s, MATCH_TH_SYNC_S, MASK_TH_SYNC_S)
++/* Y instructions that gdb decodes.  */
++DECLARE_INSN(ly, MATCH_LY, MASK_LY)
++DECLARE_INSN(sy, MATCH_SY, MASK_SY)
++DECLARE_INSN(lr_y, MATCH_LR_Y, MASK_LR_Y)
++DECLARE_INSN(sc_y, MATCH_SC_Y, MASK_SC_Y)
++DECLARE_INSN(yadd, MATCH_YADD, MASK_YADD)
++DECLARE_INSN(yaddi, MATCH_YADDI, MASK_YADDI)
++DECLARE_INSN(ymv, MATCH_YMV, MASK_YMV)
+ /* XVentanaCondOps instructions. */
+ DECLARE_INSN(vt_maskc, MATCH_VT_MASKC, MASK_VT_MASKC)
+ DECLARE_INSN(vt_maskcn, MATCH_VT_MASKCN, MASK_VT_MASKCN)
+diff --git a/opcodes/riscv-opc.c b/opcodes/riscv-opc.c
+index cada6d61bd..0c013904ed 100644
+--- a/opcodes/riscv-opc.c
++++ b/opcodes/riscv-opc.c
+@@ -2212,8 +2212,8 @@ const struct riscv_opcode riscv_opcodes[] =
+ /* Y instructions.  */
+ { "ly",      32, INSN_CLASS_Y, "WCd,o(s)",    MATCH_LY,       MASK_LY,       match_opcode, INSN_DREF|INSN_8_BYTE },
+ { "ly",      64, INSN_CLASS_Y, "WCd,o(s)",    MATCH_LY,       MASK_LY,       match_opcode, INSN_DREF|INSN_16_BYTE },
+-{ "sy",      32, INSN_CLASS_Y, "WCt,o(s)",    MATCH_SY,       MASK_SY,       match_opcode, INSN_DREF|INSN_8_BYTE },
+-{ "sy",      64, INSN_CLASS_Y, "WCt,o(s)",    MATCH_SY,       MASK_SY,       match_opcode, INSN_DREF|INSN_16_BYTE },
++{ "sy",      32, INSN_CLASS_Y, "WCt,q(s)",    MATCH_SY,       MASK_SY,       match_opcode, INSN_DREF|INSN_8_BYTE },
++{ "sy",      64, INSN_CLASS_Y, "WCt,q(s)",    MATCH_SY,       MASK_SY,       match_opcode, INSN_DREF|INSN_16_BYTE },
+ { "yadd",     0, INSN_CLASS_Y, "WCd,WCs,t",   MATCH_YADD,     MASK_YADD,     match_rs2_nonzero, 0 },
+ { "yaddi",    0, INSN_CLASS_Y, "WCd,WCs,j",   MATCH_YADDI,    MASK_YADDI,    match_opcode, 0 },
+ { "yaddrw",   0, INSN_CLASS_Y, "WCd,WCs,t",   MATCH_YADDRW,   MASK_YADDRW,   match_opcode, 0 },
+@@ -2237,6 +2237,29 @@ const struct riscv_opcode riscv_opcodes[] =
+ { "ytyper",   0, INSN_CLASS_Y, "d,WCs",       MATCH_YTYPER,   MASK_YTYPER,   match_opcode, 0 },
+ { "ytopr",    0, INSN_CLASS_Y, "d,WCs",       MATCH_YTOPR,    MASK_YTOPR,    match_opcode, 0 },
+ 
++/* Atomics on capabilities.  */
++{ "lr.y", 0, INSN_CLASS_Y, "WCd,0(s)", MATCH_LR_Y, MASK_LR_Y | MASK_AQRL, match_opcode, INSN_DREF },
++{ "lr.y.aq", 0, INSN_CLASS_Y, "WCd,0(s)", MATCH_LR_Y | MASK_AQ, MASK_LR_Y | MASK_AQRL, match_opcode, INSN_DREF },
++{ "lr.y.rl", 0, INSN_CLASS_Y, "WCd,0(s)", MATCH_LR_Y | MASK_RL, MASK_LR_Y | MASK_AQRL, match_opcode, INSN_DREF },
++{ "lr.y.aqrl", 0, INSN_CLASS_Y, "WCd,0(s)", MATCH_LR_Y | MASK_AQRL, MASK_LR_Y | MASK_AQRL, match_opcode, INSN_DREF },
++{ "sc.y", 0, INSN_CLASS_Y, "d,WCt,0(s)", MATCH_SC_Y, MASK_SC_Y | MASK_AQRL, match_opcode, INSN_DREF },
++{ "sc.y.aq", 0, INSN_CLASS_Y, "d,WCt,0(s)", MATCH_SC_Y | MASK_AQ, MASK_SC_Y | MASK_AQRL, match_opcode, INSN_DREF },
++{ "sc.y.rl", 0, INSN_CLASS_Y, "d,WCt,0(s)", MATCH_SC_Y | MASK_RL, MASK_SC_Y | MASK_AQRL, match_opcode, INSN_DREF },
++{ "sc.y.aqrl", 0, INSN_CLASS_Y, "d,WCt,0(s)", MATCH_SC_Y | MASK_AQRL, MASK_SC_Y | MASK_AQRL, match_opcode, INSN_DREF },
++{ "amoswap.y", 0, INSN_CLASS_Y, "WCd,WCt,0(s)", MATCH_AMOSWAP_Y, MASK_AMOSWAP_Y | MASK_AQRL, match_opcode, INSN_DREF },
++{ "amoswap.y.aq", 0, INSN_CLASS_Y, "WCd,WCt,0(s)", MATCH_AMOSWAP_Y | MASK_AQ, MASK_AMOSWAP_Y | MASK_AQRL, match_opcode, INSN_DREF },
++{ "amoswap.y.rl", 0, INSN_CLASS_Y, "WCd,WCt,0(s)", MATCH_AMOSWAP_Y | MASK_RL, MASK_AMOSWAP_Y | MASK_AQRL, match_opcode, INSN_DREF },
++{ "amoswap.y.aqrl", 0, INSN_CLASS_Y, "WCd,WCt,0(s)", MATCH_AMOSWAP_Y | MASK_AQRL, MASK_AMOSWAP_Y | MASK_AQRL, match_opcode, INSN_DREF },
++/* Compressed loads and stores of 64-bit capabilities: c.ld and so on, on RV64.  */
++{ "ly",      32, INSN_CLASS_Y, "d,Cn(Cc)",    MATCH_C_LDSP,   MASK_C_LDSP,   match_rd_nonzero, INSN_ALIAS|INSN_DREF|INSN_8_BYTE },
++{ "ly",      32, INSN_CLASS_Y, "Ct,Cl(Cs)",   MATCH_C_LD,     MASK_C_LD,     match_opcode, INSN_ALIAS|INSN_DREF|INSN_8_BYTE },
++{ "sy",      32, INSN_CLASS_Y, "CV,CN(Cc)",   MATCH_C_SDSP,   MASK_C_SDSP,   match_opcode, INSN_ALIAS|INSN_DREF|INSN_8_BYTE },
++{ "sy",      32, INSN_CLASS_Y, "Ct,Cl(Cs)",   MATCH_C_SD,     MASK_C_SD,     match_opcode, INSN_ALIAS|INSN_DREF|INSN_8_BYTE },
++{ "c.lysp",  32, INSN_CLASS_Y, "d,Cn(Cc)",    MATCH_C_LDSP,   MASK_C_LDSP,   match_rd_nonzero, INSN_DREF|INSN_8_BYTE },
++{ "c.ly",    32, INSN_CLASS_Y, "Ct,Cl(Cs)",   MATCH_C_LD,     MASK_C_LD,     match_opcode, INSN_DREF|INSN_8_BYTE },
++{ "c.sysp",  32, INSN_CLASS_Y, "CV,CN(Cc)",   MATCH_C_SDSP,   MASK_C_SDSP,   match_opcode, INSN_DREF|INSN_8_BYTE },
++{ "c.sy",    32, INSN_CLASS_Y, "Ct,Cl(Cs)",   MATCH_C_SD,     MASK_C_SD,     match_opcode, INSN_DREF|INSN_8_BYTE },
++
+ /* Zyhybrid instructions.  */
+ { "ymodew",   0, INSN_CLASS_ZYHYBRID, "WCd,WCs,t", MATCH_YMODEW,   MASK_YMODEW,   match_rd_nonzero, 0 },
+ { "ymoder",   0, INSN_CLASS_ZYHYBRID, "d,WCs",     MATCH_YMODER,   MASK_YMODER,   match_opcode, 0 },
