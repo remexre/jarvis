@@ -32,8 +32,6 @@ is vim. Nothing is configured, so git asks who you are before the first commit: 
 --global user.name` and `user.email`. That goes to `~/.gitconfig`, so in the page it is
 kept, as `/home` is.
 
-**The dev disk is not in the Nix images yet.** `scripts/build-sets.sh` makes it.
-
 ### How long it takes
 
 The guest runs about 100 million instructions a second, and clang is a big program. On
