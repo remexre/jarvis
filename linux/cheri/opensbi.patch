@@ -1,0 +1,186 @@
+diff --git a/firmware/fw_base.S b/firmware/fw_base.S
+index 2498797c0ffea48d1cb303870135b606333362c9..720b3ad8694ef1322598bfdeddead67383714266 100644
+--- a/firmware/fw_base.S
++++ b/firmware/fw_base.S
+@@ -367,7 +367,7 @@ _start_warm:
+ 	add	sp, tp, zero
+ 
+ 	/* Setup trap handler */
+-	lla	a4, _trap_handler
++	lla	a4, _trap_handler_cheri
+ 	csrr	a5, CSR_MISA
+ 	srli	a5, a5, ('H' - 'A')
+ 	andi	a5, a5, 0x1
+@@ -376,6 +376,20 @@ _start_warm:
+ _skip_trap_handler_hyp:
+ 	csrw	CSR_MTVEC, a4
+ 
++	/*
++	 * Give mscratch authority over memory. Address-only writes, which is all
++	 * that integer mode makes, keep it.
++	 */
++	.option push
++	.option arch, +zyhybrid
++	.option capmode
++	ymodeswy
++	auipc	a4, 0
++	yaddrw	a4, a4, tp
++	csrw	CSR_MSCRATCH, a4
++	ymodeswi
++	.option pop
++
+ 	/* Clear MDT here again for all harts */
+ 	CLEAR_MDT t0
+ 
+@@ -663,7 +677,83 @@ _trap_handler:
+ 
+ 	TRAP_RESTORE_A0_T0
+ 
++	j	_trap_return_cheri
++
++/*
++ * OpenSBI itself runs in integer mode, where saving and restoring a register
++ * strips its capability. These two wrap the handler above for traps from S and
++ * U. The first saves the interrupted code's capabilities in the scratch space;
++ * the second puts one back wherever the handler left the address unchanged.
++ */
++#define CREG_OFFSET(n)	(SBI_SCRATCH_CHERI_REGS_OFFSET + 8 * (n))
++
++	.option push
++	.option arch, +zyhybrid
++	.option capmode
++	.section .entry, "ax", %progbits
++	.align 3
++	.globl _trap_handler_cheri
++_trap_handler_cheri:
++	ymodeswy
++	csrrw	tp, CSR_MSCRATCH, tp
++	sy	t0, CREG_OFFSET(5)(tp)
++	csrr	t0, CSR_MSTATUS
++	srli	t0, t0, MSTATUS_MPP_SHIFT
++	andi	t0, t0, PRV_M
++	addi	t0, t0, -PRV_M
++	beqz	t0, 1f
++	.irp	n, 1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
++	sy	x\n, CREG_OFFSET(\n)(tp)
++	.endr
++	csrr	t0, CSR_MSCRATCH
++	sy	t0, CREG_OFFSET(4)(tp)
++	/* Integer mode goes through DDC, which is whatever S-mode left there */
++	csrr	t0, CSR_DDC
++	sy	t0, CREG_OFFSET(32)(tp)
++	auipc	t0, 0
++	csrw	CSR_DDC, t0
++1:	ly	t0, CREG_OFFSET(5)(tp)
++	csrrw	tp, CSR_MSCRATCH, tp
++	ymodeswi
++	.option nocapmode
++	j	_trap_handler
++
++	.option capmode
++_trap_return_cheri:
++	ymodeswy
++	csrrw	tp, CSR_MSCRATCH, tp
++	/* x0's slot holds the new t0 */
++	sy	t0, CREG_OFFSET(0)(tp)
++	csrr	t0, CSR_MSTATUS
++	srli	t0, t0, MSTATUS_MPP_SHIFT
++	andi	t0, t0, PRV_M
++	addi	t0, t0, -PRV_M
++	bnez	t0, 1f
++	ly	t0, CREG_OFFSET(0)(tp)
++	csrrw	tp, CSR_MSCRATCH, tp
++	mret
++
++1:	.irp	n, 1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
++	ly	t0, CREG_OFFSET(\n)(tp)
++	bne	t0, x\n, 2f
++	ymv	x\n, t0
++2:
++	.endr
++	sy	t1, CREG_OFFSET(6)(tp)
++	ly	t0, CREG_OFFSET(32)(tp)
++	csrw	CSR_DDC, t0
++	csrr	t0, CSR_MSCRATCH
++	ly	t1, CREG_OFFSET(4)(tp)
++	bne	t0, t1, 3f
++	csrw	CSR_MSCRATCH, t1
++3:	ly	t0, CREG_OFFSET(0)(tp)
++	ly	t1, CREG_OFFSET(5)(tp)
++	bne	t0, t1, 4f
++	ymv	t0, t1
++4:	ly	t1, CREG_OFFSET(6)(tp)
++	csrrw	tp, CSR_MSCRATCH, tp
+ 	mret
++	.option pop
+ 
+ 	.section .entry, "ax", %progbits
+ 	.align 3
+diff --git a/include/sbi/riscv_encoding.h b/include/sbi/riscv_encoding.h
+index e1256e31ef7ca71d83ed8804e3987596250f7541..8286176f9c2a630992c426a1961ec1613f06c7e0 100644
+--- a/include/sbi/riscv_encoding.h
++++ b/include/sbi/riscv_encoding.h
+@@ -230,6 +230,7 @@
+ #define ENVCFG_PMM_PMLEN_16		(_ULL(0x3) << 32)
+ #define ENVCFG_CBZE			(_UL(1) << 7)
+ #define ENVCFG_CBCFE			(_UL(1) << 6)
++#define ENVCFG_Y			(_UL(1) << 9)
+ #define ENVCFG_CBIE_SHIFT		4
+ #define ENVCFG_CBIE			(_UL(0x3) << ENVCFG_CBIE_SHIFT)
+ #define ENVCFG_CBIE_ILL			_UL(0x0)
+@@ -479,6 +480,8 @@
+ #define CSR_MSTATUS			0x300
+ #define CSR_MISA			0x301
+ #define CSR_MEDELEG			0x302
++#define CSR_MEDELEGH			0x312
++#define CSR_DDC				0x03f
+ #define CSR_MIDELEG			0x303
+ #define CSR_MIE				0x304
+ #define CSR_MTVEC			0x305
+diff --git a/include/sbi/sbi_scratch.h b/include/sbi/sbi_scratch.h
+index f1b4155d0ac54e6e61f7334c15697551d68bebec..d6a670ac80a0340b91e93d8d6284068c6c6662a1 100644
+--- a/include/sbi/sbi_scratch.h
++++ b/include/sbi/sbi_scratch.h
+@@ -44,8 +44,10 @@
+ #define SBI_SCRATCH_OPTIONS_OFFSET		(13 * __SIZEOF_POINTER__)
+ /** Offset of hartindex member in sbi_scratch */
+ #define SBI_SCRATCH_HARTINDEX_OFFSET		(14 * __SIZEOF_POINTER__)
++/** Offset of the capability registers of the code that trapped, then its DDC */
++#define SBI_SCRATCH_CHERI_REGS_OFFSET		(16 * __SIZEOF_POINTER__)
+ /** Offset of extra space in sbi_scratch */
+-#define SBI_SCRATCH_EXTRA_SPACE_OFFSET		(15 * __SIZEOF_POINTER__)
++#define SBI_SCRATCH_EXTRA_SPACE_OFFSET		(SBI_SCRATCH_CHERI_REGS_OFFSET + 33 * 8 + 8)
+ /** Maximum size of sbi_scratch (4KB) */
+ #define SBI_SCRATCH_SIZE			(0x1000)
+ 
+diff --git a/lib/sbi/sbi_hart.c b/lib/sbi/sbi_hart.c
+index 054a405c6a9085b7355fc6890088d320908a47f9..2281c863472b1466b676a796fd0d46d26f5288e8 100644
+--- a/lib/sbi/sbi_hart.c
++++ b/lib/sbi/sbi_hart.c
+@@ -134,6 +134,9 @@ static void mstatus_init(struct sbi_scratch *scratch)
+ 	if (sbi_hart_priv_version(scratch) >= SBI_HART_PRIV_VER_1_12) {
+ 		menvcfg_val = csr_read64(CSR_MENVCFG);
+ 
++		/* Let S-mode, and through senvcfg U-mode, use capabilities */
++		menvcfg_val |= ENVCFG_Y;
++
+ 		/* Disable double trap by default */
+ 		menvcfg_val &= ~ENVCFG_DTE;
+ 
+@@ -242,8 +245,16 @@ static int delegate_traps(struct sbi_scratch *scratch)
+ 		exceptions |= (1U << CAUSE_STORE_GUEST_PAGE_FAULT);
+ 	}
+ 
++	/*
++	 * Redirecting a trap to S-mode in software would leave the wrong
++	 * capabilities in sepc and the PCC, so let the hart deliver everything
++	 * but calls from S-mode. That includes the CHERI causes, 32 to 36.
++	 */
++	exceptions |= 0x1ff;
++
+ 	csr_write(CSR_MIDELEG, interrupts);
+ 	csr_write(CSR_MEDELEG, exceptions);
++	csr_write(CSR_MEDELEGH, 0x1f);
+ 
+ 	return 0;
+ }

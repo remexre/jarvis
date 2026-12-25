@@ -1,0 +1,928 @@
+diff --git a/arch/riscv32/atomic_arch.h b/arch/riscv32/atomic_arch.h
+index 4d418f631503e26a73564c36cc46d14315cc0865..157dc0d4912bcfd13fea9191a315e53525023241 100644
+--- a/arch/riscv32/atomic_arch.h
++++ b/arch/riscv32/atomic_arch.h
+@@ -1,3 +1,5 @@
++#if !defined(MUSL_USE_COMPILER_BUILTINS)
++
+ #define a_barrier a_barrier
+ static inline void a_barrier()
+ {
+@@ -19,3 +21,5 @@ static inline int a_cas(volatile int *p, int t, int s)
+ 		: "memory");
+ 	return old;
+ }
++
++#endif  // !defined(MUSL_USE_COMPILER_BUILTINS)
+diff --git a/arch/riscv32/bits/setjmp.h b/arch/riscv32/bits/setjmp.h
+index 51e962765ed3659a9ca2c326cc31f27093241c75..85f56553c99200f19e4994999d015b387815f638 100644
+--- a/arch/riscv32/bits/setjmp.h
++++ b/arch/riscv32/bits/setjmp.h
+@@ -1 +1,10 @@
++#ifdef __CHERI_PURE_CAPABILITY__
++#define __NEED_uintptr_t
++#include <bits/alltypes.h>
++typedef struct {
++	uintptr_t cap1[14];
++	uintptr_t cap2[2];
++} __jmp_buf;
++#else
+ typedef unsigned long long __jmp_buf[19];
++#endif
+diff --git a/arch/riscv32/bits/signal.h b/arch/riscv32/bits/signal.h
+index 50b66ec9e599d393966bdbfff79601786efcec41..d9b91381428217ac3cf34fda7aa420aaec76c3a4 100644
+--- a/arch/riscv32/bits/signal.h
++++ b/arch/riscv32/bits/signal.h
+@@ -6,7 +6,11 @@
+ # define SIGSTKSZ 8192
+ #endif
+ 
++#ifdef __CHERI_PURE_CAPABILITY__
++typedef __uintcap_t __riscv_mc_gp_state[32];
++#else
+ typedef unsigned long __riscv_mc_gp_state[32];
++#endif
+ 
+ struct __riscv_mc_f_ext_state {
+ 	unsigned int __f[32];
+@@ -32,6 +36,9 @@ union __riscv_mc_fp_state {
+ 
+ typedef struct mcontext_t {
+ 	__riscv_mc_gp_state __gregs;
++#ifdef __CHERI_PURE_CAPABILITY__
++	__uintcap_t __ddc;
++#endif
+ 	union __riscv_mc_fp_state __fpregs;
+ } mcontext_t;
+ 
+@@ -47,11 +54,18 @@ typedef struct mcontext_t {
+ #endif
+ 
+ #if defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
++#ifdef __CHERI_PURE_CAPABILITY__
++typedef __uintcap_t greg_t;
++#else
+ typedef unsigned long greg_t;
+-typedef unsigned long gregset_t[32];
++#endif
++typedef greg_t gregset_t[32];
+ typedef union __riscv_mc_fp_state fpregset_t;
+ struct sigcontext {
+ 	gregset_t gregs;
++#ifdef __CHERI_PURE_CAPABILITY__
++	__uintcap_t ddc;
++#endif
+ 	fpregset_t fpregs;
+ };
+ #endif
+@@ -78,7 +92,10 @@ typedef struct __ucontext
+ #define SA_RESTART   0x10000000
+ #define SA_NODEFER   0x40000000
+ #define SA_RESETHAND 0x80000000
++#ifndef __CHERI_PURE_CAPABILITY__
++/* The kernel has no sa_restorer on riscv, which moves sa_mask. */
+ #define SA_RESTORER  0x04000000
++#endif
+ 
+ #endif
+ 
+diff --git a/arch/riscv32/bits/user.h b/arch/riscv32/bits/user.h
+index 0d37de0b045bd2bc5f52805aa9acc71eacc01a33..f596b38ccd28a16e5dc4b92f05b0726ec505ae62 100644
+--- a/arch/riscv32/bits/user.h
++++ b/arch/riscv32/bits/user.h
+@@ -1,6 +1,12 @@
+ #include <signal.h>
+ 
++#ifdef __CHERI__
++#define ELF_NGREG 34
++typedef __uintcap_t elf_greg_t, elf_gregset_t[ELF_NGREG];
++#else
+ #define ELF_NGREG 32
+-#define ELF_NFPREG 33
+ typedef unsigned long elf_greg_t, elf_gregset_t[ELF_NGREG];
++#endif
++#define ELF_NFPREG 33
++
+ typedef union __riscv_mc_fp_state elf_fpregset_t;
+diff --git a/arch/riscv32/crt_arch.h b/arch/riscv32/crt_arch.h
+index 6b93fcfd1264463e6560a63b40050ffcdbd134e9..665a39ab67b37112d6b4ae10821a86d8ae4cc56e 100644
+--- a/arch/riscv32/crt_arch.h
++++ b/arch/riscv32/crt_arch.h
+@@ -1,3 +1,122 @@
++#ifdef __CHERI_PURE_CAPABILITY__
++
++#ifndef SHARED
++#include <stddef.h>
++#include <stdint.h>
++#include <sys/auxv.h>
++#include "elf.h"
++#include "cap_perms.h"
++#include "reloc.h"
++#endif
++
++#include "cheri_init_globals.h"
++
++/*
++ * For CHERI the kernel passes most useful information in registers
++ * because that gives us correct bounds on argv, auxv and envp.
++ * Thus the registers passed by the kernel are
++ * - a0: int argc
++ * - a1: char **argv
++ * - a2: char **envp
++ * - a3: AUX vector
++ * Additionally, all of this is passed in the traditional way
++ * on the stack, too. But there is no guarantee that the stack
++ * pointer is sufficient to access all of argv/envp/auxv and even
++ * if it was we would have to set bounds manually. Thus we rely
++ * on the kernel provided values except for argc because some kernel
++ * versions globber a0 with the "return value" of exec() after it is
++ * set by startup code.
++ *
++ * In addition to the kernel this entry point is also called by the
++ * interpreter (i.e. the runtime linker). This can either
++ * happen implicitly because the kernel loads the interpreter and jumps
++ * into its entry point or explicitly because someone calls
++ * /lib/ld.so /path/to/my/binary. In the latter case the interpreter is
++ * responsible to mangle argc, argv and the aux vector in a way that
++ * makes the program think it is being started the normal way.
++ */
++
++__asm__(
++".section .sdata,\"aw\"\n"
++".text \n"
++".global " START "\n"
++".type " START ",%function\n"
++START ":\n"
++".weak __global_pointer$\n"
++".hidden __global_pointer$\n"
++"       lly gp, __global_pointer$\n"
++#ifndef SHARED
++"	ymv s3, a1\n"
++"	ymv s4, a2\n"
++"	ymv s5, a3\n"
++"	lly t0, __cheri_init_static\n"
++"	jalr t0\n"
++#else
++"	ymv a5, a3\n"
++"	ymv a4, a2\n"
++"	ymv a3, a1\n"
++#endif
++"	ymv a0, sp\n"
++".weak _DYNAMIC\n"
++".hidden _DYNAMIC\n"
++"	lly a1, _DYNAMIC\n"
++"	lw  a2, 0(sp)\n"
++#ifndef SHARED
++"	ymv a3, s3\n"
++"	ymv a4, s4\n"
++"	ymv a5, s5\n"
++#endif
++"	lly t0, " START "_c\n"
++"	jr  t0\n"
++".size " START ", .-" START "\n"
++);
++
++#ifndef SHARED
++
++/*
++ * The dummy argument allows the call above to re-use existing values
++ * in a1-a3 without moving them.
++ */
++void
++__cheri_init_static(int dummy, char **argv, char **envp, auxv_entry *auxv)
++{
++	void *rw = NULL, *rx = NULL;
++	size_t phnum = 0, phent = 0;
++	Elf32_Phdr *ph = NULL;
++	for (; auxv->a_type; auxv++) {
++		if (auxv->a_type == AT_CHERI_EXEC_RW_CAP) {
++			rw = auxv->a_un.a_ptr; // used to derive read-only and rw objects
++		} else if (auxv->a_type == AT_CHERI_EXEC_RX_CAP) {
++			rx = auxv->a_un.a_ptr; // used to derive function pointers
++		} else if (auxv->a_type == AT_PHDR) {
++			ph = auxv->a_un.a_ptr;
++		} else if (auxv->a_type == AT_PHNUM) {
++			phnum = auxv->a_un.a_val;
++		} else if (auxv->a_type == AT_PHENT) {
++			phent = auxv->a_un.a_val;
++		}
++		if (rw && rx && ph && phnum && phent) {
++			break;
++		}
++	}
++
++	/*
++	 * If we are not a standalone binary the interpreter is
++	 * responsible for capability relocations.
++	 */
++	while(phnum--) {
++		if (ph->p_type == PT_INTERP) {
++			return;
++		}
++		ph = (void *)((char *)ph + phent);
++	}
++
++	cheri_init_globals_3(rw, rx, rx);
++	cheri_init_globals_cbuildcap(rw, rx, rx);
++}
++#endif
++
++#else /* ! __CHERI_PURE_CAPABILITY__ */
+ __asm__(
+ ".section .sdata,\"aw\"\n"
+ ".text\n"
+@@ -17,3 +136,4 @@ START ":\n"
+ "andi sp, sp, -16\n\t"
+ "tail " START "_c"
+ );
++#endif
+diff --git a/arch/riscv32/pthread_arch.h b/arch/riscv32/pthread_arch.h
+index a20d7fba0d942ab944ba1b651229f3aafde07feb..b702e5b38d14b6436ae333c23e02ac6b7252b84e 100644
+--- a/arch/riscv32/pthread_arch.h
++++ b/arch/riscv32/pthread_arch.h
+@@ -1,13 +1,21 @@
++#if !defined(MUSL_USE_COMPILER_BUILTINS)
+ static inline uintptr_t __get_tp()
+ {
+ 	uintptr_t tp;
++#ifndef __CHERI_PURE_CAPABILITY__
+ 	__asm__ __volatile__("mv %0, tp" : "=r"(tp));
++#else
++	__asm__ __volatile__("ymv %0, tp" : "=C"(tp));
++#endif
+ 	return tp;
+ }
++#endif
+ 
+ #define TLS_ABOVE_TP
+ #define GAP_ABOVE_TP 0
+ 
++#ifndef __CHERI_PURE_CAPABILITY__
+ #define DTP_OFFSET 0x800
++#endif
+ 
+ #define MC_PC __gregs[0]
+diff --git a/arch/riscv32/reloc.h b/arch/riscv32/reloc.h
+index 59d15f171f471ac1987e830a9b7705c547061dc4..623356cc040f728d1064080c3398e1462262c9d9 100644
+--- a/arch/riscv32/reloc.h
++++ b/arch/riscv32/reloc.h
+@@ -18,5 +18,14 @@
+ #define REL_DTPOFF      R_RISCV_TLS_DTPREL32
+ #define REL_TPOFF       R_RISCV_TLS_TPREL32
+ 
++#ifdef __CHERI_PURE_CAPABILITY__
++#define REL_CAPINIT       R_RISCV_CHERI_CAPABILITY
++#define REL_CAP_RELATIVE  R_RISCV_CHERI_RELATIVE
++#define REL_FUNC_RELATIVE R_RISCV_FUNC_RELATIVE
++
++#define CRTJMP(pc,sp) __asm__ __volatile__( \
++	"ymv sp, %1 ; jr %0" : : "C"(pc), "C"(sp) : "memory" )
++#else
+ #define CRTJMP(pc,sp) __asm__ __volatile__( \
+ 	"mv sp, %1 ; jr %0" : : "r"(pc), "r"(sp) : "memory" )
++#endif
+diff --git a/arch/riscv32/syscall_arch.h b/arch/riscv32/syscall_arch.h
+index 70d2773fba278ca65ff71103f72cb887caba0e37..b7cde3d5666bc902cf7916b26db6c5a3c4ebb8be 100644
+--- a/arch/riscv32/syscall_arch.h
++++ b/arch/riscv32/syscall_arch.h
+@@ -3,6 +3,76 @@
+ ((union { long long ll; long l[2]; }){ .ll = x }).l[1]
+ #define __SYSCALL_LL_O(x) __SYSCALL_LL_E((x))
+ 
++#ifdef __CHERI_PURE_CAPABILITY__
++#define __asm_syscall(...) \
++	__asm__ __volatile__ ("ecall\n\t" \
++	: "=C"(a0) : __VA_ARGS__ : "memory"); \
++	return a0; \
++
++static inline intptr_t __syscall0(intptr_t n)
++{
++	register intptr_t a7 __asm__("ca7") = n;
++	register intptr_t a0 __asm__("ca0");
++	__asm_syscall("C"(a7))
++}
++
++static inline intptr_t __syscall1(intptr_t n, intptr_t a)
++{
++	register intptr_t a7 __asm__("ca7") = n;
++	register intptr_t a0 __asm__("ca0") = a;
++	__asm_syscall("C"(a7), "0"(a0))
++}
++
++static inline intptr_t __syscall2(intptr_t n, intptr_t a, intptr_t b)
++{
++	register intptr_t a7 __asm__("ca7") = n;
++	register intptr_t a0 __asm__("ca0") = a;
++	register intptr_t a1 __asm__("ca1") = b;
++	__asm_syscall("C"(a7), "0"(a0), "C"(a1))
++}
++
++static inline intptr_t __syscall3(intptr_t n, intptr_t a, intptr_t b, intptr_t c)
++{
++	register intptr_t a7 __asm__("ca7") = n;
++	register intptr_t a0 __asm__("ca0") = a;
++	register intptr_t a1 __asm__("ca1") = b;
++	register intptr_t a2 __asm__("ca2") = c;
++	__asm_syscall("C"(a7), "0"(a0), "C"(a1), "C"(a2))
++}
++
++static inline intptr_t __syscall4(intptr_t n, intptr_t a, intptr_t b, intptr_t c, intptr_t d)
++{
++	register intptr_t a7 __asm__("ca7") = n;
++	register intptr_t a0 __asm__("ca0") = a;
++	register intptr_t a1 __asm__("ca1") = b;
++	register intptr_t a2 __asm__("ca2") = c;
++	register intptr_t a3 __asm__("ca3") = d;
++	__asm_syscall("C"(a7), "0"(a0), "C"(a1), "C"(a2), "C"(a3))
++}
++
++static inline intptr_t __syscall5(intptr_t n, intptr_t a, intptr_t b, intptr_t c, intptr_t d, intptr_t e)
++{
++	register intptr_t a7 __asm__("ca7") = n;
++	register intptr_t a0 __asm__("ca0") = a;
++	register intptr_t a1 __asm__("ca1") = b;
++	register intptr_t a2 __asm__("ca2") = c;
++	register intptr_t a3 __asm__("ca3") = d;
++	register intptr_t a4 __asm__("ca4") = e;
++	__asm_syscall("C"(a7), "0"(a0), "C"(a1), "C"(a2), "C"(a3), "C"(a4))
++}
++
++static inline intptr_t __syscall6(intptr_t n, intptr_t a, intptr_t b, intptr_t c, intptr_t d, intptr_t e, intptr_t f)
++{
++	register intptr_t a7 __asm__("ca7") = n;
++	register intptr_t a0 __asm__("ca0") = a;
++	register intptr_t a1 __asm__("ca1") = b;
++	register intptr_t a2 __asm__("ca2") = c;
++	register intptr_t a3 __asm__("ca3") = d;
++	register intptr_t a4 __asm__("ca4") = e;
++	register intptr_t a5 __asm__("ca5") = f;
++	__asm_syscall("C"(a7), "0"(a0), "C"(a1), "C"(a2), "C"(a3), "C"(a4), "C"(a5))
++}
++#else
+ #define __asm_syscall(...) \
+ 	__asm__ __volatile__ ("ecall\n\t" \
+ 	: "=r"(a0) : __VA_ARGS__ : "memory"); \
+@@ -71,6 +141,7 @@ static inline long __syscall6(long n, long a, long b, long c, long d, long e, lo
+ 	register long a5 __asm__("a5") = f;
+ 	__asm_syscall("r"(a7), "0"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(a4), "r"(a5))
+ }
++#endif
+ 
+ #define VDSO_USEFUL
+ #define VDSO_CGT_SYM "__vdso_clock_gettime"
+diff --git a/configure b/configure
+index 56cd5c9a2177fe1cc592d7872bd02f43418bf995..fb1be2ae7a964c6c64521978fb2e7a6bd1152264 100755
+--- a/configure
++++ b/configure
+@@ -518,7 +518,7 @@ fi
+ #
+ if test "$enable_builtins" = yes ; then
+   case "$ARCH" in
+-    aarch64|morello|x86_64|riscv64) ;;
++    aarch64|morello|x86_64|riscv64|riscv32) ;;
+     *) fail "$0: $ARCH is not checked for compiler builtins yet";;
+   esac
+   CFLAGS_AUTO="$CFLAGS_AUTO -DMUSL_USE_COMPILER_BUILTINS"
+diff --git a/include/elf.h b/include/elf.h
+index 8fe7155fbdc8801042398aeb9b714899b4ccefdb..2f6002beea678423020488b1f787b454b15e4475 100644
+--- a/include/elf.h
++++ b/include/elf.h
+@@ -992,6 +992,9 @@ typedef struct {
+   uint32_t a_type;
+   union {
+       uint32_t a_val;
++#ifdef __CHERI_PURE_CAPABILITY__
++      void *a_ptr;
++#endif
+   } a_un;
+ } Elf32_auxv_t;
+ 
+diff --git a/include/signal.h b/include/signal.h
+index 2f0c41cfb987b3a48fa8b8bc2b4aa04c2b9cb4a5..7076a9f403a64b02edb0ce7b64d903f412754b71 100644
+--- a/include/signal.h
++++ b/include/signal.h
+@@ -108,7 +108,7 @@ typedef struct {
+ 	int si_signo, si_errno, si_code;
+ #endif
+ 	union {
+-		char __pad[128 - 2*sizeof(int) - sizeof(long)];
++		char __pad[128 - 2*sizeof(int) - sizeof(void*)];
+ 		struct {
+ 			pid_t si_pid;
+ 			uid_t si_uid;
+diff --git a/src/internal/atomic_builtins.h b/src/internal/atomic_builtins.h
+index 2ba52d9dc87dbb9fe5fcb5640b41713259cd2323..736b9aecc9ea7cf090069d99e54ad5e154a472f0 100644
+--- a/src/internal/atomic_builtins.h
++++ b/src/internal/atomic_builtins.h
+@@ -67,6 +67,7 @@ static inline void a_or(volatile int *p, int v) {
+   __atomic_fetch_or(p, v, __ATOMIC_SEQ_CST);
+ }
+ 
++#if __SIZEOF_LONG__ == 8
+ #define a_and_64 a_and_64
+ static inline void a_and_64(volatile uint64_t *p, uint64_t v) {
+   __atomic_fetch_and(p, v, __ATOMIC_SEQ_CST);
+@@ -76,6 +77,7 @@ static inline void a_and_64(volatile uint64_t *p, uint64_t v) {
+ static inline void a_or_64(volatile uint64_t *p, uint64_t v) {
+   __atomic_fetch_or(p, v, __ATOMIC_SEQ_CST);
+ }
++#endif
+ 
+ #define a_or_l a_or_l
+ static inline void a_or_l(volatile void *p, long v) {
+@@ -102,10 +104,12 @@ static inline int a_ctz_32(uint32_t x) {
+   return __builtin_ctz(x);
+ }
+ 
++#if __SIZEOF_LONG__ == 8
+ #define a_ctz_64 a_ctz_64
+ static inline int a_ctz_64(uint64_t x) {
+   return __builtin_ctzl(x);
+ }
++#endif
+ 
+ #define a_ctz_l a_ctz_l
+ static inline int a_ctz_l(unsigned long x) {
+@@ -117,10 +121,12 @@ static inline int a_clz_32(uint32_t x) {
+   return __builtin_clz(x);
+ }
+ 
++#if __SIZEOF_LONG__ == 8
+ #define a_clz_64 a_clz_64
+ static inline int a_clz_64(uint64_t x) {
+   return __builtin_clzl(x);
+ }
++#endif
+ 
+ #define a_barrier a_barrier
+ static inline void a_barrier() {
+diff --git a/src/malloc/riscv32/lite_malloc.c b/src/malloc/riscv32/lite_malloc.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..2448c20cb274e30ba9267a4a37be008bfda9f973
+--- /dev/null
++++ b/src/malloc/riscv32/lite_malloc.c
+@@ -0,0 +1,3 @@
++#ifndef __CHERI_PURE_CAPABILITY__
++#include "../lite_malloc.c"
++#endif
+diff --git a/src/process/riscv32/vfork.S b/src/process/riscv32/vfork.S
+new file mode 100644
+index 0000000000000000000000000000000000000000..9c0e595e7ddab06efe6b0ba21f2c99908c10f8e9
+--- /dev/null
++++ b/src/process/riscv32/vfork.S
+@@ -0,0 +1,16 @@
++.global vfork
++.type vfork,@function
++vfork:
++	/* riscv does not have SYS_vfork, so we must use clone instead */
++	/* note: riscv's clone = clone(flags, sp, ptidptr, tls, ctidptr) */
++	li a7, 220
++	li a0, 0x100 | 0x4000 | 17 /* flags = CLONE_VM | CLONE_VFORK | SIGCHLD */
++#ifdef __CHERI_PURE_CAPABILITY__
++	ymv a1, sp
++#else
++	mv a1, sp
++#endif
++	/* the other arguments are ignoreable */
++	ecall
++	.hidden __syscall_ret
++	j __syscall_ret
+diff --git a/src/setjmp/riscv32/longjmp.S b/src/setjmp/riscv32/longjmp.S
+index b4e5458df22e68012915cb46f713a0230644d718..d5cbaf08dc186755b14b6987eab4b6495508915d 100644
+--- a/src/setjmp/riscv32/longjmp.S
++++ b/src/setjmp/riscv32/longjmp.S
+@@ -1,3 +1,4 @@
++#ifndef __CHERI_PURE_CAPABILITY__
+ .global __longjmp
+ .global _longjmp
+ .global longjmp
+@@ -46,3 +47,33 @@ longjmp:
+ 	seqz a0, a1
+ 	add a0, a0, a1
+ 	ret
++#else
++.global __longjmp
++.global _longjmp
++.global longjmp
++.type __longjmp, %function
++.type _longjmp,  %function
++.type longjmp,   %function
++__longjmp:
++_longjmp:
++longjmp:
++	ly s0,    (0*8)(a0)
++	ly s1,    (1*8)(a0)
++	ly s2,    (2*8)(a0)
++	ly s3,    (3*8)(a0)
++	ly s4,    (4*8)(a0)
++	ly s5,    (5*8)(a0)
++	ly s6,    (6*8)(a0)
++	ly s7,    (7*8)(a0)
++	ly s8,    (8*8)(a0)
++	ly s9,    (9*8)(a0)
++	ly s10,   (10*8)(a0)
++	ly s11,   (11*8)(a0)
++	ly sp,    (12*8)(a0)
++	ly ra,    (13*8)(a0)
++	yaddi a0, a0, (14 * 8)
++
++	seqz a0, a1
++	add a0, a0, a1
++	ret
++#endif
+diff --git a/src/setjmp/riscv32/setjmp.S b/src/setjmp/riscv32/setjmp.S
+index 5a1a41ef9af531e2d5dada4d822125268ab49cda..927d7fbf5bd842cb8a2c2dd56ae6b9548f79cc40 100644
+--- a/src/setjmp/riscv32/setjmp.S
++++ b/src/setjmp/riscv32/setjmp.S
+@@ -1,3 +1,4 @@
++#ifndef __CHERI_PURE_CAPABILITY__
+ .global __setjmp
+ .global _setjmp
+ .global setjmp
+@@ -45,3 +46,35 @@ setjmp:
+ 
+ 	li a0, 0
+ 	ret
++#else
++.global __setjmp
++.global _setjmp
++.global setjmp
++.type __setjmp, %function
++.type _setjmp,  %function
++.type setjmp,   %function
++__setjmp:
++_setjmp:
++setjmp:
++	sy s0,    (0*8)(a0)
++	sy s1,    (1*8)(a0)
++	sy s2,    (2*8)(a0)
++	sy s3,    (3*8)(a0)
++	sy s4,    (4*8)(a0)
++	sy s5,    (5*8)(a0)
++	sy s6,    (6*8)(a0)
++	sy s7,    (7*8)(a0)
++	sy s8,    (8*8)(a0)
++	sy s9,    (9*8)(a0)
++	sy s10,   (10*8)(a0)
++	sy s11,   (11*8)(a0)
++	sy sp,    (12*8)(a0)
++	sy ra,    (13*8)(a0)
++	yaddi a0, a0, (14 * 8)
++
++	li a0, 0
++	ret
++.size __setjmp, .-__setjmp
++.size _setjmp,  .-_setjmp
++.size setjmp,   .-setjmp
++#endif
+diff --git a/src/signal/riscv32/sigsetjmp.S b/src/signal/riscv32/sigsetjmp.S
+new file mode 100644
+index 0000000000000000000000000000000000000000..cdaa5fa835bfede15387ea1413fb1c9823abb492
+--- /dev/null
++++ b/src/signal/riscv32/sigsetjmp.S
+@@ -0,0 +1,52 @@
++#ifndef __CHERI_PURE_CAPABILITY__
++.global sigsetjmp
++.global __sigsetjmp
++.type sigsetjmp, %function
++.type __sigsetjmp, %function
++sigsetjmp:
++__sigsetjmp:
++	bnez a1, 1f
++	tail setjmp
++1:
++
++	sw ra, 152(a0)
++	sw s0, 164(a0)
++	mv s0, a0
++
++	call setjmp
++
++	mv a1, a0
++	mv a0, s0
++	lw s0, 164(a0)
++	lw ra, 152(a0)
++
++.hidden __sigsetjmp_tail
++	tail __sigsetjmp_tail
++#else
++.global sigsetjmp
++.global __sigsetjmp
++.type sigsetjmp, %function
++.type __sigsetjmp, %function
++sigsetjmp:
++__sigsetjmp:
++	bnez a1, 1f
++	lgy t0, setjmp
++	jr t0
++1:
++
++	sy ra, (14 * 8)(a0)
++	sy s0, (15 * 8)(a0)
++	ymv s0, a0
++
++	lgy t0, setjmp
++	jalr t0
++
++	ymv a1, a0
++	ymv a0, s0
++	ly s0, (15 * 8)(a0)
++	ly ra, (14 * 8)(a0)
++
++.hidden __sigsetjmp_tail
++	lgy t0, __sigsetjmp_tail
++	jr t0
++#endif
+diff --git a/src/signal/riscv32/sigsetjmp.s b/src/signal/riscv32/sigsetjmp.s
+deleted file mode 100644
+index c1caeab10409163eab1ddab459cb314a1188213a..0000000000000000000000000000000000000000
+--- a/src/signal/riscv32/sigsetjmp.s
++++ /dev/null
+@@ -1,23 +0,0 @@
+-.global sigsetjmp
+-.global __sigsetjmp
+-.type sigsetjmp, %function
+-.type __sigsetjmp, %function
+-sigsetjmp:
+-__sigsetjmp:
+-	bnez a1, 1f
+-	tail setjmp
+-1:
+-
+-	sw ra, 152(a0)
+-	sw s0, 164(a0)
+-	mv s0, a0
+-
+-	call setjmp
+-
+-	mv a1, a0
+-	mv a0, s0
+-	lw s0, 164(a0)
+-	lw ra, 152(a0)
+-
+-.hidden __sigsetjmp_tail
+-	tail __sigsetjmp_tail
+diff --git a/src/thread/riscv32/__set_thread_area.S b/src/thread/riscv32/__set_thread_area.S
+new file mode 100644
+index 0000000000000000000000000000000000000000..fb804f41a16e3bc07e988ef28a6e51c923025d5c
+--- /dev/null
++++ b/src/thread/riscv32/__set_thread_area.S
+@@ -0,0 +1,16 @@
++#ifndef __CHERI_PURE_CAPABILITY__
++.global __set_thread_area
++.type   __set_thread_area, %function
++__set_thread_area:
++	mv tp, a0
++	li a0, 0
++	ret
++#else
++.global __set_thread_area
++.type   __set_thread_area, %function
++__set_thread_area:
++	ymv tp, a0
++	li a0, 0
++	ret
++.size __set_thread_area, .-__set_thread_area
++#endif
+diff --git a/src/thread/riscv32/__set_thread_area.s b/src/thread/riscv32/__set_thread_area.s
+deleted file mode 100644
+index 828154d2976cc333d47f872365bc356d0422985c..0000000000000000000000000000000000000000
+--- a/src/thread/riscv32/__set_thread_area.s
++++ /dev/null
+@@ -1,6 +0,0 @@
+-.global __set_thread_area
+-.type   __set_thread_area, %function
+-__set_thread_area:
+-	mv tp, a0
+-	li a0, 0
+-	ret
+diff --git a/src/thread/riscv32/clone.S b/src/thread/riscv32/clone.S
+new file mode 100644
+index 0000000000000000000000000000000000000000..0be3621fea0347712676de15f4e65c0a5542982c
+--- /dev/null
++++ b/src/thread/riscv32/clone.S
+@@ -0,0 +1,75 @@
++#ifndef __CHERI_PURE_CAPABILITY__
++# __clone(func, stack, flags, arg, ptid, tls, ctid)
++#           a0,    a1,    a2,  a3,   a4,  a5,   a6
++
++# syscall(SYS_clone, flags, stack, ptid, tls, ctid)
++#                a7     a0,    a1,   a2,  a3,   a4
++
++.global __clone
++.type  __clone, %function
++__clone:
++	# Save func and arg to stack
++	andi a1, a1, -16
++	addi a1, a1, -16
++	sw a0, 0(a1)
++	sw a3, 4(a1)
++
++	# Call SYS_clone
++	mv a0, a2
++	mv a2, a4
++	mv a3, a5
++	mv a4, a6
++	li a7, 220 # SYS_clone
++	ecall
++
++	beqz a0, 1f
++	# Parent
++	ret
++
++	# Child
++1:      lw a1, 0(sp)
++	lw a0, 4(sp)
++	jalr a1
++
++	# Exit
++	li a7, 93 # SYS_exit
++	ecall
++#else
++# __clone(func, stack, flags, arg, ptid, tls, ctid)
++#           a0,    a1,    a2,  a3,   a4,  a5,   a6
++# cheri:   ca0,   ca1,    a2, ca3, 0(csp), 16(csp), 32(csp)
++
++# syscall(SYS_clone, flags, stack, ptid, tls, ctid)
++#                a7     a0,    a1,   a2,  a3,   a4
++
++.global __clone
++.type  __clone, %function
++__clone:
++	# Save func and arg to stack
++	yaddi a1, a1, -16
++	sy a0, 0(a1)
++	sy a3, 8(a1)
++
++	# Call SYS_clone
++	mv a0, a2
++	ly a2, 0(sp)
++	ly a3, 8(sp)
++	ly a4, 16(sp)
++	li a7, 220 # SYS_clone
++	ecall
++
++	beqz a0, 1f
++	# Parent
++	ret
++
++	# Child
++1:      ly a1, 0(sp)
++	ly a0, 8(sp)
++	jalr a1
++
++	# Exit
++	li a7, 93 # SYS_exit
++	ecall
++	.size __clone, .-__clone
++	
++#endif
+diff --git a/src/thread/riscv32/clone.s b/src/thread/riscv32/clone.s
+deleted file mode 100644
+index e2116e33142f32a895e494c3fb651375597c4e8f..0000000000000000000000000000000000000000
+--- a/src/thread/riscv32/clone.s
++++ /dev/null
+@@ -1,35 +0,0 @@
+-# __clone(func, stack, flags, arg, ptid, tls, ctid)
+-#           a0,    a1,    a2,  a3,   a4,  a5,   a6
+-
+-# syscall(SYS_clone, flags, stack, ptid, tls, ctid)
+-#                a7     a0,    a1,   a2,  a3,   a4
+-
+-.global __clone
+-.type  __clone, %function
+-__clone:
+-	# Save func and arg to stack
+-	andi a1, a1, -16
+-	addi a1, a1, -16
+-	sw a0, 0(a1)
+-	sw a3, 4(a1)
+-
+-	# Call SYS_clone
+-	mv a0, a2
+-	mv a2, a4
+-	mv a3, a5
+-	mv a4, a6
+-	li a7, 220 # SYS_clone
+-	ecall
+-
+-	beqz a0, 1f
+-	# Parent
+-	ret
+-
+-	# Child
+-1:      lw a1, 0(sp)
+-	lw a0, 4(sp)
+-	jalr a1
+-
+-	# Exit
+-	li a7, 93 # SYS_exit
+-	ecall
+diff --git a/src/thread/riscv32/syscall_cp.S b/src/thread/riscv32/syscall_cp.S
+new file mode 100644
+index 0000000000000000000000000000000000000000..c458ff11ac722e601492a03dfe5032f565aeb373
+--- /dev/null
++++ b/src/thread/riscv32/syscall_cp.S
+@@ -0,0 +1,67 @@
++#ifndef __CHERI_PURE_CAPABILITY__
++.global __cp_begin
++.hidden __cp_begin
++.global __cp_end
++.hidden __cp_end
++.global __cp_cancel
++.hidden __cp_cancel
++.hidden __cancel
++.global __syscall_cp_asm
++.hidden __syscall_cp_asm
++.type __syscall_cp_asm, %function
++__syscall_cp_asm:
++__cp_begin:
++	lw t0, 0(a0)
++	bnez t0, __cp_cancel
++
++	mv t0, a1
++	mv a0, a2
++	mv a1, a3
++	mv a2, a4
++	mv a3, a5
++	mv a4, a6
++	mv a5, a7
++	lw a6, 0(sp)
++	mv a7, t0
++	ecall
++__cp_end:
++	ret
++__cp_cancel:
++	tail __cancel
++#else
++.global __cp_begin
++.hidden __cp_begin
++.global __cp_end
++.hidden __cp_end
++.global __cp_cancel
++.hidden __cp_cancel
++.hidden __cancel
++.global __syscall_cp_asm
++.hidden __syscall_cp_asm
++.type __syscall_cp_asm, %function
++__syscall_cp_asm:
++__cp_begin:
++	.cfi_startproc
++	lw t0, 0(a0)
++	bnez t0, __cp_cancel
++
++	mv t0, a1
++	ymv a0, a2
++	ymv a1, a3
++	ymv a2, a4
++	ymv a3, a5
++	ymv a4, a6
++	ymv a5, a7
++	ly a6, 0(sp)
++	mv a7, t0
++	ecall
++__cp_end:
++	ret
++__cp_cancel:
++	lgy t0, __cancel
++	jr t0
++	.cfi_endproc
++	.size __cp_cancel, .-__cp_cancel
++	.size __cp_begin, __cp_end-__cp_begin
++	
++#endif
+diff --git a/src/thread/riscv32/syscall_cp.s b/src/thread/riscv32/syscall_cp.s
+deleted file mode 100644
+index 079d1ba01646b2b0cb638419ef07c3bb329e80d6..0000000000000000000000000000000000000000
+--- a/src/thread/riscv32/syscall_cp.s
++++ /dev/null
+@@ -1,29 +0,0 @@
+-.global __cp_begin
+-.hidden __cp_begin
+-.global __cp_end
+-.hidden __cp_end
+-.global __cp_cancel
+-.hidden __cp_cancel
+-.hidden __cancel
+-.global __syscall_cp_asm
+-.hidden __syscall_cp_asm
+-.type __syscall_cp_asm, %function
+-__syscall_cp_asm:
+-__cp_begin:
+-	lw t0, 0(a0)
+-	bnez t0, __cp_cancel
+-
+-	mv t0, a1
+-	mv a0, a2
+-	mv a1, a3
+-	mv a2, a4
+-	mv a3, a5
+-	mv a4, a6
+-	mv a5, a7
+-	lw a6, 0(sp)
+-	mv a7, t0
+-	ecall
+-__cp_end:
+-	ret
+-__cp_cancel:
+-	tail __cancel

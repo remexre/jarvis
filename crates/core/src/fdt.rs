@@ -100,9 +100,9 @@ pub fn board(ram: u32, bootargs: &str, initrd: Option<(u32, u32)>) -> Vec<u8> {
                 w.str("compatible", "riscv");
                 w.str("mmu-type", "riscv,sv32");
                 w.str("riscv,isa-base", "rv32i");
-                let ext = "i\0m\0a\0c\0zicntr\0zicsr\0zifencei\0sstc\0svade";
+                let ext = "i\0m\0a\0c\0zicntr\0zicsr\0zifencei\0sstc\0svade\0y\0zyhybrid";
                 w.str("riscv,isa-extensions", ext);
-                w.str("riscv,isa", "rv32imac_zicntr_zicsr_zifencei_sstc_svade");
+                w.str("riscv,isa", "rv32imac_zicntr_zicsr_zifencei_sstc_svade_y_zyhybrid");
                 w.node("interrupt-controller", |w| {
                     w.cells("#interrupt-cells", &[1]);
                     w.flag("interrupt-controller");

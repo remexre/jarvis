@@ -1,0 +1,3166 @@
+diff --git a/arch/riscv/Kconfig b/arch/riscv/Kconfig
+index c6723ce8c8993199414971658b15e3a5c9c304b1..1bac037448fb3fb76a4829570929984a06e3e8b8 100644
+--- a/arch/riscv/Kconfig
++++ b/arch/riscv/Kconfig
+@@ -448,6 +448,7 @@ config RISCV_ISA_APPEND
+ # such that it can only map 2GiB of memory.
+ choice
+ 	prompt "Kernel Code Model"
++	default CMODEL_MEDANY if RISCV_CHERI
+ 	default CMODEL_MEDLOW if 32BIT
+ 	default CMODEL_MEDANY if 64BIT
+ 
+@@ -724,6 +725,8 @@ config TOOLCHAIN_HAS_ZABHLRSC
+ 	default y
+ 	depends on !64BIT || $(cc-option,-mabi=lp64 -march=rv64ima_zabhlrsc)
+ 	depends on !32BIT || $(cc-option,-mabi=ilp32 -march=rv32ima_zabhlrsc)
++	# On rv32 CHERI the hart may not have it, see asm/cmpxchg.h.
++	depends on !(RISCV_CHERI && 32BIT)
+ 	depends on AS_HAS_OPTION_ARCH
+ 
+ config TOOLCHAIN_HAS_ZACAS
+@@ -1374,22 +1377,28 @@ config RISCV_ISA_FALLBACK
+ config CC_HAS_RISCV_CHERI
+ 	def_bool $(cc-option,-march=rv64imafdc_zcherihybrid -mabi=l64pc128d)
+ 
++# Base Y (RVY), the ratification track successor of Zcheripurecap.
++config CC_HAS_RISCV_Y
++	def_bool $(cc-option,-march=rv32yma_zyhybrid -mabi=il32pc64)
++
+ config CC_HAS_RISCV_CHERI_ZCHERILEVELS
+ 	def_bool $(cc-option,-march=rv64imafdc_zcherilevels -mabi=l64pc128d)
+ 
+ config RISCV_CHERI
+ 	bool "RISCV CHERI capability support"
+ 	default n
+-	depends on CC_HAS_RISCV_CHERI
+-	depends on 64BIT
++	depends on (64BIT && CC_HAS_RISCV_CHERI) || (32BIT && CC_HAS_RISCV_Y && !SMP)
+ 	select ARCH_NO_SWAP
+ 	select ARCH_HAS_CHERI_CAPABILITIES
+ 	select ARCH_HAS_CHERI_UABI_AND_KERNEL
+-	select ARCH_USES_HIGH_VMA_FLAGS
++	select ARCH_USES_HIGH_VMA_FLAGS if 64BIT
+ 	help
+ 	  RISCV CHERI is an implementation of the CHERI capability
+ 	  architecture for RISCV.
+ 
++	  On rv64 this targets the Zcheripurecap draft (v0.9.x). On rv32 it
++	  targets base Y with Zyhybrid, and the RV32LYA capability format.
++
+ config RISCV_CHERI_DEBUG_USER_COPY
+ 	bool "Debug capability tags in usercopy"
+ 	default n
+diff --git a/arch/riscv/Makefile b/arch/riscv/Makefile
+index d20ca72d37a8d945e6783f1ce3945b30e9f64019..fe282a43d5931a9e1be2b42a33dd2ce492957a69 100644
+--- a/arch/riscv/Makefile
++++ b/arch/riscv/Makefile
+@@ -33,6 +33,23 @@ ifeq ($(CONFIG_CMODEL_MEDLOW),y)
+ KBUILD_CFLAGS_MODULE += -mcmodel=medany
+ endif
+ 
++# Enable all kinds of cheri related errors.
++# FIXCHERI: Not sure why the library redeclaration triggers. Silence for now.
++cheri-warnings := -Wno-incompatible-library-redeclaration \
++		  -Werror=cheri-capability-misuse \
++		  -Werror=cheri-provenance \
++		  -Werror=cheri-misaligned \
++		  -Werror=cheri-bitwise-operations \
++		  -Werror=cheri-implicit-conversion \
++		  -Werror=cheri-implicit-conversion-sign \
++		  -Werror=cheri-pointer-conversion \
++		  -Werror=cheri-prototypes \
++		  -Werror=cheri-prototypes-strict \
++		  -Werror=cheri-pedantic \
++		  -Wno-error=cheri-inefficient \
++		  -Wno-capability-to-integer-cast \
++		  -Wno-cheri-provenance-pedantic
++
+ export BITS
+ ifeq ($(CONFIG_ARCH_RV64I),y)
+ 	BITS := 64
+@@ -43,23 +60,7 @@ ifneq ($(CONFIG_CHERI_KERNEL),y)
+ else
+ 	KBUILD_CFLAGS += -mabi=l64pc128
+ 	KBUILD_AFLAGS += -mabi=l64pc128
+-	# FIXCHERI: Not sure why this triggers. Silence for now.
+-	KBUILD_CFLAGS += -Wno-incompatible-library-redeclaration
+-	# Enable all kinds of cheri related errors
+-	KBUILD_CFLAGS += \
+-		-Werror=cheri-capability-misuse \
+-		-Werror=cheri-provenance \
+-		-Werror=cheri-misaligned \
+-		-Werror=cheri-bitwise-operations \
+-		-Werror=cheri-implicit-conversion \
+-		-Werror=cheri-implicit-conversion-sign \
+-		-Werror=cheri-pointer-conversion \
+-		-Werror=cheri-prototypes \
+-		-Werror=cheri-prototypes-strict \
+-		-Werror=cheri-pedantic \
+-		-Wno-error=cheri-inefficient \
+-		-Wno-capability-to-integer-cast \
+-		-Wno-cheri-provenance-pedantic
++	KBUILD_CFLAGS += $(cheri-warnings)
+ endif
+ 
+ 	KBUILD_LDFLAGS += -melf64lriscv
+@@ -69,8 +70,14 @@ endif
+ else
+ 	BITS := 32
+ 
++ifneq ($(CONFIG_CHERI_KERNEL),y)
+ 	KBUILD_CFLAGS += -mabi=ilp32
+ 	KBUILD_AFLAGS += -mabi=ilp32
++else
++	KBUILD_CFLAGS += -mabi=il32pc64
++	KBUILD_AFLAGS += -mabi=il32pc64
++	KBUILD_CFLAGS += $(cheri-warnings)
++endif
+ 	KBUILD_LDFLAGS += -melf32lriscv
+ endif
+ 
+@@ -113,14 +120,19 @@ riscv-march-$(CONFIG_TOOLCHAIN_HAS_ZABHA) := $(riscv-march-y)_zabha
+ riscv-march-$(CONFIG_TOOLCHAIN_HAS_ZABHLRSC) := $(riscv-march-y)_zabhlrsc
+ 
+ # Enable RISCV CHERI support if requested
++ifeq ($(CONFIG_ARCH_RV32I),y)
++# Y is a base ISA of its own, so it takes the place of the i in rv32i.
++riscv-march-$(CONFIG_CHERI_KERNEL) := $(patsubst rv32i%,rv32y%,$(riscv-march-y))_zyhybrid
++else
+ riscv-march-$(CONFIG_CHERI_KERNEL) := $(riscv-march-y)_zcherihybrid
+ ifeq ($(CONFIG_CHERI_KERNEL),y)
+ riscv-march-$(CONFIG_CC_HAS_RISCV_CHERI_ZCHERILEVELS) := $(riscv-march-y)_zcherilevels
+ endif
++endif
+ 
+ riscv-march-y := $(riscv-march-y)$(CONFIG_RISCV_ISA_APPEND)
+ 
+-KBUILD_BASE_ISA = -march=$(shell echo $(riscv-march-y) | sed -E 's/(rv32ima|rv64ima)fd([^v_]*)v?/\1\2/')
++KBUILD_BASE_ISA = -march=$(shell echo $(riscv-march-y) | sed -E 's/(rv32ima|rv32yma|rv64ima)fd([^v_]*)v?/\1\2/')
+ export KBUILD_BASE_ISA
+ 
+ # Remove F,D,V from isa string for all. Keep extensions between "fd" and "v" by
+diff --git a/arch/riscv/include/asm/asm.h b/arch/riscv/include/asm/asm.h
+index 6d789e22bc84c23215bc7b58b244af27f683a080..a27e6f40f63e0e7d1ca6a2ea46d8193e845b1ed7 100644
+--- a/arch/riscv/include/asm/asm.h
++++ b/arch/riscv/include/asm/asm.h
+@@ -7,6 +7,7 @@
+ #define _ASM_RISCV_ASM_H
+ 
+ #include "asm/cherimap.h"
++#include "asm/rvy.h"
+ 
+ #ifdef __ASSEMBLER__
+ #define __ASM_STR(x)	x
+@@ -39,9 +40,14 @@
+ 
+ #ifdef CONFIG_CHERI_KERNEL
+ 
++#ifdef __riscv_y
++#define CREG_L		__ASM_STR(ly)
++#define CREG_S		__ASM_STR(sy)
++#else
+ #define CREG_L		__ASM_STR(lc)
+ #define CREG_S		__ASM_STR(sc)
+-#define CREG_ASM	__REG_SEL(.chericap, .dword)
++#endif
++#define CREG_ASM	__ASM_STR(.chericap)
+ #define CSZREG		__REG_SEL(16, 8)
+ #define CLGREG		__REG_SEL(4, 3)
+ #define PTRC		"C"
+@@ -69,6 +75,18 @@
+ #define RISCV_SZPTR		"16"
+ #define RISCV_LGPTR		"4"
+ #endif
++#elif __SIZEOF_POINTER__ == 8 && defined(__CHERI_PURE_CAPABILITY__)
++#ifdef __ASSEMBLER__
++#define RISCV_PTR		.chericap
++#define RISCV_PTRADDR		.word
++#define RISCV_SZPTR		8
++#define RISCV_LGPTR		3
++#else
++#define RISCV_PTR		".chericap"
++#define RISCV_PTRADDR		".word"
++#define RISCV_SZPTR		"8"
++#define RISCV_LGPTR		"3"
++#endif
+ #elif __SIZEOF_POINTER__ == 8
+ #ifdef __ASSEMBLER__
+ #define RISCV_PTR		.dword
+@@ -208,7 +226,7 @@
+ .option norelax
+ #ifdef CONFIG_CHERI_KERNEL
+ 	/* CHERI does not use the global pointer. Load it with cnull. */
+-	mv cgp, cnull
++	cmv cgp, cnull
+ #else
+ 	la gp, __global_pointer$
+ #endif
+diff --git a/arch/riscv/include/asm/asmcheri.h b/arch/riscv/include/asm/asmcheri.h
+index 5984aeb5f54e55b2b75e1fedfb623120f5bc89c6..49bf299dd5afa09d031a8027b3a991cff7f16be5 100644
+--- a/arch/riscv/include/asm/asmcheri.h
++++ b/arch/riscv/include/asm/asmcheri.h
+@@ -11,6 +11,41 @@
+ 
+ #ifdef CONFIG_CHERI_KERNEL
+ 
++#ifdef __riscv_y
++
++/* Replacement macro for la */
++.macro la dst sym
++lly \dst, \sym
++.endm
++
++/* On RVY csrr and csrw move whole capabilities where the CSR holds one. */
++.macro ccsrr gpr csr
++	csrr \gpr, \csr
++.endm
++.macro ccsrw csr gpr
++	csrw \csr, \gpr
++.endm
++
++.macro enter_capmode reg
++	ymodeswy
++.endm
++
++/* Zylg is not supported on RVY. */
++.macro detect_cheri_levels res, scratchmem, tmp
++	li \res, 0
++.endm
++
++.macro setup_pcc cap tmp1 tmp2
++	la \tmp1, \cap
++	ly \tmp1, (\tmp1)
++	la \tmp2, 1f
++	yaddrw \tmp1, \tmp1, \tmp2
++	jr \tmp1
++1:
++.endm
++
++#else /* __riscv_y */
++
+ /* Replacement macro for la */
+ .macro la dst sym
+ llc c\dst, \sym
+@@ -120,6 +155,23 @@ DECLARE_CAP_CSR(CSR_SSP)
+ 	sub \res, \res, \tmp
+ .endm
+ 
++/*
++ * Derive the current pcc from the given capability in memory.
++ * @param cap The name of the code capability.
++ * @param tmp1 Temporary.
++ * @param tmp2 Temporary.
++ */
++.macro setup_pcc cap tmp1 tmp2
++	la \tmp1, \cap
++	lc c\tmp1, (c\tmp1)
++	la \tmp2, 1f
++	scaddr c\tmp1, c\tmp1, \tmp2
++	jr c\tmp1
++1:
++.endm
++
++#endif /* __riscv_y */
++
+ /*
+  * Reset all general purpose registers except sp and tp to zero.
+  */
+@@ -157,21 +209,6 @@ DECLARE_CAP_CSR(CSR_SSP)
+ 	li x31, 0
+ .endm
+ 
+-/*
+- * Derive the current pcc from the given capability in memory.
+- * @param cap The name of the code capability.
+- * @param tmp1 Temporary.
+- * @param tmp2 Temporary.
+- */
+-.macro setup_pcc cap tmp1 tmp2
+-	la \tmp1, \cap
+-	lc c\tmp1, (c\tmp1)
+-	la \tmp2, 1f
+-	scaddr c\tmp1, c\tmp1, \tmp2
+-	jr c\tmp1
+-1:
+-.endm
+-
+ #else /* CONFIG_CHERI_KERNEL */
+ 
+ .macro enter_capmode reg
+diff --git a/arch/riscv/include/asm/cheri.h b/arch/riscv/include/asm/cheri.h
+index 321775c44d9af1ec9119351619db07669e5beb3a..2e62f78436322807499a3fe634cb972575ad1567 100644
+--- a/arch/riscv/include/asm/cheri.h
++++ b/arch/riscv/include/asm/cheri.h
+@@ -44,6 +44,19 @@
+ #define CHERI_PERMS_EXEC \
+ 	(CHERI_PERM_EXECUTE | CHERI_PERM_SYSTEM_REGS)
+ 
++/*
++ * Permissions of kernel code. RV32LYA has no encoding for code that can access
++ * system registers and cannot write: clearing W clears ASR as well. So on rv32
++ * only the page tables keep the kernel from writing to its text.
++ */
++#if __riscv_xlen == 32
++#define CHERI_PERMS_KERNEL_CODE \
++	(CHERI_PERMS_READ | CHERI_PERMS_WRITE | CHERI_PERMS_EXEC)
++#else
++#define CHERI_PERMS_KERNEL_CODE \
++	(CHERI_PERMS_READ | CHERI_PERMS_EXEC)
++#endif
++
+ #ifdef CONFIG_CHERI_KERNEL
+ 
+ #ifndef __ASSEMBLY__
+diff --git a/arch/riscv/include/asm/cherimap.h b/arch/riscv/include/asm/cherimap.h
+index 4ab2990678df8148c2393e19c195e9a4a9d3ba76..da439b366cd428329570e3d3d4103f4bca5acdf5 100644
+--- a/arch/riscv/include/asm/cherimap.h
++++ b/arch/riscv/include/asm/cherimap.h
+@@ -2,261 +2,405 @@
+ #define __ASM_CHERIMAP_H
+ 
+ 
++/*
++ * Base Y (RVY) assembly names capability registers like integer registers,
++ * and rejects the c prefix of the older syntax. C code still uses the prefixed
++ * names, for register variables.
++ */
++#if defined(__riscv_y) && defined(__ASSEMBLY__)
++#define __CREG_IS_IREG
++#endif
++
+ /* Registers */
++#ifdef __CREG_IS_IREG
++#define __CAPREG_ra	ra
++#define __CAPREG_x1	x1
++#define cra		ra
++#define c1		x1
++#define __CAPREG_sp	sp
++#define __CAPREG_x2	x2
++#define csp		sp
++#define c2		x2
++#define __CAPREG_gp	gp
++#define __CAPREG_x3	x3
++#define cgp		gp
++#define c3		x3
++#define __CAPREG_tp	tp
++#define __CAPREG_x4	x4
++#define ctp		tp
++#define c4		x4
++#define __CAPREG_t0	t0
++#define __CAPREG_x5	x5
++#define ct0		t0
++#define c5		x5
++#define __CAPREG_t1	t1
++#define __CAPREG_x6	x6
++#define ct1		t1
++#define c6		x6
++#define __CAPREG_t2	t2
++#define __CAPREG_x7	x7
++#define ct2		t2
++#define c7		x7
++#define __CAPREG_s0	s0
++#define __CAPREG_x8	x8
++#define cs0		s0
++#define c8		x8
++#define __CAPREG_s1	s1
++#define __CAPREG_x9	x9
++#define cs1		s1
++#define c9		x9
++#define __CAPREG_a0	a0
++#define __CAPREG_x10	x10
++#define ca0		a0
++#define c10		x10
++#define __CAPREG_a1	a1
++#define __CAPREG_x11	x11
++#define ca1		a1
++#define c11		x11
++#define __CAPREG_a2	a2
++#define __CAPREG_x12	x12
++#define ca2		a2
++#define c12		x12
++#define __CAPREG_a3	a3
++#define __CAPREG_x13	x13
++#define ca3		a3
++#define c13		x13
++#define __CAPREG_a4	a4
++#define __CAPREG_x14	x14
++#define ca4		a4
++#define c14		x14
++#define __CAPREG_a5	a5
++#define __CAPREG_x15	x15
++#define ca5		a5
++#define c15		x15
++#define __CAPREG_a6	a6
++#define __CAPREG_x16	x16
++#define ca6		a6
++#define c16		x16
++#define __CAPREG_a7	a7
++#define __CAPREG_x17	x17
++#define ca7		a7
++#define c17		x17
++#define __CAPREG_s2	s2
++#define __CAPREG_x18	x18
++#define cs2		s2
++#define c18		x18
++#define __CAPREG_s3	s3
++#define __CAPREG_x19	x19
++#define cs3		s3
++#define c19		x19
++#define __CAPREG_s4	s4
++#define __CAPREG_x20	x20
++#define cs4		s4
++#define c20		x20
++#define __CAPREG_s5	s5
++#define __CAPREG_x21	x21
++#define cs5		s5
++#define c21		x21
++#define __CAPREG_s6	s6
++#define __CAPREG_x22	x22
++#define cs6		s6
++#define c22		x22
++#define __CAPREG_s7	s7
++#define __CAPREG_x23	x23
++#define cs7		s7
++#define c23		x23
++#define __CAPREG_s8	s8
++#define __CAPREG_x24	x24
++#define cs8		s8
++#define c24		x24
++#define __CAPREG_s9	s9
++#define __CAPREG_x25	x25
++#define cs9		s9
++#define c25		x25
++#define __CAPREG_s10	s10
++#define __CAPREG_x26	x26
++#define cs10		s10
++#define c26		x26
++#define __CAPREG_s11	s11
++#define __CAPREG_x27	x27
++#define cs11		s11
++#define c27		x27
++#define __CAPREG_t3	t3
++#define __CAPREG_x28	x28
++#define ct3		t3
++#define c28		x28
++#define __CAPREG_t4	t4
++#define __CAPREG_x29	x29
++#define ct4		t4
++#define c29		x29
++#define __CAPREG_t5	t5
++#define __CAPREG_x30	x30
++#define ct5		t5
++#define c30		x30
++#define __CAPREG_t6	t6
++#define __CAPREG_x31	x31
++#define ct6		t6
++#define c31		x31
++#else
+ #define __CAPREG_ra	cra
+ #define __CAPREG_cra	cra
+ #define __CAPREG_x1	c1
+ #define __CAPREG_c1	c1
+-#define __INTREG_ra	ra
+-#define __INTREG_cra	ra
+-#define __INTREG_x1	x1
+-#define __INTREG_c1	x1
+ #define __CAPREG_sp	csp
+ #define __CAPREG_csp	csp
+ #define __CAPREG_x2	c2
+ #define __CAPREG_c2	c2
+-#define __INTREG_sp	sp
+-#define __INTREG_csp	sp
+-#define __INTREG_x2	x2
+-#define __INTREG_c2	x2
+ #define __CAPREG_gp	cgp
+ #define __CAPREG_cgp	cgp
+ #define __CAPREG_x3	c3
+ #define __CAPREG_c3	c3
+-#define __INTREG_gp	gp
+-#define __INTREG_cgp	gp
+-#define __INTREG_x3	x3
+-#define __INTREG_c3	x3
+ #define __CAPREG_tp	ctp
+ #define __CAPREG_ctp	ctp
+ #define __CAPREG_x4	c4
+ #define __CAPREG_c4	c4
+-#define __INTREG_tp	tp
+-#define __INTREG_ctp	tp
+-#define __INTREG_x4	x4
+-#define __INTREG_c4	x4
+ #define __CAPREG_t0	ct0
+ #define __CAPREG_ct0	ct0
+ #define __CAPREG_x5	c5
+ #define __CAPREG_c5	c5
+-#define __INTREG_t0	t0
+-#define __INTREG_ct0	t0
+-#define __INTREG_x5	x5
+-#define __INTREG_c5	x5
+ #define __CAPREG_t1	ct1
+ #define __CAPREG_ct1	ct1
+ #define __CAPREG_x6	c6
+ #define __CAPREG_c6	c6
+-#define __INTREG_t1	t1
+-#define __INTREG_ct1	t1
+-#define __INTREG_x6	x6
+-#define __INTREG_c6	x6
+ #define __CAPREG_t2	ct2
+ #define __CAPREG_ct2	ct2
+ #define __CAPREG_x7	c7
+ #define __CAPREG_c7	c7
+-#define __INTREG_t2	t2
+-#define __INTREG_ct2	t2
+-#define __INTREG_x7	x7
+-#define __INTREG_c7	x7
+ #define __CAPREG_s0	cs0
+ #define __CAPREG_cs0	cs0
+ #define __CAPREG_x8	c8
+ #define __CAPREG_c8	c8
+-#define __INTREG_s0	s0
+-#define __INTREG_cs0	s0
+-#define __INTREG_x8	x8
+-#define __INTREG_c8	x8
+ #define __CAPREG_s1	cs1
+ #define __CAPREG_cs1	cs1
+ #define __CAPREG_x9	c9
+ #define __CAPREG_c9	c9
+-#define __INTREG_s1	s1
+-#define __INTREG_cs1	s1
+-#define __INTREG_x9	x9
+-#define __INTREG_c9	x9
+ #define __CAPREG_a0	ca0
+ #define __CAPREG_ca0	ca0
+ #define __CAPREG_x10	c10
+ #define __CAPREG_c10	c10
+-#define __INTREG_a0	a0
+-#define __INTREG_ca0	a0
+-#define __INTREG_x10	x10
+-#define __INTREG_c10	x10
+ #define __CAPREG_a1	ca1
+ #define __CAPREG_ca1	ca1
+ #define __CAPREG_x11	c11
+ #define __CAPREG_c11	c11
+-#define __INTREG_a1	a1
+-#define __INTREG_ca1	a1
+-#define __INTREG_x11	x11
+-#define __INTREG_c11	x11
+ #define __CAPREG_a2	ca2
+ #define __CAPREG_ca2	ca2
+ #define __CAPREG_x12	c12
+ #define __CAPREG_c12	c12
+-#define __INTREG_a2	a2
+-#define __INTREG_ca2	a2
+-#define __INTREG_x12	x12
+-#define __INTREG_c12	x12
+ #define __CAPREG_a3	ca3
+ #define __CAPREG_ca3	ca3
+ #define __CAPREG_x13	c13
+ #define __CAPREG_c13	c13
+-#define __INTREG_a3	a3
+-#define __INTREG_ca3	a3
+-#define __INTREG_x13	x13
+-#define __INTREG_c13	x13
+ #define __CAPREG_a4	ca4
+ #define __CAPREG_ca4	ca4
+ #define __CAPREG_x14	c14
+ #define __CAPREG_c14	c14
+-#define __INTREG_a4	a4
+-#define __INTREG_ca4	a4
+-#define __INTREG_x14	x14
+-#define __INTREG_c14	x14
+ #define __CAPREG_a5	ca5
+ #define __CAPREG_ca5	ca5
+ #define __CAPREG_x15	c15
+ #define __CAPREG_c15	c15
+-#define __INTREG_a5	a5
+-#define __INTREG_ca5	a5
+-#define __INTREG_x15	x15
+-#define __INTREG_c15	x15
+ #define __CAPREG_a6	ca6
+ #define __CAPREG_ca6	ca6
+ #define __CAPREG_x16	c16
+ #define __CAPREG_c16	c16
+-#define __INTREG_a6	a6
+-#define __INTREG_ca6	a6
+-#define __INTREG_x16	x16
+-#define __INTREG_c16	x16
+ #define __CAPREG_a7	ca7
+ #define __CAPREG_ca7	ca7
+ #define __CAPREG_x17	c17
+ #define __CAPREG_c17	c17
+-#define __INTREG_a7	a7
+-#define __INTREG_ca7	a7
+-#define __INTREG_x17	x17
+-#define __INTREG_c17	x17
+ #define __CAPREG_s2	cs2
+ #define __CAPREG_cs2	cs2
+ #define __CAPREG_x18	c18
+ #define __CAPREG_c18	c18
+-#define __INTREG_s2	s2
+-#define __INTREG_cs2	s2
+-#define __INTREG_x18	x18
+-#define __INTREG_c18	x18
+ #define __CAPREG_s3	cs3
+ #define __CAPREG_cs3	cs3
+ #define __CAPREG_x19	c19
+ #define __CAPREG_c19	c19
+-#define __INTREG_s3	s3
+-#define __INTREG_cs3	s3
+-#define __INTREG_x19	x19
+-#define __INTREG_c19	x19
+ #define __CAPREG_s4	cs4
+ #define __CAPREG_cs4	cs4
+ #define __CAPREG_x20	c20
+ #define __CAPREG_c20	c20
+-#define __INTREG_s4	s4
+-#define __INTREG_cs4	s4
+-#define __INTREG_x20	x20
+-#define __INTREG_c20	x20
+ #define __CAPREG_s5	cs5
+ #define __CAPREG_cs5	cs5
+ #define __CAPREG_x21	c21
+ #define __CAPREG_c21	c21
+-#define __INTREG_s5	s5
+-#define __INTREG_cs5	s5
+-#define __INTREG_x21	x21
+-#define __INTREG_c21	x21
+ #define __CAPREG_s6	cs6
+ #define __CAPREG_cs6	cs6
+ #define __CAPREG_x22	c22
+ #define __CAPREG_c22	c22
+-#define __INTREG_s6	s6
+-#define __INTREG_cs6	s6
+-#define __INTREG_x22	x22
+-#define __INTREG_c22	x22
+ #define __CAPREG_s7	cs7
+ #define __CAPREG_cs7	cs7
+ #define __CAPREG_x23	c23
+ #define __CAPREG_c23	c23
+-#define __INTREG_s7	s7
+-#define __INTREG_cs7	s7
+-#define __INTREG_x23	x23
+-#define __INTREG_c23	x23
+ #define __CAPREG_s8	cs8
+ #define __CAPREG_cs8	cs8
+ #define __CAPREG_x24	c24
+ #define __CAPREG_c24	c24
+-#define __INTREG_s8	s8
+-#define __INTREG_cs8	s8
+-#define __INTREG_x24	x24
+-#define __INTREG_c24	x24
+ #define __CAPREG_s9	cs9
+ #define __CAPREG_cs9	cs9
+ #define __CAPREG_x25	c25
+ #define __CAPREG_c25	c25
+-#define __INTREG_s9	s9
+-#define __INTREG_cs9	s9
+-#define __INTREG_x25	x25
+-#define __INTREG_c25	x25
+ #define __CAPREG_s10	cs10
+ #define __CAPREG_cs10	cs10
+ #define __CAPREG_x26	c26
+ #define __CAPREG_c26	c26
+-#define __INTREG_s10	s10
+-#define __INTREG_cs10	s10
+-#define __INTREG_x26	x26
+-#define __INTREG_c26	x26
+ #define __CAPREG_s11	cs11
+ #define __CAPREG_cs11	cs11
+ #define __CAPREG_x27	c27
+ #define __CAPREG_c27	c27
+-#define __INTREG_s11	s11
+-#define __INTREG_cs11	s11
+-#define __INTREG_x27	x27
+-#define __INTREG_c27	x27
+ #define __CAPREG_t3	ct3
+ #define __CAPREG_ct3	ct3
+ #define __CAPREG_x28	c28
+ #define __CAPREG_c28	c28
+-#define __INTREG_t3	t3
+-#define __INTREG_ct3	t3
+-#define __INTREG_x28	x28
+-#define __INTREG_c28	x28
+ #define __CAPREG_t4	ct4
+ #define __CAPREG_ct4	ct4
+ #define __CAPREG_x29	c29
+ #define __CAPREG_c29	c29
+-#define __INTREG_t4	t4
+-#define __INTREG_ct4	t4
+-#define __INTREG_x29	x29
+-#define __INTREG_c29	x29
+ #define __CAPREG_t5	ct5
+ #define __CAPREG_ct5	ct5
+ #define __CAPREG_x30	c30
+ #define __CAPREG_c30	c30
+-#define __INTREG_t5	t5
+-#define __INTREG_ct5	t5
+-#define __INTREG_x30	x30
+-#define __INTREG_c30	x30
+ #define __CAPREG_t6	ct6
+ #define __CAPREG_ct6	ct6
+ #define __CAPREG_x31	c31
+ #define __CAPREG_c31	c31
++#endif
++
++#define __INTREG_ra	ra
++#define __INTREG_cra	ra
++#define __INTREG_x1	x1
++#define __INTREG_c1	x1
++#define __INTREG_sp	sp
++#define __INTREG_csp	sp
++#define __INTREG_x2	x2
++#define __INTREG_c2	x2
++#define __INTREG_gp	gp
++#define __INTREG_cgp	gp
++#define __INTREG_x3	x3
++#define __INTREG_c3	x3
++#define __INTREG_tp	tp
++#define __INTREG_ctp	tp
++#define __INTREG_x4	x4
++#define __INTREG_c4	x4
++#define __INTREG_t0	t0
++#define __INTREG_ct0	t0
++#define __INTREG_x5	x5
++#define __INTREG_c5	x5
++#define __INTREG_t1	t1
++#define __INTREG_ct1	t1
++#define __INTREG_x6	x6
++#define __INTREG_c6	x6
++#define __INTREG_t2	t2
++#define __INTREG_ct2	t2
++#define __INTREG_x7	x7
++#define __INTREG_c7	x7
++#define __INTREG_s0	s0
++#define __INTREG_cs0	s0
++#define __INTREG_x8	x8
++#define __INTREG_c8	x8
++#define __INTREG_s1	s1
++#define __INTREG_cs1	s1
++#define __INTREG_x9	x9
++#define __INTREG_c9	x9
++#define __INTREG_a0	a0
++#define __INTREG_ca0	a0
++#define __INTREG_x10	x10
++#define __INTREG_c10	x10
++#define __INTREG_a1	a1
++#define __INTREG_ca1	a1
++#define __INTREG_x11	x11
++#define __INTREG_c11	x11
++#define __INTREG_a2	a2
++#define __INTREG_ca2	a2
++#define __INTREG_x12	x12
++#define __INTREG_c12	x12
++#define __INTREG_a3	a3
++#define __INTREG_ca3	a3
++#define __INTREG_x13	x13
++#define __INTREG_c13	x13
++#define __INTREG_a4	a4
++#define __INTREG_ca4	a4
++#define __INTREG_x14	x14
++#define __INTREG_c14	x14
++#define __INTREG_a5	a5
++#define __INTREG_ca5	a5
++#define __INTREG_x15	x15
++#define __INTREG_c15	x15
++#define __INTREG_a6	a6
++#define __INTREG_ca6	a6
++#define __INTREG_x16	x16
++#define __INTREG_c16	x16
++#define __INTREG_a7	a7
++#define __INTREG_ca7	a7
++#define __INTREG_x17	x17
++#define __INTREG_c17	x17
++#define __INTREG_s2	s2
++#define __INTREG_cs2	s2
++#define __INTREG_x18	x18
++#define __INTREG_c18	x18
++#define __INTREG_s3	s3
++#define __INTREG_cs3	s3
++#define __INTREG_x19	x19
++#define __INTREG_c19	x19
++#define __INTREG_s4	s4
++#define __INTREG_cs4	s4
++#define __INTREG_x20	x20
++#define __INTREG_c20	x20
++#define __INTREG_s5	s5
++#define __INTREG_cs5	s5
++#define __INTREG_x21	x21
++#define __INTREG_c21	x21
++#define __INTREG_s6	s6
++#define __INTREG_cs6	s6
++#define __INTREG_x22	x22
++#define __INTREG_c22	x22
++#define __INTREG_s7	s7
++#define __INTREG_cs7	s7
++#define __INTREG_x23	x23
++#define __INTREG_c23	x23
++#define __INTREG_s8	s8
++#define __INTREG_cs8	s8
++#define __INTREG_x24	x24
++#define __INTREG_c24	x24
++#define __INTREG_s9	s9
++#define __INTREG_cs9	s9
++#define __INTREG_x25	x25
++#define __INTREG_c25	x25
++#define __INTREG_s10	s10
++#define __INTREG_cs10	s10
++#define __INTREG_x26	x26
++#define __INTREG_c26	x26
++#define __INTREG_s11	s11
++#define __INTREG_cs11	s11
++#define __INTREG_x27	x27
++#define __INTREG_c27	x27
++#define __INTREG_t3	t3
++#define __INTREG_ct3	t3
++#define __INTREG_x28	x28
++#define __INTREG_c28	x28
++#define __INTREG_t4	t4
++#define __INTREG_ct4	t4
++#define __INTREG_x29	x29
++#define __INTREG_c29	x29
++#define __INTREG_t5	t5
++#define __INTREG_ct5	t5
++#define __INTREG_x30	x30
++#define __INTREG_c30	x30
+ #define __INTREG_t6	t6
+ #define __INTREG_ct6	t6
+ #define __INTREG_x31	x31
+ #define __INTREG_c31	x31
+ 
+ /* Special registers */
++#ifdef __CREG_IS_IREG
++#define __CAPREG_x0	x0
++#define __CAPREG_null	x0
++#define cnull		x0
++#define c0		x0
++#else
+ #define __CAPREG_x0	cnull
+ #define __CAPREG_c0	cnull
+ #define __CAPREG_null	cnull
+ #define __CAPREG_cnull	cnull
++#endif
+ #define __INTREG_x0	x0
+ #define __INTREG_c0	x0
+ #define __INTREG_null	x0
+@@ -264,12 +408,31 @@
+ 
+ 
+ /* Instructions */
++#ifdef __riscv_y
++#define __CAPINSN_addi	yaddi
++#define __CAPINSN_caddi	yaddi
++#define __CAPINSN_add	yadd
++#define __CAPINSN_cadd	yadd
++#define __CAPINSN_mv	ymv
++#define __CAPINSN_cmv	ymv
++#define __CAPINSN_la	lgy
++#define __CAPINSN_lgc	lgy
++#else
+ #define __CAPINSN_addi	caddi
+ #define __CAPINSN_caddi	caddi
+-#define __INTINSN_addi	addi
+-#define __INTINSN_caddi	addi
++#define __CAPINSN_add	cadd
++#define __CAPINSN_cadd	cadd
++#define __CAPINSN_mv	cmv
++#define __CAPINSN_cmv	cmv
+ #define __CAPINSN_la	lgc
+ #define __CAPINSN_lgc	lgc
++#endif
++#define __INTINSN_addi	addi
++#define __INTINSN_caddi	addi
++#define __INTINSN_add	add
++#define __INTINSN_cadd	add
++#define __INTINSN_mv	mv
++#define __INTINSN_cmv	mv
+ #define __INTINSN_la	la
+ #define __INTINSN_lgc	la
+ 
+diff --git a/arch/riscv/include/asm/cherimap.pl b/arch/riscv/include/asm/cherimap.pl
+index ef0f5d7ce7e797017754f31c6c12cf462db83d88..8de2168395ce2b5d1942f34437d3cb89df1d49d2 100644
+--- a/arch/riscv/include/asm/cherimap.pl
++++ b/arch/riscv/include/asm/cherimap.pl
+@@ -35,9 +35,12 @@ my @gprs = (
+ 	[ qw(t6 31) ],
+ );
+ 
++# Integer mnemonic, capability mnemonic, capability mnemonic for RVY.
+ my @insns = (
+-	[ qw (addi caddi) ],
+-	[ qw (la lgc) ],
++	[ qw (addi caddi yaddi) ],
++	[ qw (add cadd yadd) ],
++	[ qw (mv cmv ymv) ],
++	[ qw (la lgc lgy) ],
+ );
+ 
+ print <<'EOF';
+@@ -45,9 +48,28 @@ print <<'EOF';
+ #define __ASM_CHERIMAP_H
+ 
+ 
++/*
++ * Base Y (RVY) assembly names capability registers like integer registers,
++ * and rejects the c prefix of the older syntax. C code still uses the prefixed
++ * names, for register variables.
++ */
++#if defined(__riscv_y) && defined(__ASSEMBLY__)
++#define __CREG_IS_IREG
++#endif
++
+ /* Registers */
++#ifdef __CREG_IS_IREG
+ EOF
+ 
++foreach (@gprs) {
++	my ($nick, $num) = @{$_};
++
++	print "#define __CAPREG_${nick}\t${nick}\n";
++	print "#define __CAPREG_x${num}\tx${num}\n";
++	print "#define c${nick}\t\t${nick}\n";
++	print "#define c${num}\t\tx${num}\n";
++}
++print "#else\n";
+ foreach (@gprs) {
+ 	my ($nick, $num) = @{$_};
+ 
+@@ -55,6 +77,11 @@ foreach (@gprs) {
+ 	print "#define __CAPREG_c${nick}\tc${nick}\n";
+ 	print "#define __CAPREG_x${num}\tc${num}\n";
+ 	print "#define __CAPREG_c${num}\tc${num}\n";
++}
++print "#endif\n\n";
++
++foreach (@gprs) {
++	my ($nick, $num) = @{$_};
+ 
+ 	print "#define __INTREG_${nick}\t${nick}\n";
+ 	print "#define __INTREG_c${nick}\t${nick}\n";
+@@ -65,10 +92,17 @@ foreach (@gprs) {
+ print <<'EOF';
+ 
+ /* Special registers */
++#ifdef __CREG_IS_IREG
++#define __CAPREG_x0	x0
++#define __CAPREG_null	x0
++#define cnull		x0
++#define c0		x0
++#else
+ #define __CAPREG_x0	cnull
+ #define __CAPREG_c0	cnull
+ #define __CAPREG_null	cnull
+ #define __CAPREG_cnull	cnull
++#endif
+ #define __INTREG_x0	x0
+ #define __INTREG_c0	x0
+ #define __INTREG_null	x0
+@@ -78,11 +112,23 @@ print <<'EOF';
+ /* Instructions */
+ EOF
+ 
++print "#ifdef __riscv_y\n";
++foreach (@insns) {
++	my ($i, $c, $y) = @{$_};
++
++	print "#define __CAPINSN_${i}\t${y}\n";
++	print "#define __CAPINSN_${c}\t${y}\n";
++}
++print "#else\n";
+ foreach (@insns) {
+ 	my ($i, $c) = @{$_};
+ 
+ 	print "#define __CAPINSN_${i}\t${c}\n";
+ 	print "#define __CAPINSN_${c}\t${c}\n";
++}
++print "#endif\n";
++foreach (@insns) {
++	my ($i, $c) = @{$_};
+ 
+ 	print "#define __INTINSN_${i}\t${i}\n";
+ 	print "#define __INTINSN_${c}\t${i}\n";
+diff --git a/arch/riscv/include/asm/cmpxchg.h b/arch/riscv/include/asm/cmpxchg.h
+index 2e080647dafa35bbc44759bcec6bca1c52013ef3..3ca28b972e8815aed18c08ffaea2774ec5148f4f 100644
+--- a/arch/riscv/include/asm/cmpxchg.h
++++ b/arch/riscv/include/asm/cmpxchg.h
+@@ -17,6 +17,21 @@
+ #include <asm/processor.h>
+ #include <asm/errata_list.h>
+ 
++/* Instruction names for whole capabilities, and the size of one. */
++#ifdef __riscv_y
++#define CAP_SFX		".y"
++#define CAP_EQ		"yeq"
++#else
++#define CAP_SFX		".c"
++#define CAP_EQ		"sceq"
++#endif
++
++/*
++ * On rv32 a capability is as wide as a u64, so the size alone does not tell
++ * them apart. There are no atomics on a u64 there: xchg and cmpxchg of 8 bytes
++ * use capability instructions, which move all 64 bits and the tag.
++ */
++
+ /*
+  * The __UPCAST is never executed. It only serves to silence warnings
+  * in code that is later compiled away.
+@@ -29,6 +44,14 @@
+ #define __UPCAST(e)
+ #endif
+ 
++/*
++ * 1 and 2 byte atomics on rv32 CHERI. The usual LR/SC on the word around the
++ * object reaches outside of its bounds, and rv32 has no Zabhlrsc to do without
++ * that. RISCV_CHERI on 32BIT excludes SMP, so masking interrupts is enough.
++ */
++#define __small_atomic_begin()		csr_read_clear(CSR_STATUS, SR_IE)
++#define __small_atomic_end(flags)	csr_set(CSR_STATUS, (flags) & SR_IE)
++
+ #define SIZEOF_SAFE(X) ((sizeof(X) > __SIZEOF_LONG__) ? __SIZEOF_LONG__ : sizeof(X))
+ 
+ #define __arch_xchg_masked(sc_sfx, sz, swap_sfx, prepend, sc_append,		\
+@@ -43,6 +66,12 @@
+ 			: "=&r" (r), "+A" (*(p))				\
+ 			: "rJ" (n)						\
+ 			: "memory");						\
++	} else if (IS_ENABLED(CONFIG_CHERI_KERNEL) &&				\
++		   !IS_ENABLED(CONFIG_64BIT)) {					\
++		ulong __flags = __small_atomic_begin();				\
++		r = *(volatile __typeof__(*(p)) *)(p);				\
++		*(volatile __typeof__(*(p)) *)(p) = n;				\
++		__small_atomic_end(__flags);					\
+ 	} else if (IS_ENABLED(CONFIG_CHERI_KERNEL)) {				\
+ 		ulong __rc;							\
+ 		__asm__ __volatile__ (						\
+@@ -100,6 +129,24 @@
+ 	BUILD_BUG()
+ #endif
+ 
++#if defined(CONFIG_CHERI_KERNEL) && !defined(CONFIG_64BIT)
++#define __xchg_cases_wide(swap_sfx, prepend, append, r, p, n)		\
++	case 8:								\
++		__arch_cxchg(CAP_SFX swap_sfx, "C", prepend, append,	\
++			      r, p, n);					\
++		break;
++#else
++#define __xchg_cases_wide(swap_sfx, prepend, append, r, p, n)		\
++	case 8:								\
++		__arch_xchg(".d" swap_sfx, "r", prepend, append,	\
++			      r, p, n);					\
++		break;							\
++	case 16:							\
++		__arch_cxchg(CAP_SFX swap_sfx, "C", prepend, append,	\
++			      r, p, n);					\
++		break;
++#endif
++
+ #define _arch_xchg(ptr, new, sc_sfx, swap_sfx, prepend,			\
+ 		   sc_append, swap_append)				\
+ ({									\
+@@ -122,14 +169,8 @@
+ 		__arch_xchg(".w" swap_sfx, "r", prepend, swap_append,	\
+ 			      __ret, __ptr, __new);			\
+ 		break;							\
+-	case 8:								\
+-		__arch_xchg(".d" swap_sfx, "r", prepend, swap_append,	\
+-			      __ret, __ptr, __new);			\
+-		break;							\
+-	case 16:							\
+-		__arch_cxchg(".c" swap_sfx, "C", prepend, swap_append,	\
+-			      __ret, __ptr, __new);			\
+-		break;							\
++	__xchg_cases_wide(swap_sfx, prepend, swap_append,		\
++			  __ret, __ptr, __new)				\
+ 	default:							\
+ 		BUILD_BUG();						\
+ 	}								\
+@@ -185,6 +226,13 @@
+ 			: "+&r" (r), "+A" (*(p))				\
+ 			: "rJ" (n)						\
+ 			: "memory");						\
++	} else if (IS_ENABLED(CONFIG_CHERI_KERNEL) &&				\
++		   !IS_ENABLED(CONFIG_64BIT)) {					\
++		ulong __flags = __small_atomic_begin();				\
++		r = *(volatile __typeof__(*(p)) *)(p);				\
++		if (r == (o))							\
++			*(volatile __typeof__(*(p)) *)(p) = n;			\
++		__small_atomic_end(__flags);					\
+ 	} else if (IS_ENABLED(CONFIG_CHERI_KERNEL)) {				\
+ 		__arch_cmpxchg(sz, sz sc_sfx, sz cas_sfx,			\
+ 			       sc_prepend, sc_append,				\
+@@ -262,10 +310,10 @@
+ 									\
+ 	__asm__ __volatile__ (						\
+ 		prepend							\
+-		"0:	lr.c %0, %2\n"					\
+-		"	sceq %1, %0, %z3\n"				\
++		"0:	lr" CAP_SFX " %0, %2\n"				\
++		"	" CAP_EQ " %1, %0, %z3\n"			\
+ 		"	beqz %1, 1f\n"					\
+-		"	sc.c %1, %z4, %2\n"				\
++		"	sc" CAP_SFX " %1, %z4, %2\n"			\
+ 		"	bnez %1, 0b\n"					\
+ 		append							\
+ 		"1:\n"							\
+@@ -277,6 +325,26 @@
+ #define __arch_ccmpxchg(prepend, append, r, p, co, o, n) BUILD_BUG()
+ #endif
+ 
++#if defined(CONFIG_CHERI_KERNEL) && !defined(CONFIG_64BIT)
++#define __cmpxchg_cases_wide(sc_sfx, cas_sfx, sc_prepend, sc_append,	\
++			     cas_prepend, cas_append, r, p, o, n)	\
++	case 8:								\
++		__arch_ccmpxchg(sc_prepend, sc_append, r, p, /**/, o, n); \
++		break;
++#else
++#define __cmpxchg_cases_wide(sc_sfx, cas_sfx, sc_prepend, sc_append,	\
++			     cas_prepend, cas_append, r, p, o, n)	\
++	case 8:								\
++		__arch_cmpxchg(".d", ".d" sc_sfx, ".d" cas_sfx,		\
++			       sc_prepend, sc_append,			\
++			       cas_prepend, cas_append,			\
++			       r, p, /**/, o, n);			\
++		break;							\
++	case 16:							\
++		__arch_ccmpxchg(sc_prepend, sc_append, r, p, /**/, o, n); \
++		break;
++#endif
++
+ #define _arch_cmpxchg(ptr, old, new, sc_sfx, cas_sfx,			\
+ 		      sc_prepend, sc_append,				\
+ 		      cas_prepend, cas_append)				\
+@@ -305,16 +373,9 @@
+ 			       cas_prepend, cas_append,			\
+ 			       __ret, __ptr, (long)(int)(long), __old, __new);	\
+ 		break;							\
+-	case 8:								\
+-		__arch_cmpxchg(".d", ".d" sc_sfx, ".d" cas_sfx,		\
+-			       sc_prepend, sc_append,			\
+-			       cas_prepend, cas_append,			\
+-			       __ret, __ptr, /**/, __old, __new);	\
+-		break;							\
+-	case 16:							\
+-		__arch_ccmpxchg(sc_prepend, sc_append, __ret, __ptr, /**/,	\
+-				__old, __new);				\
+-		break;							\
++	__cmpxchg_cases_wide(sc_sfx, cas_sfx, sc_prepend, sc_append,	\
++			     cas_prepend, cas_append,			\
++			     __ret, __ptr, __old, __new)		\
+ 	default:							\
+ 		BUILD_BUG();						\
+ 	}								\
+@@ -512,8 +573,8 @@ static __always_inline void __cmpwait(volatile void *ptr,
+ #if __SIZEOF_POINTER__ > __SIZEOF_LONG__
+ 	case __SIZEOF_POINTER__:
+ 		asm volatile(
+-		"	lr.c	%0, %2\n"
+-		"	sceq	%1, %0, %3\n"
++		"	lr" CAP_SFX "	%0, %2\n"
++		"	" CAP_EQ "	%1, %0, %3\n"
+ 		"	beqz	%1, 1f\n"
+ 			ZAWRS_WRS_NTO "\n"
+ 		"1:"
+diff --git a/arch/riscv/include/asm/csr.h b/arch/riscv/include/asm/csr.h
+index d432928202efd33b4fc85049edfd9c7106ad3e8c..c1a67d405e41d74340ebbda8927104b9274b879d 100644
+--- a/arch/riscv/include/asm/csr.h
++++ b/arch/riscv/include/asm/csr.h
+@@ -121,6 +121,12 @@
+ #define EXC_LOAD_GUEST_PAGE_FAULT	21
+ #define EXC_VIRTUAL_INST_FAULT		22
+ #define EXC_STORE_GUEST_PAGE_FAULT	23
++/* Base Y (RVY) capability faults */
++#define EXC_CHERI_FETCH			32
++#define EXC_CHERI_LOAD			33
++#define EXC_CHERI_STORE			34
++#define EXC_CHERI_LOAD_PAGE_FAULT	35
++#define EXC_CHERI_STORE_PAGE_FAULT	36
+ 
+ /* PMP configuration */
+ #define PMP_R			0x01
+@@ -219,7 +225,11 @@
+ #define ENVCFG_PMM_PMLEN_0		(_AC(0x0, ULL) << 32)
+ #define ENVCFG_PMM_PMLEN_7		(_AC(0x2, ULL) << 32)
+ #define ENVCFG_PMM_PMLEN_16		(_AC(0x3, ULL) << 32)
++#ifdef __riscv_y
++#define ENVCFG_CRE			(_AC(0x1, UL) << 9)	/* called Y */
++#else
+ #define ENVCFG_CRE			(_AC(0x1, ULL) << 28)
++#endif
+ #define ENVCFG_CBZE			(_AC(1, UL) << 7)
+ #define ENVCFG_CBCFE			(_AC(1, UL) << 6)
+ #define ENVCFG_LPE			(_AC(1, UL) << 2)
+@@ -371,7 +381,11 @@
+ #define CSR_VSTIMECMPH		0x25D
+ 
+ /* CHERI default data capability. */
++#ifdef __riscv_y
++#define CSR_DDC			0x03f
++#else
+ #define CSR_DDC			0x416
++#endif
+ 
+ #define CSR_HSTATUS		0x600
+ #define CSR_HEDELEG		0x602
+diff --git a/arch/riscv/include/asm/elf.h b/arch/riscv/include/asm/elf.h
+index 86eca3a07b5c744480810c605e0ae424c1cdd8b1..c82cfa7f5e62a1fb6c28e2468690b5d9f756a4a1 100644
+--- a/arch/riscv/include/asm/elf.h
++++ b/arch/riscv/include/asm/elf.h
+@@ -45,7 +45,12 @@
+  *   format of the current kernel configuration. I.e. if the purecap
+  *   ABI is not enabled, it is true for a non-purecap binary.
+  */
++#ifdef __riscv_y
++/* RVY toolchains mark purecap binaries with a flag of their own. */
++#define EF_PURECAP_FLAGS	EF_RISCV_RVY
++#else
+ #define EF_PURECAP_FLAGS	(EF_RISCV_CHERIABI | EF_RISCV_CAP_MODE)
++#endif
+ #define elf_is_purecap(x)	\
+ 	(((x)->e_flags & EF_PURECAP_FLAGS) == EF_PURECAP_FLAGS)
+ #define elf_is_non_purecap(x)	\
+diff --git a/arch/riscv/include/asm/futex.h b/arch/riscv/include/asm/futex.h
+index d6c2545788354a9a365664653d13ef0bef70e90c..f2bd5681e0e6d476f4d4e14ef450f0537fae8a9a 100644
+--- a/arch/riscv/include/asm/futex.h
++++ b/arch/riscv/include/asm/futex.h
+@@ -78,7 +78,7 @@ futex_atomic_cmpxchg_inatomic(u32 *uval, u32 __user *uaddr,
+ {
+ 	int ret = 0;
+ 	u32 val;
+-	u64 tmp;
++	unsigned long tmp;
+ 
+ 	if (!access_ok(uaddr, sizeof(u32)))
+ 		return -EFAULT;
+diff --git a/arch/riscv/include/asm/hwcap.h b/arch/riscv/include/asm/hwcap.h
+index b0c433414ff27326b73dda19fb37437afa9175f2..4abaaa84f3cf2809d2c37935f88ccb0a179bf2ba 100644
+--- a/arch/riscv/include/asm/hwcap.h
++++ b/arch/riscv/include/asm/hwcap.h
+@@ -19,6 +19,7 @@
+ #define RISCV_ISA_EXT_m		('m' - 'a')
+ #define RISCV_ISA_EXT_q		('q' - 'a')
+ #define RISCV_ISA_EXT_v		('v' - 'a')
++#define RISCV_ISA_EXT_y		('y' - 'a')
+ 
+ /*
+  * These macros represent the logical IDs of each multi-letter RISC-V ISA
+@@ -118,6 +119,7 @@
+ #define RISCV_ISA_EXT_ZISH4ADD		109
+ #define RISCV_ISA_EXT_ZABHLRSC		110
+ #define RISCV_ISA_EXT_ZCHERILEVELS	111
++#define RISCV_ISA_EXT_ZYHYBRID		112
+ 
+ #define RISCV_ISA_EXT_XLINUXENVCFG	127
+ 
+diff --git a/arch/riscv/include/asm/riscvcheri.h b/arch/riscv/include/asm/riscvcheri.h
+index 1ca47c47ba40fea53e8b5d7ef8ec150fc8005704..cb7b4f180ccc355e0b89fbb75df44502073261a8 100644
+--- a/arch/riscv/include/asm/riscvcheri.h
++++ b/arch/riscv/include/asm/riscvcheri.h
+@@ -21,4 +21,15 @@ static inline void riscv_cheri_init(void)
+ extern void do_warn_tags(void *, void *, size_t, void *);
+ #endif
+ 
++/*
++ * Where kernel addresses start, which is also where user capabilities end.
++ * On rv32 user space goes past the halfway point, up to the fixmap.
++ */
++#ifdef CONFIG_64BIT
++#define CHERI_KERNEL_BASE	(1UL << 63)
++#else
++#define CHERI_KERNEL_BASE	((unsigned long)TASK_SIZE)
++#endif
++#define CHERI_KERNEL_LEN	(-CHERI_KERNEL_BASE)
++
+ #endif /* __ASM_RISCVCHERI_H */
+diff --git a/arch/riscv/include/asm/rvy.h b/arch/riscv/include/asm/rvy.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..e11b4e6dd8264b16c72baa3505b3178cb25bacaf
+--- /dev/null
++++ b/arch/riscv/include/asm/rvy.h
+@@ -0,0 +1,74 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _ASM_RISCV_RVY_H
++#define _ASM_RISCV_RVY_H
++
++/*
++ * The capability assembly in this tree was written for Zcheripurecap. These
++ * macros give its mnemonics their base Y (RVY) equivalents, so that one source
++ * serves both. cherimap.h takes care of the register names.
++ *
++ * Integer mnemonics such as mv and add are not here: on RVY they work on the
++ * address and drop the rest of the capability, whatever their operands. Code
++ * that means a capability has to say cmv or cadd. acperm is missing as well,
++ * because ypermc takes the opposite mask.
++ */
++#if defined(__riscv_y) && defined(__ASSEMBLY__) && defined(CONFIG_CHERI_KERNEL)
++
++.macro lc	rd, addr:vararg
++	ly	\rd, \addr
++.endm
++.macro sc	rs, addr:vararg
++	sy	\rs, \addr
++.endm
++.macro sc.c	rd, rs, addr:vararg
++	sc.y	\rd, \rs, \addr
++.endm
++.macro cmv	rd, rs
++	ymv	\rd, \rs
++.endm
++.macro cadd	rd, rs, val:vararg
++	yadd	\rd, \rs, \val
++.endm
++.macro caddi	rd, rs, val:vararg
++	yaddi	\rd, \rs, \val
++.endm
++.macro scaddr	rd, rs, val
++	yaddrw	\rd, \rs, \val
++.endm
++.macro scbnds	rd, rs, val:vararg
++	ybndsw	\rd, \rs, \val
++.endm
++.macro scbndsr	rd, rs, val
++	ybndsrw	\rd, \rs, \val
++.endm
++.macro cbld	rd, rs1, rs2
++	ybld	\rd, \rs1, \rs2
++.endm
++.macro gctag	rd, rs
++	ytagr	\rd, \rs
++.endm
++.macro gcperm	rd, rs
++	ypermr	\rd, \rs
++.endm
++.macro gcbase	rd, rs
++	ybaser	\rd, \rs
++.endm
++.macro gclen	rd, rs
++	ylenr	\rd, \rs
++.endm
++.macro gchi	rd, rs
++	yhir	\rd, \rs
++.endm
++.macro schi	rd, rs1, rs2
++	yhiw	\rd, \rs1, \rs2
++.endm
++.macro llc	rd, sym:vararg
++	lly	\rd, \sym
++.endm
++.macro lgc	rd, sym:vararg
++	lgy	\rd, \sym
++.endm
++
++#endif
++
++#endif /* _ASM_RISCV_RVY_H */
+diff --git a/arch/riscv/include/asm/syscall_wrapper.h b/arch/riscv/include/asm/syscall_wrapper.h
+index 0de9fbf4cb86a1b3ddf962934130ca1453ae660e..e9320ddb6f42a021bf81d25ed185315182feb734 100644
+--- a/arch/riscv/include/asm/syscall_wrapper.h
++++ b/arch/riscv/include/asm/syscall_wrapper.h
+@@ -27,7 +27,16 @@ asmlinkage long __riscv_sys_ni_syscall(const struct pt_regs *);
+ /*
+  * Use type aliasing to ensure registers a0-a6 are correctly passed to the syscall
+  * implementation when >word-size arguments are used.
++ *
++ * With CHERI each register is a capability. Passing whole registers keeps the
++ * pointer arguments intact, and the implementation takes its integers from
++ * their addresses.
+  */
++#ifdef CONFIG_CHERI_KERNEL
++#define __SYSCALL_REG_T		uintptr_t
++#else
++#define __SYSCALL_REG_T		ulong
++#endif
+ #define __SYSCALL_SE_DEFINEx(x, prefix, name, ret_type, ...)				\
+ 	__diag_push();									\
+ 	__diag_ignore(GCC, 8, "-Wattribute-alias",					\
+@@ -36,8 +45,10 @@ asmlinkage long __riscv_sys_ni_syscall(const struct pt_regs *);
+ 		      "Avoid breaking versions without -Wattribute-alias");		\
+ 	__diag_ignore(clang, 23, "-Wattribute-alias",					\
+ 			"Type aliasing is used to sanitize syscall arguments");		\
+-	static ret_type __se_##prefix##name(ulong, ulong, ulong, ulong, ulong, ulong, 	\
+-					ulong)						\
++	static ret_type __se_##prefix##name(__SYSCALL_REG_T, __SYSCALL_REG_T,		\
++					__SYSCALL_REG_T, __SYSCALL_REG_T,		\
++					__SYSCALL_REG_T, __SYSCALL_REG_T,		\
++					__SYSCALL_REG_T)				\
+ 			__attribute__((alias(__stringify(___se_##prefix##name))));	\
+ 	__diag_pop();									\
+ 	static ret_type noinline ___se_##prefix##name(__MAP(x,__SC_LONG,__VA_ARGS__))	\
+diff --git a/arch/riscv/include/asm/uaccess.h b/arch/riscv/include/asm/uaccess.h
+index d17a897bf2a877afc9f00d96aa55e0b6cf2693c7..146216f724cab7f96a2cf51cb1679bc0b307e8e4 100644
+--- a/arch/riscv/include/asm/uaccess.h
++++ b/arch/riscv/include/asm/uaccess.h
+@@ -138,6 +138,11 @@ do {								\
+ 	__get_user_asm("ld", x, ptr, label)
+ #else /* !CONFIG_64BIT */
+ 
++/* Pointers get here only in code that is never reached. */
++#define __get_user_8_cast(x, v)					\
++	((__typeof__(x))__builtin_choose_expr(			\
++		sizeof((x) - (x)) <= sizeof(long), (uintptr_t)(v), (v)))
++
+ #ifdef CONFIG_CC_HAS_ASM_GOTO_OUTPUT
+ #define __get_user_8(x, ptr, label)				\
+ do {								\
+@@ -153,8 +158,7 @@ do {								\
+ 		: "=&r" (__lo), "=r" (__hi)			\
+ 		: "m" (__ptr[__LSW]), "m" (__ptr[__MSW])	\
+ 		: : label);                                     \
+-	(x) = (__typeof__(x))((__typeof__((x) - (x)))(		\
+-		(((u64)__hi << 32) | __lo)));			\
++	(x) = __get_user_8_cast(x, ((u64)__hi << 32) | __lo);	\
+ } while (0)
+ #else /* !CONFIG_CC_HAS_ASM_GOTO_OUTPUT */
+ #define __get_user_8(x, ptr, label)				\
+@@ -176,8 +180,7 @@ do {								\
+ 		__hi = 0;					\
+ 		goto label;					\
+ 	}							\
+-	(x) = (__typeof__(x))((__typeof__((x) - (x)))(		\
+-		(((u64)__hi << 32) | __lo)));			\
++	(x) = __get_user_8_cast(x, ((u64)__hi << 32) | __lo);	\
+ } while (0)
+ #endif /* CONFIG_CC_HAS_ASM_GOTO_OUTPUT */
+ 
+@@ -217,7 +220,7 @@ do {								\
+ 
+ #ifdef CONFIG_CHERI_KERNEL
+ #define __get_user_nocheck_ptr(x, __gu_ptr, __gu_err)		\
+-	___get_user_asm("lc", (x), __gu_ptr, __gu_err, "C")
++	___get_user_asm(CREG_L, (x), __gu_ptr, __gu_err, "C")
+ #else
+ #define __get_user_nocheck_ptr(x, __gu_ptr, __gu_err)		\
+ 	__get_user_nocheck(x, __gu_ptr, __gu_err)
+@@ -370,7 +373,7 @@ do {								\
+ 
+ #ifdef CONFIG_CHERI_KERNEL
+ #define __put_user_nocheck_ptr(x, __gu_ptr, __pu_err)		\
+-	___put_user_asm("sc", x, __gu_ptr, __pu_err, "C")
++	___put_user_asm(CREG_S, x, __gu_ptr, __pu_err, "C")
+ #else
+ #define __put_user_nocheck_ptr(x, __gu_ptr, __pu_err)		\
+ 	__put_user_nocheck(x, __gu_ptr, __pu_err)
+@@ -518,11 +521,19 @@ unsigned long __must_check clear_user(void __user *to, unsigned long n)
+ 		__clear_user(untagged_addr(to), n) : n;
+ }
+ 
++/*
++ * Dispatch on the type and not its size: on rv32 a capability and a u64 are
++ * both 8 bytes.
++ */
++#define __nofault_is_ptr(type)						\
++	(__builtin_types_compatible_p(type, uintptr_t) ||		\
++	 __builtin_types_compatible_p(type, intptr_t))
++
+ #define arch_get_kernel_nofault(dst, src, type, err_label)		\
+ 	do {								\
+-		if (sizeof(type) == __SIZEOF_POINTER__)			\
+-			__get_user_nocheck_ptr(*((type *)(dst)),	\
+-				       (__force type __user *)(src),	\
++		if (__nofault_is_ptr(type))				\
++			__get_user_nocheck_ptr(*((uintptr_t *)(dst)),	\
++				       (__force uintptr_t __user *)(src), \
+ 				       err_label);			\
+ 		else							\
+ 			__get_user_nocheck(*((type *)(dst)),		\
+@@ -531,9 +542,9 @@ unsigned long __must_check clear_user(void __user *to, unsigned long n)
+ 
+ #define arch_put_kernel_nofault(dst, src, type, err_label)		\
+ 	do {								\
+-		if (sizeof(type) == __SIZEOF_POINTER__)			\
+-			__put_user_nocheck_ptr(*((type *)(src)),	\
+-			       (__force type __user *)(dst), err_label);\
++		if (__nofault_is_ptr(type))				\
++			__put_user_nocheck_ptr(*((uintptr_t *)(src)),	\
++			       (__force uintptr_t __user *)(dst), err_label);\
+ 		else							\
+ 			__put_user_nocheck(*((type *)(src)),		\
+ 				(__force __user type *)(dst), err_label);\
+diff --git a/arch/riscv/include/uapi/asm/elf.h b/arch/riscv/include/uapi/asm/elf.h
+index ea8556f458bac1daad33b36aff7e5dba31c4e221..6a46331060bc824979a0147bf51aabcf4df44541 100644
+--- a/arch/riscv/include/uapi/asm/elf.h
++++ b/arch/riscv/include/uapi/asm/elf.h
+@@ -109,6 +109,7 @@ typedef union __riscv_fp_state elf_fpregset_t;
+ /*
+  * RISC-V e_flags
+  */
++#define EF_RISCV_RVY 0x0040
+ #define EF_RISCV_CHERIABI 0x00010000
+ #define EF_RISCV_CAP_MODE 0x00020000
+ 
+diff --git a/arch/riscv/kernel/cpufeature.c b/arch/riscv/kernel/cpufeature.c
+index 44de0150d66759f329d7a4cde85edb81a1763ca4..ec40024afa5df6b86bc76d8452886305f5e3b511 100644
+--- a/arch/riscv/kernel/cpufeature.c
++++ b/arch/riscv/kernel/cpufeature.c
+@@ -498,6 +498,7 @@ const struct riscv_isa_ext_data riscv_isa_ext[] = {
+ 	__RISCV_ISA_EXT_DATA(q, RISCV_ISA_EXT_q),
+ 	__RISCV_ISA_EXT_SUPERSET(c, RISCV_ISA_EXT_c, riscv_c_exts),
+ 	__RISCV_ISA_EXT_SUPERSET_VALIDATE(v, RISCV_ISA_EXT_v, riscv_v_exts, riscv_ext_vector_float_validate),
++	__RISCV_ISA_EXT_SUPERSET(y, RISCV_ISA_EXT_y, riscv_xlinuxenvcfg_exts),
+ 	__RISCV_ISA_EXT_DATA(h, RISCV_ISA_EXT_h),
+ 	__RISCV_ISA_EXT_SUPERSET_VALIDATE(zicbom, RISCV_ISA_EXT_ZICBOM, riscv_xlinuxenvcfg_exts, riscv_ext_zicbom_validate),
+ 	__RISCV_ISA_EXT_DATA_VALIDATE(zicbop, RISCV_ISA_EXT_ZICBOP, riscv_ext_zicbop_validate),
+@@ -540,6 +541,7 @@ const struct riscv_isa_ext_data riscv_isa_ext[] = {
+ 	__RISCV_ISA_EXT_DATA(zbkc, RISCV_ISA_EXT_ZBKC),
+ 	__RISCV_ISA_EXT_DATA(zbkx, RISCV_ISA_EXT_ZBKX),
+ 	__RISCV_ISA_EXT_DATA(zbs, RISCV_ISA_EXT_ZBS),
++	__RISCV_ISA_EXT_DATA(zyhybrid, RISCV_ISA_EXT_ZYHYBRID),
+ 	__RISCV_ISA_EXT_SUPERSET(zcherihybrid, RISCV_ISA_EXT_ZCHERIHYBRID, riscv_xlinuxenvcfg_exts),
+ 	__RISCV_ISA_EXT_DATA(zcheripte, RISCV_ISA_EXT_ZCHERIPTE),
+ 	__RISCV_ISA_EXT_DATA(zcherilevels, RISCV_ISA_EXT_ZCHERILEVELS),
+diff --git a/arch/riscv/kernel/entry.S b/arch/riscv/kernel/entry.S
+index 0ea65fbef4fa8e70c94376d0b115ce7e281f7d85..c32458a504a810eb71aa7481e221735bd02b88d2 100644
+--- a/arch/riscv/kernel/entry.S
++++ b/arch/riscv/kernel/entry.S
+@@ -64,7 +64,7 @@
+ #else
+ 	la	a0, new_vmalloc
+ #endif
+-	add	CREG(a0), CREG(a0), a1
++	CINSN(add)	CREG(a0), CREG(a0), a1
+ 	/*
+ 	 * Compute the bit position in the new_vmalloc element:
+ 	 * bit_pos = cpu % 64 = cpu - (cpu / 64) * 64 = cpu - (cpu >> 6) << 6
+@@ -222,10 +222,10 @@ SYM_CODE_START(handle_exception)
+ 	scs_load_current_if_task_changed s5
+ 
+ #ifdef CONFIG_RISCV_ISA_V_PREEMPTIVE
+-	mv CREG(a0), CREG(sp)
++	CINSN(mv) CREG(a0), CREG(sp)
+ 	call riscv_v_context_nesting_start
+ #endif
+-	mv CREG(a0), CREG(sp) /* pt_regs */
++	CINSN(mv) CREG(a0), CREG(sp) /* pt_regs */
+ 
+ 	/*
+ 	 * MSB of cause differentiates between
+@@ -241,7 +241,7 @@ SYM_CODE_START(handle_exception)
+ 	slli t0, s4, RISCV_LGPTR
+ 	la t1, excp_vect_table
+ 	la t2, excp_vect_table_end
+-	add CREG(t0), CREG(t1), t0
++	CINSN(add) CREG(t0), CREG(t1), t0
+ 	/* Check if exception code lies within bounds */
+ 	bgeu t0, t2, 3f
+ 	CREG_L CREG(t1), 0(CREG(t0))
+@@ -289,7 +289,7 @@ SYM_CODE_START_NOALIGN(ret_from_exception)
+ 	csrw CSR_SCRATCH, tp
+ 1:
+ #ifdef CONFIG_RISCV_ISA_V_PREEMPTIVE
+-	mv CREG(a0), CREG(sp)
++	CINSN(mv) CREG(a0), CREG(sp)
+ 	call riscv_v_context_nesting_end
+ #endif
+ 	REG_L a0, PT_STATUS(CREG(sp))
+@@ -353,7 +353,7 @@ SYM_CODE_START_LOCAL(handle_kernel_stack_overflow)
+ 	csrrw CREG(x31), CSR_SCRATCH, CREG(x31)
+ 	asm_per_cpu CREG(sp), overflow_stack, t6
+ 	li x31, OVERFLOW_STACK_SIZE
+-	add CREG(sp), CREG(sp), x31
++	CINSN(add) CREG(sp), CREG(sp), x31
+ 	/* zero out x31 again and restore x31 */
+ 	xor x31, x31, x31
+ 	csrrw CREG(x31), CSR_SCRATCH, CREG(x31)
+@@ -378,7 +378,7 @@ SYM_CODE_START_LOCAL(handle_kernel_stack_overflow)
+ 	REG_S s3, PT_BADADDR(CREG(sp))
+ 	REG_S s4, PT_CAUSE(CREG(sp))
+ 	CREG_S CREG(s5), PT_TP(CREG(sp))
+-	mv CREG(a0), CREG(sp)
++	CINSN(mv) CREG(a0), CREG(sp)
+ 	tail handle_bad_stack
+ SYM_CODE_END(handle_kernel_stack_overflow)
+ ASM_NOKPROBE(handle_kernel_stack_overflow)
+@@ -386,8 +386,8 @@ ASM_NOKPROBE(handle_kernel_stack_overflow)
+ 
+ SYM_CODE_START(ret_from_fork_kernel_asm)
+ 	call schedule_tail
+-	mv CREG(a0), CREG(s1) /* fn_arg */
+-	mv CREG(a1), CREG(s0) /* fn */
++	CINSN(mv) CREG(a0), CREG(s1) /* fn_arg */
++	CINSN(mv) CREG(a1), CREG(s0) /* fn */
+ #ifdef CONFIG_CHERI_KERNEL
+ 	li a2, PT_SIZE_ON_STACK
+ 	scbndsr ca2, csp, a2 /* pt_regs with bounds */
+@@ -431,7 +431,7 @@ SYM_FUNC_START(call_on_irq_stack)
+ 	/* Switch to the per-CPU IRQ stack and call the handler */
+ 	load_per_cpu CREG(t0), irq_stack_ptr, t1
+ 	li	t1, IRQ_STACK_SIZE
+-	add	CREG(sp), CREG(t0), t1
++	CINSN(add)	CREG(sp), CREG(t0), t1
+ 	jalr	CREG(a1)
+ 
+ 	/* Switch back to the thread shadow call stack */
+@@ -460,8 +460,8 @@ SYM_FUNC_END(call_on_irq_stack)
+ SYM_FUNC_START(__switch_to)
+ 	/* Save context into prev->thread */
+ 	li    a4,  TASK_THREAD_RA
+-	add   CREG(a3), CREG(a0), a4
+-	add   CREG(a4), CREG(a1), a4
++	CINSN(add)   CREG(a3), CREG(a0), a4
++	CINSN(add)   CREG(a4), CREG(a1), a4
+ 	CREG_S CREG(ra),  TASK_THREAD_RA_RA(CREG(a3))
+ 	CREG_S CREG(sp),  TASK_THREAD_SP_RA(CREG(a3))
+ 	CREG_S CREG(s0),  TASK_THREAD_S0_RA(CREG(a3))
+@@ -503,7 +503,7 @@ SYM_FUNC_START(__switch_to)
+ 	CREG_L CREG(s10), TASK_THREAD_S10_RA(CREG(a4))
+ 	CREG_L CREG(s11), TASK_THREAD_S11_RA(CREG(a4))
+ 	/* The offset of thread_info in task_struct is zero. */
+-	mv CREG(tp), CREG(a1)
++	CINSN(mv) CREG(tp), CREG(a1)
+ 	/* Switch to the next shadow call stack */
+ 	scs_load_current
+ 	ret
+@@ -551,10 +551,20 @@ SYM_DATA_START_LOCAL(excp_vect_table)
+ 	RISCV_PTR do_trap_unknown
+ 	RISCV_PTR do_trap_unknown
+ 	RISCV_PTR do_trap_unknown
+-#ifndef CONFIG_CHERI_KERNEL
++#if !defined(CONFIG_CHERI_KERNEL)
+ 	RISCV_PTR do_trap_unknown
+-#else
++#elif !defined(__riscv_y)
+ 	RISCV_PTR do_trap_cheri
++#else
++	RISCV_PTR do_trap_unknown	/* cause=28 */
++	RISCV_PTR do_trap_unknown
++	RISCV_PTR do_trap_unknown
++	RISCV_PTR do_trap_unknown
++	RISCV_PTR do_trap_cheri		/* fetch, cause=32 */
++	RISCV_PTR do_trap_cheri		/* load */
++	RISCV_PTR do_trap_cheri		/* store or AMO */
++	RISCV_PTR do_trap_cheri		/* capability load, by the PTE */
++	RISCV_PTR do_trap_cheri		/* capability store, by the PTE */
+ #endif
+ SYM_DATA_END_LABEL(excp_vect_table, SYM_L_LOCAL, excp_vect_table_end)
+ 
+diff --git a/arch/riscv/kernel/fpu.S b/arch/riscv/kernel/fpu.S
+index 8ddacdf875feb37da8dd996313b060494c061b8e..53ebb4e0ddd7a9fc19393e6029bc2d79e0baa122 100644
+--- a/arch/riscv/kernel/fpu.S
++++ b/arch/riscv/kernel/fpu.S
+@@ -22,7 +22,7 @@
+ 
+ SYM_FUNC_START(__fstate_save)
+ 	li  a2,  TASK_THREAD_F0
+-	add CREG(a0), CREG(a0), a2
++	CINSN(add) CREG(a0), CREG(a0), a2
+ 	li t1, SR_FS
+ 	csrs CSR_STATUS, t1
+ 	frcsr t0
+@@ -65,7 +65,7 @@ SYM_FUNC_END(__fstate_save)
+ 
+ SYM_FUNC_START(__fstate_restore)
+ 	li  a2,  TASK_THREAD_F0
+-	add CREG(a0), CREG(a0), a2
++	CINSN(add) CREG(a0), CREG(a0), a2
+ 	li t1, SR_FS
+ 	lw t0, TASK_THREAD_FCSR_F0(CREG(a0))
+ 	csrs CSR_STATUS, t1
+@@ -124,7 +124,7 @@ SYM_FUNC_END(__fstate_restore)
+ 	 */
+ 	sll t0, a0, 3
+ 	la t2, 1f
+-	add CREG(t0), CREG(t2), t0
++	CINSN(add) CREG(t0), CREG(t2), t0
+ 	li t1, SR_FS
+ 	csrs CSR_STATUS, t1
+ 	jr CREG(t0)
+diff --git a/arch/riscv/kernel/head.S b/arch/riscv/kernel/head.S
+index bdd78f279b61c59b23bc0ccaaf1c861f74e14d75..e9579419f0cf5548afff040703c75a2056cf9131 100644
+--- a/arch/riscv/kernel/head.S
++++ b/arch/riscv/kernel/head.S
+@@ -90,7 +90,7 @@ relocate_enable_mmu:
+ 	/* Relocate return address */
+ #ifdef CONFIG_CHERI_KERNEL
+ 	/* Save away. */
+-	mv CREG(a6), CREG(a1)
++	CINSN(mv) CREG(a6), CREG(a1)
+ #endif
+ 	la a1, kernel_map
+ 	REG_L a1, KERNEL_MAP_VIRT_ADDR(CREG(a1))
+@@ -103,7 +103,7 @@ relocate_enable_mmu:
+ 
+ 	/* Point stvec to virtual address of instruction after satp write */
+ 	la a2, 1f
+-	add CREG(a2), CREG(a2), a1
++	CINSN(add) CREG(a2), CREG(a2), a1
+ #ifdef CONFIG_CHERI_KERNEL
+ 	scaddr ca2, ca6, a2
+ #endif
+@@ -183,14 +183,14 @@ SYM_CODE_START(secondary_start_sbi)
+ 
+ 	/* a0 contains the hartid & a1 contains boot data */
+ 	li a2, SBI_HART_BOOT_TASK_PTR_OFFSET
+-	add CREG(a2), CREG(a1), a2
++	CINSN(add) CREG(a2), CREG(a1), a2
+ 	CREG_L CREG(tp), (CREG(a2))
+ 	li a3, SBI_HART_BOOT_STACK_PTR_OFFSET
+-	add CREG(a3), CREG(a1), a3
++	CINSN(add) CREG(a3), CREG(a1), a3
+ 	CREG_L CREG(sp), (CREG(a3))
+ #ifdef CONFIG_CHERI_KERNEL
+ 	li a3, SBI_HART_BOOT_KERNEL_CODE_CAP_OFFSET
+-	add CREG(a3), CREG(a1), a3
++	CINSN(add) CREG(a3), CREG(a1), a3
+ 	CREG_L CREG(a1), (CREG(a3))
+ 
+ #endif
+@@ -359,8 +359,12 @@ SYM_CODE_START(_start_kernel)
+ 	scs_load_init_stack
+ #ifdef CONFIG_BUILTIN_DTB
+ 	la a0, __dtb_start
++#elif defined(CONFIG_CHERI_KERNEL)
++	/* Integer-mode firmware can only pass an address. PCC is the root here. */
++	auipc ca0, 0
++	scaddr ca0, ca0, a1
+ #else
+-	mv CREG(a0), CREG(a1)
++	CINSN(mv) CREG(a0), CREG(a1)
+ #endif /* CONFIG_BUILTIN_DTB */
+ 	/* Set trap vector to spin forever to help debug */
+ 	la a3, .Lsecondary_park
+@@ -388,7 +392,7 @@ SYM_CODE_START(_start_kernel)
+ 	la sp, init_thread_union
+ 	li t0, THREAD_SIZE
+ 	scbnds csp, csp, t0
+-	add csp, csp, t0
++	cadd csp, csp, t0
+ #endif
+ 	CINSN(addi) CREG(sp), CREG(sp), -PT_SIZE_ON_STACK
+ 
+@@ -406,8 +410,14 @@ SYM_CODE_START(_start_kernel)
+ 	la t0, kernel_data_cap
+ 	lc ct0, (ct0)
+ 	gcperm t0, ct0
++#ifdef __riscv_y
++	not t0, t0	/* ypermc takes the permissions to clear */
++	ypermc csp, csp, t0
++	ypermc ctp, ctp, t0
++#else
+ 	acperm csp, csp, t0
+ 	acperm ctp, ctp, t0
++#endif
+ 
+ 	/*
+ 	 * Setup/Reset registers. Setup trap vector again to derive it
+@@ -449,8 +459,8 @@ SYM_CODE_START(_start_kernel)
+ 	slli a3, a0, LGREG
+ 	la a1, __cpu_spinwait_stack_pointer
+ 	la a2, __cpu_spinwait_task_pointer
+-	add CREG(a1), CREG(a1), a3
+-	add CREG(a2), CREG(a2), a3
++	CINSN(add) CREG(a1), CREG(a1), a3
++	CINSN(add) CREG(a2), CREG(a2), a3
+ 
+ 	/*
+ 	 * This hart didn't win the lottery, so we wait for the winning hart to
+diff --git a/arch/riscv/kernel/mcount-dyn.S b/arch/riscv/kernel/mcount-dyn.S
+index 434dc6d7e7100eca7d826130ff89fca275103789..a41be4baeeb4fe9d5d5e0e5297a78215ae9a9cc9 100644
+--- a/arch/riscv/kernel/mcount-dyn.S
++++ b/arch/riscv/kernel/mcount-dyn.S
+@@ -105,7 +105,7 @@
+ 	CREG_S	CREG(x15), FREGS_A5(CREG(sp))
+ 	CREG_S	CREG(x16), FREGS_A6(CREG(sp))
+ 	CREG_S	CREG(x17), FREGS_A7(CREG(sp))
+-	mv	CREG(a0), CREG(sp)
++	CINSN(mv)	CREG(a0), CREG(sp)
+ 	CINSN(addi)	CREG(a0), CREG(a0), FREGS_SIZE_ON_STACK
+ 	CREG_S	CREG(a0), FREGS_SP(CREG(sp))	// Put original SP on stack
+ 	.endm
+@@ -140,15 +140,15 @@
+ 	.macro PREPARE_ARGS
+ 	CINSN(addi)	CREG(a0), CREG(t0), -MCOUNT_JALR_SIZE	// ip (callsite's jalr insn)
+ #ifdef CONFIG_DYNAMIC_FTRACE_WITH_CALL_OPS
+-	mv	CREG(a1), CREG(ra)			// parent_ip
++	CINSN(mv)	CREG(a1), CREG(ra)			// parent_ip
+ 	CREG_L	CREG(a2), FTRACE_CALLER_OP(CREG(t0))	// op
+ 	CREG_L	CREG(ra), FTRACE_OPS_FUNC(CREG(a2))	// op->func
+ #else
+ 	CINSN(la)	CREG(a1), function_trace_op
+ 	CREG_L	CREG(a2), 0(CREG(a1))		// op
+-	mv	CREG(a1), CREG(ra)		// parent_ip
++	CINSN(mv)	CREG(a1), CREG(ra)		// parent_ip
+ #endif
+-	mv	CREG(a3), CREG(sp)		// regs
++	CINSN(mv)	CREG(a3), CREG(sp)		// regs
+ 	.endm
+ 
+ SYM_FUNC_START(ftrace_caller)
+diff --git a/arch/riscv/kernel/mcount.S b/arch/riscv/kernel/mcount.S
+index 73805e696f1dc8fed2ad22acd684997a885253f8..7462b77264209e502c6617329b412a087eae3e20 100644
+--- a/arch/riscv/kernel/mcount.S
++++ b/arch/riscv/kernel/mcount.S
+@@ -72,9 +72,9 @@ SYM_FUNC_START(return_to_handler)
+  * value stored in -16(s0) on entry, and the s0 on return.
+  */
+ 	SAVE_RET_ABI_STATE
+-	mv	CREG(a0), CREG(sp)
++	CINSN(mv)	CREG(a0), CREG(sp)
+ 	call	ftrace_return_to_handler
+-	mv	CREG(a2), CREG(a0)
++	CINSN(mv)	CREG(a2), CREG(a0)
+ 	RESTORE_RET_ABI_STATE
+ 	jalr	0(CREG(a2))
+ SYM_FUNC_END(return_to_handler)
+@@ -121,11 +121,11 @@ SYM_FUNC_START(_mcount)
+  */
+ .Ldo_trace:
+ 	CREG_L	CREG(a1), -CSZREG(CREG(s0))
+-	mv	CREG(a0), CREG(ra)
++	CINSN(mv)	CREG(a0), CREG(ra)
+ 	CINSN(la)	CREG(a2), function_trace_op
+ 	CREG_L	CREG(a2), 0(CREG(a2))
+ 	/* fregs = NULL */
+-	mv	CREG(a3), CREG(null)
++	CINSN(mv)	CREG(a3), CREG(null)
+ 
+ 	SAVE_ABI_STATE
+ 	jalr	CREG(t5)
+diff --git a/arch/riscv/kernel/probes/rethook_trampoline.S b/arch/riscv/kernel/probes/rethook_trampoline.S
+index be74345612f470ec1d7999af8ceff6bf6c99cc6b..ca351c9fcf221b8ab9a150a6ad95a62bed7a3eaf 100644
+--- a/arch/riscv/kernel/probes/rethook_trampoline.S
++++ b/arch/riscv/kernel/probes/rethook_trampoline.S
+@@ -82,12 +82,12 @@ SYM_CODE_START(arch_rethook_trampoline)
+ 	CINSN(addi) CREG(sp), CREG(sp), -(PT_SIZE_ON_STACK)
+ 	save_all_base_regs
+ 
+-	mv CREG(a0), CREG(sp) /* pt_regs */
++	CINSN(mv) CREG(a0), CREG(sp) /* pt_regs */
+ 
+ 	call arch_rethook_trampoline_callback
+ 
+ 	/* use the result as the return-address */
+-	mv CREG(ra), CREG(a0)
++	CINSN(mv) CREG(ra), CREG(a0)
+ 
+ 	restore_all_base_regs
+ 	CINSN(addi) CREG(sp), CREG(sp), PT_SIZE_ON_STACK
+diff --git a/arch/riscv/kernel/ptrace.c b/arch/riscv/kernel/ptrace.c
+index ed4f85370a97baaa14ae458c8515e6e6e6bf1e67..638c2b52498b6ded432b2e020fc5de16a1860c51 100644
+--- a/arch/riscv/kernel/ptrace.c
++++ b/arch/riscv/kernel/ptrace.c
+@@ -109,7 +109,13 @@ static int riscv_gpr_set(struct task_struct *target,
+ 		if (cheri_is_sealed(old))
+ 			val = old;
+ 		else if (tag)
+-			asm volatile ("cbld %0, %1, %2" : "=C" (val) : "C" (old), "C" (val));
++			asm volatile (
++#ifdef __riscv_y
++				"ybld %0, %1, %2"
++#else
++				"cbld %0, %1, %2"
++#endif
++				: "=C" (val) : "C" (old), "C" (val));
+ #endif
+ 		ptregs[i] = val;
+ 	}
+diff --git a/arch/riscv/kernel/riscvcheri.c b/arch/riscv/kernel/riscvcheri.c
+index 24c2910b33821db0d225599c958a513d74f5f289..2122ee68346a6bf38dd407ba36d6149feb91d94f 100644
+--- a/arch/riscv/kernel/riscvcheri.c
++++ b/arch/riscv/kernel/riscvcheri.c
+@@ -7,17 +7,23 @@
+ #include <asm/riscvcheri.h>
+ 
+ #ifndef __CHECKER__
++#ifdef __riscv_y
++#include "cheri_init_globals.h"
++#else
+ #include "cheri_init_globals_bw.h"
++#endif
+ #else
+ #define cheri_init_globals_3(a,b,c) do { } while (0)
+ #endif
+ 
+ #define __PI __attribute__((nocaprelocs))
+ 
+-#ifdef CONFIG_64BIT
+-#define CHERI_MBIT_MASK	(1UL << 52)
++#ifdef __riscv_y
++#define CAP_GETMODE	"ymoder"
++#define CAP_SETMODE	"ymodew"
+ #else
+-#error "CHERI 32-bit not implemented, yet."
++#define CAP_GETMODE	"gcmode"
++#define CAP_SETMODE	"scmode"
+ #endif
+ 
+ struct page *__vmemmap_ptr;
+@@ -110,13 +116,13 @@ static inline __init uintcap_t __build_cap(uintcap_t root, cheri_perms_t perms,
+ void __init __PI init_cap_relocs(uintcap_t inf)
+ {
+ 	uintcap_t rw, ro, rx;
+-	ptraddr_t split = 1UL << (8 * __SIZEOF_LONG__ - 1);
++	ptraddr_t base = CHERI_KERNEL_BASE;
++	ptraddr_t len = CHERI_KERNEL_LEN;
+ 
+ 	rw = __build_cap(inf, CHERI_PERMS_READ | CHERI_PERMS_WRITE,
+-			 split, split);
+-	rx = __build_cap(inf, CHERI_PERMS_READ | CHERI_PERMS_EXEC,
+-			 split, split);
+-	ro = __build_cap(inf, CHERI_PERMS_READ, split, split);
++			 base, len);
++	rx = __build_cap(inf, CHERI_PERMS_KERNEL_CODE, base, len);
++	ro = __build_cap(inf, CHERI_PERMS_READ, base, len);
+ 
+ 	cheri_init_globals_impl(__start___cap_relocs,
+ 				__stop___cap_relocs,
+@@ -145,7 +151,7 @@ void __init riscv_cheri_caps_init(uintcap_t inf)
+ 	perms = CHERI_PERMS_ROOTCAP |
+ 	    CHERI_PERMS_READ | CHERI_PERMS_WRITE | CHERI_PERMS_EXEC;
+ 	cheri_user_root_allperms_cap = __build_cap(inf, perms, 0,
+-					1UL << (8 * __SIZEOF_LONG__ - 1));
++					CHERI_KERNEL_BASE);
+ 
+ 	/* All permission, unlimited address range. */
+ 	perms = CHERI_PERMS_ROOTCAP |
+@@ -164,13 +170,13 @@ bool
+ __riscv_cheri_is_capmode(void * __capability cap)
+ {
+ 	unsigned long v;
+-	asm volatile("gcmode %0, %1" : "=r"(v) : "C"(cap));
++	asm volatile(CAP_GETMODE " %0, %1" : "=r"(v) : "C"(cap));
+ 	return !v;
+ }
+ 
+ void * __capability riscv_cheri_set_capmode(void * __capability cap)
+ {
+-	__asm__ volatile ("scmode %0, %0, %1"
++	__asm__ volatile (CAP_SETMODE " %0, %0, %1"
+ 			  : "=C" (cap) : "r" (0), "0" (cap));
+ 
+ 	return cap;
+@@ -178,7 +184,7 @@ void * __capability riscv_cheri_set_capmode(void * __capability cap)
+ 
+ void * __capability riscv_cheri_clear_capmode(void * __capability cap)
+ {
+-	__asm__ volatile ("scmode %0, %0, %1"
++	__asm__ volatile (CAP_SETMODE " %0, %0, %1"
+ 			  : "=C" (cap) : "r" (1), "0" (cap));
+ 
+ 	return cap;
+diff --git a/arch/riscv/kernel/signal.c b/arch/riscv/kernel/signal.c
+index 6982223b78313c8ae640e9f18e29103a3e9041cf..5f6b3ff4ee009b76c0a8e74770d5ada8dd125a95 100644
+--- a/arch/riscv/kernel/signal.c
++++ b/arch/riscv/kernel/signal.c
+@@ -134,7 +134,7 @@ static long __restore_v_state(struct pt_regs *regs, void __user *sc_vec)
+ 		return err;
+ 
+ 	/* Copy the pointer datap itself. */
+-	err = __get_user(datap, &state->v_state.datap);
++	err = __get_user_ptr(datap, &state->v_state.datap);
+ 	if (unlikely(err))
+ 		return err;
+ 	/*
+diff --git a/arch/riscv/kernel/stacktrace.c b/arch/riscv/kernel/stacktrace.c
+index 331ca38867085b2822673f4d67be278a00372cd4..c10a7fb2210f4a01a6b5627ed21f6bc062b8169c 100644
+--- a/arch/riscv/kernel/stacktrace.c
++++ b/arch/riscv/kernel/stacktrace.c
+@@ -133,7 +133,7 @@ void notrace walk_stackframe(struct task_struct *task,
+ 	while (!kstack_end(ksp)) {
+ 		if (__kernel_text_address(pc) && unlikely(!fn(arg, pc)))
+ 			break;
+-		pc = __c_pa(READ_ONCE_NOCHECK_PTR(*ksp++)) - 0x4;
++		pc = __c_ua(READ_ONCE_NOCHECK_PTR(*ksp++)) - 0x4;
+ 	}
+ }
+ 
+diff --git a/arch/riscv/kernel/suspend_entry.S b/arch/riscv/kernel/suspend_entry.S
+index d234dc24bc501f90b1ba1fe566778d4824b2ccf9..e9aeea0a0731e28738f180db39523ea5981bf7af 100644
+--- a/arch/riscv/kernel/suspend_entry.S
++++ b/arch/riscv/kernel/suspend_entry.S
+@@ -66,20 +66,20 @@ SYM_TYPED_FUNC_START(__cpu_resume_enter)
+ 
+ #ifdef CONFIG_MMU
+ 	/* Save A0 and A1 */
+-	mv	CREG(t0), CREG(a0)
+-	mv	CREG(t1), CREG(a1)
++	CINSN(mv)	CREG(t0), CREG(a0)
++	CINSN(mv)	CREG(t1), CREG(a1)
+ 
+ 	/* Enable MMU */
+ 	la	a0, swapper_pg_dir
+ 	call	relocate_enable_mmu
+ 
+ 	/* Restore A0 and A1 */
+-	mv	CREG(a0), CREG(t0)
+-	mv	CREG(a1), CREG(t1)
++	CINSN(mv)	CREG(a0), CREG(t0)
++	CINSN(mv)	CREG(a1), CREG(t1)
+ #endif
+ 
+ 	/* Make A0 point to suspend context */
+-	mv	CREG(a0), CREG(a1)
++	CINSN(mv)	CREG(a0), CREG(a1)
+ 
+ 	/* Restore CSRs */
+ 	suspend_restore_csrs
+diff --git a/arch/riscv/kernel/tests/kprobes/test-kprobes-asm.S b/arch/riscv/kernel/tests/kprobes/test-kprobes-asm.S
+index 1b8d3425c4b88cb152d19cc64b6cacd060eff005..20c845c62835a2713762e665d93b77dae60a0246 100644
+--- a/arch/riscv/kernel/tests/kprobes/test-kprobes-asm.S
++++ b/arch/riscv/kernel/tests/kprobes/test-kprobes-asm.S
+@@ -16,7 +16,7 @@ SYM_FUNC_END(test_kprobes_add)
+ 
+ SYM_FUNC_START(test_kprobes_jal)
+ 	li a0, 0
+-	mv CREG(a1), CREG(ra)
++	CINSN(mv) CREG(a1), CREG(ra)
+ 	.option push
+ 	.option norvc
+ test_kprobes_jal_addr1:
+@@ -37,7 +37,7 @@ SYM_FUNC_END(test_kprobes_jal)
+ 
+ SYM_FUNC_START(test_kprobes_jalr)
+ 	CINSN(la) CREG(a0), 1f
+-	mv CREG(a1), CREG(ra)
++	CINSN(mv) CREG(a1), CREG(ra)
+ 	.option push
+ 	.option norvc
+ test_kprobes_jalr_addr:
+@@ -131,7 +131,7 @@ test_kprobes_c_jr_addr2:
+ SYM_FUNC_END(test_kprobes_c_jr)
+ 
+ SYM_FUNC_START(test_kprobes_c_jalr)
+-	mv CREG(a1), CREG(ra)
++	CINSN(mv) CREG(a1), CREG(ra)
+ 	CINSN(la) CREG(a0), 1f
+ test_kprobes_c_jalr_addr:
+ 	c.jalr CREG(a0)
+diff --git a/arch/riscv/kernel/traps.c b/arch/riscv/kernel/traps.c
+index dbdaf9bf712d80cc8c841b19b35e8f97ab5876c2..5a32d29c20dc270407365ba0fabf8e191e857718 100644
+--- a/arch/riscv/kernel/traps.c
++++ b/arch/riscv/kernel/traps.c
+@@ -497,6 +497,41 @@ asmlinkage void handle_bad_stack(struct pt_regs *regs)
+ 
+ #include <asm/riscvcheri.h>
+ 
++#ifdef __riscv_y
++
++/*
++ * RVY has a cause for each kind of access and no xtval2, so the hardware does
++ * not say which check failed.
++ */
++static inline const char *
++cheri_xtval2_type_to_str(unsigned long cause)
++{
++	switch (cause) {
++	case EXC_CHERI_FETCH: return "fetch";
++	case EXC_CHERI_LOAD: return "load";
++	case EXC_CHERI_STORE: return "store or AMO";
++	case EXC_CHERI_LOAD_PAGE_FAULT: return "capability load";
++	case EXC_CHERI_STORE_PAGE_FAULT: return "capability store";
++	default: return "<unknown>";
++	}
++}
++
++static inline const char *
++cheri_xtval2_cause_to_str(unsigned long cause)
++{
++	if (cause >= EXC_CHERI_LOAD_PAGE_FAULT)
++		return "page permission violation";
++	return "capability violation";
++}
++
++static inline unsigned int
++cheri_xtval2_to_siginfo(unsigned long cause)
++{
++	return SEGV_CAPACCESSERR;
++}
++
++#else /* __riscv_y */
++
+ static inline const char *
+ cheri_xtval2_type_to_str(unsigned long xtval2)
+ {
+@@ -535,6 +570,8 @@ cheri_xtval2_to_siginfo(unsigned long xtval2)
+ 	return 0;
+ }
+ 
++#endif /* __riscv_y */
++
+ void __always_inline __do_trap_cheri(struct pt_regs *regs, unsigned long xtval2)
+ {
+ 	/* Among other things this handles CHERI faults during usercopy. */
+@@ -566,8 +603,12 @@ void __always_inline __do_trap_cheri(struct pt_regs *regs, unsigned long xtval2)
+ asmlinkage __visible __trap_section
+ void do_trap_cheri(struct pt_regs *regs)
+ {
++#ifdef __riscv_y
++	unsigned long xtval2 = regs->cause;
++#else
+ 	/* Save before we enable interrupts. */
+ 	unsigned long xtval2 = csr_read(CSR_TVAL2);
++#endif
+ 
+ 	if (user_mode(regs)) {
+ 		irqentry_enter_from_user_mode(regs);
+diff --git a/arch/riscv/lib/clear_page.S b/arch/riscv/lib/clear_page.S
+index ba75834a756e72c59fa6300b705737a649b08749..65a261d4b6d2b062e1b7969f91e0dcf0ee5e8abd 100644
+--- a/arch/riscv/lib/clear_page.S
++++ b/arch/riscv/lib/clear_page.S
+@@ -32,41 +32,41 @@ SYM_FUNC_START(clear_page)
+ 	add	a2, a0, a2
+ .Lzero_loop:
+ 	CBO_ZERO(a0)
+-	add	CREG(a0), CREG(a0), a1
++	CINSN(add)	CREG(a0), CREG(a0), a1
+ 	CBOZ_ALT(11, "bltu a0, a2, .Lzero_loop; ret", "nop; nop")
+ 	CBO_ZERO(a0)
+-	add	CREG(a0), CREG(a0), a1
++	CINSN(add)	CREG(a0), CREG(a0), a1
+ 	CBOZ_ALT(10, "bltu a0, a2, .Lzero_loop; ret", "nop; nop")
+ 	CBO_ZERO(a0)
+-	add	CREG(a0), CREG(a0), a1
++	CINSN(add)	CREG(a0), CREG(a0), a1
+ 	CBO_ZERO(a0)
+-	add	CREG(a0), CREG(a0), a1
++	CINSN(add)	CREG(a0), CREG(a0), a1
+ 	CBOZ_ALT(9, "bltu a0, a2, .Lzero_loop; ret", "nop; nop")
+ 	CBO_ZERO(a0)
+-	add	CREG(a0), CREG(a0), a1
++	CINSN(add)	CREG(a0), CREG(a0), a1
+ 	CBO_ZERO(a0)
+-	add	CREG(a0), CREG(a0), a1
++	CINSN(add)	CREG(a0), CREG(a0), a1
+ 	CBO_ZERO(a0)
+-	add	CREG(a0), CREG(a0), a1
++	CINSN(add)	CREG(a0), CREG(a0), a1
+ 	CBO_ZERO(a0)
+-	add	CREG(a0), CREG(a0), a1
++	CINSN(add)	CREG(a0), CREG(a0), a1
+ 	CBOZ_ALT(8, "bltu a0, a2, .Lzero_loop; ret", "nop; nop")
+ 	CBO_ZERO(a0)
+-	add	CREG(a0), CREG(a0), a1
++	CINSN(add)	CREG(a0), CREG(a0), a1
+ 	CBO_ZERO(a0)
+-	add	CREG(a0), CREG(a0), a1
++	CINSN(add)	CREG(a0), CREG(a0), a1
+ 	CBO_ZERO(a0)
+-	add	CREG(a0), CREG(a0), a1
++	CINSN(add)	CREG(a0), CREG(a0), a1
+ 	CBO_ZERO(a0)
+-	add	CREG(a0), CREG(a0), a1
++	CINSN(add)	CREG(a0), CREG(a0), a1
+ 	CBO_ZERO(a0)
+-	add	CREG(a0), CREG(a0), a1
++	CINSN(add)	CREG(a0), CREG(a0), a1
+ 	CBO_ZERO(a0)
+-	add	CREG(a0), CREG(a0), a1
++	CINSN(add)	CREG(a0), CREG(a0), a1
+ 	CBO_ZERO(a0)
+-	add	CREG(a0), CREG(a0), a1
++	CINSN(add)	CREG(a0), CREG(a0), a1
+ 	CBO_ZERO(a0)
+-	add	CREG(a0), CREG(a0), a1
++	CINSN(add)	CREG(a0), CREG(a0), a1
+ 	bltu	a0, a2, .Lzero_loop
+ 	ret
+ .Lno_zicboz:
+diff --git a/arch/riscv/lib/memchr_cheri.S b/arch/riscv/lib/memchr_cheri.S
+index f6835c4ab92fc2e8630e7ad154399f962e881ebd..dbc3171acf320287d29849eec24366b5b57c116c 100644
+--- a/arch/riscv/lib/memchr_cheri.S
++++ b/arch/riscv/lib/memchr_cheri.S
+@@ -78,7 +78,7 @@
+ 	not		t3, t3
+ 	countz		t3 t3
+ 	srli		t3, t3, 3
+-	add		CREG(a0), CREG(a0), t3
++	CINSN(add)		CREG(a0), CREG(a0), t3
+ 	j		.Lfound
+ 102:
+ .endm
+diff --git a/arch/riscv/lib/memcpy_cheri.S b/arch/riscv/lib/memcpy_cheri.S
+index 3bb38747fa8cd9c93fe3fcbabbd2537e91b04da6..a5466c9a9b3d9a28ac7ba3b14a1a36ea826dc7f5 100644
+--- a/arch/riscv/lib/memcpy_cheri.S
++++ b/arch/riscv/lib/memcpy_cheri.S
+@@ -12,7 +12,7 @@ SYM_FUNC_START(__memcpy)
+ 	beq	a0, a1, .Lreturn_from_memcpy
+ 
+ 	add	a4, a0, a2
+-	mv	ca3, ca0
++	cmv	ca3, ca0
+ 
+ .Lbyte_copy_until_dest_aligned_forward:
+ 	andi	t0, a3, CSZREG-1
+@@ -20,8 +20,8 @@ SYM_FUNC_START(__memcpy)
+ 1:
+ 	lbu	t1, 0(ca1)
+ 	sb	t1, 0(ca3)
+-	add	ca1, ca1, 1
+-	add	ca3, ca3, 1
++	cadd	ca1, ca1, 1
++	cadd	ca3, ca3, 1
+ 	beq	a3, a4, .Lreturn_from_memcpy
+ 	andi	t0, a3, CSZREG-1
+ 	bnez	t0, 1b
+@@ -52,8 +52,8 @@ SYM_FUNC_START(__memcpy)
+ 	sc	ct5, 5*CSZREG(ca3)
+ 	sc	ct6, 6*CSZREG(ca3)
+ 	sc	ca6, 7*CSZREG(ca3)
+-	add	ca1, ca1, 8*CSZREG
+-	add	ca3, ca3, 8*CSZREG
++	cadd	ca1, ca1, 8*CSZREG
++	cadd	ca3, ca3, 8*CSZREG
+ 	bltu	a3, a5, 1b
+ 
+ 	beq	a3, a4, .Lreturn_from_memcpy
+@@ -68,8 +68,8 @@ SYM_FUNC_START(__memcpy)
+ 1:
+ 	lc	ct0, 0(ca1)
+ 	sc	ct0, 0(ca3)
+-	add	ca1, ca1, CSZREG
+-	add	ca3, ca3, CSZREG
++	cadd	ca1, ca1, CSZREG
++	cadd	ca3, ca3, CSZREG
+ 	bltu	a3, a5, 1b
+ 
+ 	beq	a3, a4, .Lreturn_from_memcpy
+@@ -81,8 +81,8 @@ SYM_FUNC_START(__memcpy)
+ 
+ 	ld	t0, 0(ca1)
+ 	sd	t0, 0(ca3)
+-	add	ca1, ca1, 8
+-	add	ca3, ca3, 8
++	cadd	ca1, ca1, 8
++	cadd	ca3, ca3, 8
+ 
+ 	beq	a3, a4, .Lreturn_from_memcpy
+ #endif
+@@ -93,8 +93,8 @@ SYM_FUNC_START(__memcpy)
+ 
+ 	lw	t0, 0(ca1)
+ 	sw	t0, 0(ca3)
+-	add	ca1, ca1, 4
+-	add	ca3, ca3, 4
++	cadd	ca1, ca1, 4
++	cadd	ca3, ca3, 4
+ 
+ 	beq	a3, a4, .Lreturn_from_memcpy
+ 
+@@ -104,16 +104,16 @@ SYM_FUNC_START(__memcpy)
+ 
+ 	lhu	t0, 0(ca1)
+ 	sh	t0, 0(ca3)
+-	add	ca1, ca1, 2
+-	add	ca3, ca3, 2
++	cadd	ca1, ca1, 2
++	cadd	ca3, ca3, 2
+ 
+ 	beq	a3, a4, .Lreturn_from_memcpy
+ 
+ .Ltail_byte_copy_forward:
+ 	lbu	t0, 0(ca1)
+ 	sb	t0, 0(ca3)
+-	add	ca1, ca1, 1
+-	add	ca3, ca3, 1
++	cadd	ca1, ca1, 1
++	cadd	ca3, ca3, 1
+ 	bne	a3, a4, .Ltail_byte_copy_forward
+ 
+ .Lreturn_from_memcpy:
+@@ -137,7 +137,7 @@ SYM_FUNC_START(__memcpy)
+ 	andi	t4, a1, CSZREG-1
+ 	srli	t4, t4, LGREG
+ 
+-	mv	ca6, ca1
++	cmv	ca6, ca1
+ 	andi	t5, a6, ~(CSZREG-1)
+ 	gcbase	t1, ca6
+ 	bgeu	t5, t1, 2f
+@@ -153,7 +153,7 @@ SYM_FUNC_START(__memcpy)
+ 	lbu	t1, 0(ca6)
+ 	sll	t1, t1, t3
+ 	or	t0, t0, t1
+-	add	ca6, ca6, 1
++	cadd	ca6, ca6, 1
+ 	addi	t3, t3, 8
+ 	andi	t6, a6, SZREG-1
+ 	bnez	t6, 1b
+@@ -162,14 +162,14 @@ SYM_FUNC_START(__memcpy)
+ 	bnez	t4, .Lmisaligned_fixup_shift_cap_hi_forward
+ 
+ 	REG_L	t1, 0(ca6)
+-	add	ca6, ca6, SZREG
++	cadd	ca6, ca6, SZREG
+ 	schi	ct0, ct0, t1
+ 	j	.Lmisaligned_fixup_shift_cap_low_forward
+ 
+ 2:
+ 	scaddr	ca6, ca6, t5
+ 	lc	ct0, 0(ca6)
+-	add	ca6, ca6, CSZREG
++	cadd	ca6, ca6, CSZREG
+ 	bnez	t4, .Lmisaligned_fixup_shift_cap_hi_forward
+ 
+ 	/*
+@@ -224,16 +224,16 @@ SYM_FUNC_START(__memcpy)
+ 	or	t1, t1, t6
+ 	srl	t6, t0, t2
+ 	lc	ct0, 0(ca6)
+-	add	ca6, ca6, CSZREG
++	cadd	ca6, ca6, CSZREG
+ 	sll	t5, t0, t3
+ 	or	t5, t5, t6
+ 	schi	ct1, ct1, t5
+ 	sc	ct1, 0(ca3)
+-	add	ca3, ca3, CSZREG
++	cadd	ca3, ca3, CSZREG
+ 	bltu	a3, a5, 1b
+ 
+ 	sub	t4, a3, t4
+-	add	ca1, ca1, t4
++	cadd	ca1, ca1, t4
+ 	bltu	a3, a4, .Ltail_byte_copy_forward
+ 	ret
+ 
+@@ -244,7 +244,7 @@ SYM_FUNC_START(__memcpy)
+ 1:
+ 	srl	t6, t0, t2
+ 	lc	ct0, 0(ca6)
+-	add	ca6, ca6, CSZREG
++	cadd	ca6, ca6, CSZREG
+ 	sll	t1, t0, t3
+ 	or	t1, t1, t6
+ 	srl	t6, t0, t2
+@@ -253,11 +253,11 @@ SYM_FUNC_START(__memcpy)
+ 	or	t5, t5, t6
+ 	schi	ct1, ct1, t5
+ 	sc	ct1, 0(ca3)
+-	add	ca3, ca3, CSZREG
++	cadd	ca3, ca3, CSZREG
+ 	bltu	a3, a5, 1b
+ 
+ 	sub	t4, a3, t4
+-	add	ca1, ca1, t4
++	cadd	ca1, ca1, t4
+ 	bltu	a3, a4, .Ltail_byte_copy_forward
+ 	ret
+ 
+@@ -272,32 +272,32 @@ SYM_FUNC_START(__memcpy)
+ 	addi	a5, a4, -(SZREG+CSZREG-1)
+ 	bgeu	a3, a5, .Ltail_byte_copy_forward
+ 
+-	mv	ca6, ca1
++	cmv	ca6, ca1
+ 	mv	t4, a3
+ 
+ 	REG_L	t0, 0(ca6)
+-	add	ca6, ca6, SZREG
++	cadd	ca6, ca6, SZREG
+ 	lc	ct1, 0(ca6)
+-	add	ca6, ca6, CSZREG
++	cadd	ca6, ca6, CSZREG
+ 	schi	ct0, ct0, t1
+ 	sc	ct0, 0(ca3)
+-	add	ca3, ca3, CSZREG
++	cadd	ca3, ca3, CSZREG
+ 	bgeu	a3, a5, 2f
+ 1:
+ 	gchi	t0, ct1
+ 	lc	ct1, 0(ca6)
+-	add	ca6, ca6, CSZREG
++	cadd	ca6, ca6, CSZREG
+ 	schi	ct0, ct0, t1
+ 	sc	ct0, 0(ca3)
+-	add	ca3, ca3, CSZREG
++	cadd	ca3, ca3, CSZREG
+ 	bltu	a3, a5, 1b
+ 2:
+ 	gchi	t1, ct1
+ 	REG_S	t1, 0(ca3)
+-	add	ca3, ca3, SZREG
++	cadd	ca3, ca3, SZREG
+ 
+ 	sub	t4, a3, t4
+-	add	ca1, ca1, t4
++	cadd	ca1, ca1, t4
+ 	bltu	a3, a4, .Ltail_byte_copy_forward
+ 	ret
+ SYM_FUNC_END(__memcpy)
+diff --git a/arch/riscv/lib/memmove_cheri.S b/arch/riscv/lib/memmove_cheri.S
+index 8eebdfc6b57f667ffc9660a352b65ae588bcd051..e117df732336c8539d8a694d12d376fcc5558c77 100644
+--- a/arch/riscv/lib/memmove_cheri.S
++++ b/arch/riscv/lib/memmove_cheri.S
+@@ -20,15 +20,15 @@ SYM_FUNC_START(__memmove)
+ 
+ .Lmemmove_reverse:
+ 	mv	a4, a0
+-	add	ca3, ca0, a2
+-	add	ca1, ca1, a2
++	cadd	ca3, ca0, a2
++	cadd	ca1, ca1, a2
+ 
+ .Lbyte_copy_until_dest_aligned_reverse:
+ 	andi	t0, a3, CSZREG-1
+ 	beqz	t0, 2f
+ 1:
+-	add	ca1, ca1, -1
+-	add	ca3, ca3, -1
++	cadd	ca1, ca1, -1
++	cadd	ca3, ca3, -1
+ 	lbu	t1, 0(ca1)
+ 	sb	t1, 0(ca3)
+ 	beq	a3, a4, .Lreturn_from_memmove_reverse
+@@ -45,8 +45,8 @@ SYM_FUNC_START(__memmove)
+ 	addi	a5, a4, 8*CSZREG-1
+ 	bleu	a3, a5, .Lcap_aligned_copy_reverse
+ 1:
+-	add	ca1, ca1, -(8*CSZREG)
+-	add	ca3, ca3, -(8*CSZREG)
++	cadd	ca1, ca1, -(8*CSZREG)
++	cadd	ca3, ca3, -(8*CSZREG)
+ 	lc	ct0, 0*CSZREG(ca1)
+ 	lc	ct1, 1*CSZREG(ca1)
+ 	lc	ct2, 2*CSZREG(ca1)
+@@ -76,8 +76,8 @@ SYM_FUNC_START(__memmove)
+ 	bleu	a3, a5, .Ltail_word_aligned_copy_reverse
+ #endif
+ 1:
+-	add	ca1, ca1, -CSZREG
+-	add	ca3, ca3, -CSZREG
++	cadd	ca1, ca1, -CSZREG
++	cadd	ca3, ca3, -CSZREG
+ 	lc	ct0, 0(ca1)
+ 	sc	ct0, 0(ca3)
+ 	bgtu	a3, a5, 1b
+@@ -89,8 +89,8 @@ SYM_FUNC_START(__memmove)
+ 	addi	a5, a4, 8-1
+ 	bleu	a3, a5, .Ltail_word_aligned_copy_reverse
+ 
+-	add	ca1, ca1, -8
+-	add	ca3, ca3, -8
++	cadd	ca1, ca1, -8
++	cadd	ca3, ca3, -8
+ 	ld	t0, 0(ca1)
+ 	sd	t0, 0(ca3)
+ 
+@@ -101,8 +101,8 @@ SYM_FUNC_START(__memmove)
+ 	addi	a5, a4, 4-1
+ 	bleu	a3, a5, .Ltail_half_word_aligned_copy_reverse
+ 
+-	add	ca1, ca1, -4
+-	add	ca3, ca3, -4
++	cadd	ca1, ca1, -4
++	cadd	ca3, ca3, -4
+ 	lw	t0, 0(ca1)
+ 	sw	t0, 0(ca3)
+ 
+@@ -113,16 +113,16 @@ SYM_FUNC_START(__memmove)
+ 	addi	a5, a4, 2-1
+ 	bleu	a3, a5, .Ltail_byte_copy_reverse
+ 
+-	add	ca1, ca1, -2
+-	add	ca3, ca3, -2
++	cadd	ca1, ca1, -2
++	cadd	ca3, ca3, -2
+ 	lhu	t0, 0(ca1)
+ 	sh	t0, 0(ca3)
+ 
+ 	bleu	a3, a4, .Lreturn_from_memmove_reverse
+ 
+ .Ltail_byte_copy_reverse:
+-	add	ca1, ca1, -1
+-	add	ca3, ca3, -1
++	cadd	ca1, ca1, -1
++	cadd	ca3, ca3, -1
+ 	lbu	t0, 0(ca1)
+ 	sb	t0, 0(ca3)
+ 	bne	a3, a4, .Ltail_byte_copy_reverse
+@@ -149,7 +149,7 @@ SYM_FUNC_START(__memmove)
+ 	srli	t4, t4, LGREG
+ 	schi	ct4, ct4, t0
+ 
+-	mv	ca6, ca1
++	cmv	ca6, ca1
+ 	andi	t5, a6, ~(CSZREG-1)
+ 	gcbase	t0, ca6
+ 	gclen	t1, ca6
+@@ -165,7 +165,7 @@ SYM_FUNC_START(__memmove)
+ 	li	t0, 0
+ 	mv	t3, t2
+ 1:
+-	add	ca6, ca6, -1
++	cadd	ca6, ca6, -1
+ 	addi	t3, t3, -8
+ 	lbu	t1, 0(ca6)
+ 	sll	t1, t1, t3
+@@ -175,10 +175,10 @@ SYM_FUNC_START(__memmove)
+ 
+ 	beqz	t4, .Lmisaligned_fixup_shift_cap_low_reverse
+ 
+-	add	ca6, ca6, -SZREG
++	cadd	ca6, ca6, -SZREG
+ 	REG_L	t1, 0(ca6)
+ 	schi	ct1, ct1, t0
+-	mv	ct0, ct1
++	cmv	ct0, ct1
+ 	j	.Lmisaligned_fixup_shift_cap_hi_reverse
+ 2:
+ 	scaddr	ca6, ca6, t5
+@@ -232,7 +232,7 @@ SYM_FUNC_START(__memmove)
+ 	mv	t4, a3
+ 1:
+ 	sll	t6, t0, t3
+-	add	ca6, ca6, -CSZREG
++	cadd	ca6, ca6, -CSZREG
+ 	lc	ct0, 0(ca6)
+ 	gchi	t1, ct0
+ 	srl	t5, t1, t2
+@@ -241,12 +241,12 @@ SYM_FUNC_START(__memmove)
+ 	srl	t1, t0, t2
+ 	or	t1, t1, t6
+ 	schi	ct1, ct1, t5
+-	add	ca3, ca3, -CSZREG
++	cadd	ca3, ca3, -CSZREG
+ 	sc	ct1, 0(ca3)
+ 	bgtu	a3, a5, 1b
+ 
+ 	sub	t4, a3, t4
+-	add	ca1, ca1, t4
++	cadd	ca1, ca1, t4
+ 
+ 	bgtu	a3, a4, .Ltail_byte_copy_reverse
+ 	ret
+@@ -260,19 +260,19 @@ SYM_FUNC_START(__memmove)
+ 	srl	t5, t0, t2
+ 	or	t5, t5, t6
+ 	mv	t6, t0
+-	add	ca6, ca6, -CSZREG
++	cadd	ca6, ca6, -CSZREG
+ 	lc	ct0, 0(ca6)
+ 	gchi	t1, ct0
+ 	sll	t6, t6, t3
+ 	srl	t1, t1, t2
+ 	or	t1, t1, t6
+ 	schi	ct1, ct1, t5
+-	add	ca3, ca3, -CSZREG
++	cadd	ca3, ca3, -CSZREG
+ 	sc	ct1, 0(ca3)
+ 	bgtu	a3, a5, 1b
+ 
+ 	sub	t4, a3, t4
+-	add	ca1, ca1, t4
++	cadd	ca1, ca1, t4
+ 	bgtu	a3, a4, .Ltail_byte_copy_reverse
+ 	ret
+ 
+@@ -287,35 +287,35 @@ SYM_FUNC_START(__memmove)
+ 	addi	a5, a4, SZREG+CSZREG-1
+ 	bleu	a3, a5, .Ltail_byte_copy_reverse
+ 
+-	mv	ca6, ca1
++	cmv	ca6, ca1
+ 	mv	t4, a3
+ 
+-	add	ca6, ca6, -SZREG
++	cadd	ca6, ca6, -SZREG
+ 	REG_L	t2, 0(ca6)
+-	add	ca6, ca6, -CSZREG
++	cadd	ca6, ca6, -CSZREG
+ 	lc	ct1, 0(ca6)
+ 	gchi	t0, ct1
+ 	schi	ct0, ct0, t2
+-	add	ca3, ca3, -CSZREG
++	cadd	ca3, ca3, -CSZREG
+ 	sc	ct0, 0(ca3)
+ 
+ 	bleu	a3, a5, 2f
+ 1:
+ 	mv	t2, t1
+-	add	ca6, ca6, -CSZREG
++	cadd	ca6, ca6, -CSZREG
+ 	lc	ct1, 0(ca6)
+ 	gchi	t0, ct1
+ 	schi	ct0, ct0, t2
+-	add	ca3, ca3, -CSZREG
++	cadd	ca3, ca3, -CSZREG
+ 	sc	ct0, 0(ca3)
+ 
+ 	bgtu	a3, a5, 1b
+ 2:
+-	add	ca3, ca3, -SZREG
++	cadd	ca3, ca3, -SZREG
+ 	REG_S	t1, 0(ca3)
+ 
+ 	sub	t4, a3, t4
+-	add	ca1, ca1, t4
++	cadd	ca1, ca1, t4
+ 	bgtu	a3, a4, .Ltail_byte_copy_reverse
+ 	ret
+ 
+diff --git a/arch/riscv/lib/memset.S b/arch/riscv/lib/memset.S
+index 20327cf8d5ffac17d7ff0591d1efbbffe0493fa1..f01851424f387943de7c96358dc32ded5f754971 100644
+--- a/arch/riscv/lib/memset.S
++++ b/arch/riscv/lib/memset.S
+@@ -9,7 +9,7 @@
+ 
+ /* void *memset(void *, int, size_t) */
+ SYM_FUNC_START(__memset)
+-	mv CREG(t0), CREG(a0)  /* Preserve return value */
++	CINSN(mv) CREG(t0), CREG(a0)  /* Preserve return value */
+ 
+ 	/* Defer to byte-oriented fill for small sizes */
+ #ifndef CONFIG_CHERI_KERNEL
+@@ -66,7 +66,7 @@ SYM_FUNC_START(__memset)
+ 	sub t0, t0, a4
+ #else
+ 	neg a5, a4
+-	add ct0, ct0, a5
++	cadd ct0, ct0, a5
+ #endif
+ 
+ 	/* Jump into loop body */
+@@ -88,7 +88,7 @@ SYM_FUNC_START(__memset)
+ 	srli a4, a4, 1
+ #endif
+ #endif
+-	add CREG(a5), CREG(a5), a4
++	CINSN(add) CREG(a5), CREG(a5), a4
+ 	jr CREG(a5)
+ 3:
+ 	CREG_S CREG(a1),        0(CREG(t0))
+diff --git a/arch/riscv/lib/strchr_template.h b/arch/riscv/lib/strchr_template.h
+index e91067f8e108aa7f495ccce9a640981334542e0b..a60dd00bb41e54c44f0f1a3f2885e34902ef895e 100644
+--- a/arch/riscv/lib/strchr_template.h
++++ b/arch/riscv/lib/strchr_template.h
+@@ -152,7 +152,7 @@
+ #else
+ 	srli		t4, t4, 3
+ #endif
+-	add		CREG(a0), CREG(a0), t4
++	CINSN(add)		CREG(a0), CREG(a0), t4
+ #ifdef BYTEREG
+ 	beq		t5, t3, .Lfound
+ #endif
+diff --git a/arch/riscv/lib/strcmp_template.h b/arch/riscv/lib/strcmp_template.h
+index b4860366e7de6de177092a0a09dce46d86fbe5f7..25f42c1355d3de6097a56a52c439dbaf8d4d432c 100644
+--- a/arch/riscv/lib/strcmp_template.h
++++ b/arch/riscv/lib/strcmp_template.h
+@@ -263,7 +263,7 @@ SYM_FUNC_START(FUNCNAME)
+ .Lunaligned_post:
+ 	srli		a3, a3, 3
+ 	neg		a3, a3
+-	add		CREG(a1), CREG(a1), a3
++	CINSN(add)		CREG(a1), CREG(a1), a3
+ 	j		.Lpost_loop
+ 
+ .Ldo_mask:
+diff --git a/arch/riscv/lib/strcpy_template.h b/arch/riscv/lib/strcpy_template.h
+index 53b5bd96cf1fa3dabb9c5bdd99bf51cf07dab681..dc7819fd26747494934100dedbb6581038318a8f 100644
+--- a/arch/riscv/lib/strcpy_template.h
++++ b/arch/riscv/lib/strcpy_template.h
+@@ -127,7 +127,7 @@ SYM_FUNC_START(FUNCNAME)
+ 	 * Use t0 for the destination pointer. We must return the
+ 	 * original value of a0 when done.
+ 	 */
+-	mv		CREG(t0), CREG(a0)
++	CINSN(mv)		CREG(t0), CREG(a0)
+ 
+ #if defined(ZEROPAD)
+ 	/*
+@@ -298,7 +298,7 @@ SYM_FUNC_START(FUNCNAME)
+ .Lunaligned_post:
+ 	srli		a3, a3, 3
+ 	neg		a3, a3
+-	add		CREG(a1), CREG(a1), a3
++	CINSN(add)		CREG(a1), CREG(a1), a3
+ 	j		.Lpost_loop
+ 
+ .Ldo_partial:
+@@ -333,7 +333,7 @@ SYM_FUNC_START(FUNCNAME)
+ 
+ .Ldone:
+ #if defined(ZEROPAD) || defined(RETEND)
+-	mv		CREG(a0), CREG(t0)
++	CINSN(mv)		CREG(a0), CREG(t0)
+ #endif
+ 
+ #if defined(ZEROPAD)
+diff --git a/arch/riscv/lib/strrchr_cheri.S b/arch/riscv/lib/strrchr_cheri.S
+index ab213fc1b93fe6bf0b1b0edc029e315447be2898..10cb2b84c439a63c264fddd4482759eb489bf08c 100644
+--- a/arch/riscv/lib/strrchr_cheri.S
++++ b/arch/riscv/lib/strrchr_cheri.S
+@@ -95,7 +95,7 @@
+ 	countz		t3, t3
+ 	srli		t3, t3, 3
+ 	not		t3, t3		/* ~t3 = -t3 - 1 */
+-	add		CREG(t0), CREG(a0), t3
++	CINSN(add)		CREG(t0), CREG(a0), t3
+ 	j		100b
+ 
+ 102:
+@@ -154,7 +154,7 @@ SYM_FUNC_START(strrchr)
+ 	byte_loop	0, nolimit
+ 
+ .Ldone:
+-	mv		CREG(a0), CREG(t0)
++	CINSN(mv)		CREG(a0), CREG(t0)
+ 	ret
+ 
+ SYM_FUNC_END(strrchr)
+diff --git a/arch/riscv/lib/uaccess.S b/arch/riscv/lib/uaccess.S
+index 3504291e800373f63036f04197728082b67915fd..56b400cc1d233418e1d3406603d47a3183900a66 100644
+--- a/arch/riscv/lib/uaccess.S
++++ b/arch/riscv/lib/uaccess.S
+@@ -31,7 +31,7 @@ SYM_FUNC_START(fallback_scalar_usercopy)
+ 	/* Enable access to user memory */
+ 	li	t6, SR_SUM
+ 	csrs 	CSR_STATUS, t6
+-	mv 	CREG(t6), CREG(ra)
++	CINSN(mv) 	CREG(t6), CREG(ra)
+ 
+ #ifdef CONFIG_RISCV_CHERI_DEBUG_USER_COPY
+ 	call	__cheri_check_tags
+@@ -39,7 +39,7 @@ SYM_FUNC_START(fallback_scalar_usercopy)
+ 	call	__asm_copy_to_user_sum_enabled
+ 
+ 	/* Disable access to user memory */
+-	mv 	CREG(ra), CREG(t6)
++	CINSN(mv) 	CREG(ra), CREG(t6)
+ 	li 	t6, SR_SUM
+ 	csrc 	CSR_STATUS, t6
+ 	ret
+@@ -203,7 +203,7 @@ SYM_FUNC_START(fallback_scalar_usercopy_sum_enabled)
+ 	bltu	a0, t1, 3b
+ 
+ 	/* Revert src to original unaligned value  */
+-	add	CREG(a1), CREG(a1), a3
++	CINSN(add)	CREG(a1), CREG(a1), a3
+ 
+ .Lbyte_copy_tail:
+ 	/*
+diff --git a/arch/riscv/lib/uaccess_cheri.S b/arch/riscv/lib/uaccess_cheri.S
+index 1688d55ae815157834420c250b7d9d78ffc3aed1..45ecb8cb4e0ee54bd74e410265ae99968bb2d296 100644
+--- a/arch/riscv/lib/uaccess_cheri.S
++++ b/arch/riscv/lib/uaccess_cheri.S
+@@ -57,7 +57,7 @@ SYM_FUNC_START(__cheri_check_tags)
+ 	sc ca2, 2*CSZREG(csp)
+ 	sc cra, 3*CSZREG(csp)
+ 	sc ct6, 4*CSZREG(csp)
+-	mv ca3, ct1
++	cmv ca3, ct1
+ 	call do_warn_tags
+ 	lc ca0, (csp)
+ 	lc ca1, CSZREG(csp)
+@@ -83,8 +83,13 @@ SYM_FUNC_START(__cheri_usercopy_sum_enabled)
+ 	 * from inadvertently propagating into user space, which could lead to
+ 	 * security vulnerabilities.
+ 	 */
++#ifdef __riscv_y
++	li	a2, CHERI_PERM_CAP_RW
++	ypermc	ca1, ca1, a2
++#else
+ 	li	a2, ~CHERI_PERM_CAP_RW
+ 	acperm	ca1, ca1, a2
++#endif
+ 
+ .Lbyte_copy_until_dest_aligned_forward:
+ 	andi	t0, a0, CSZREG-1
+@@ -92,8 +97,8 @@ SYM_FUNC_START(__cheri_usercopy_sum_enabled)
+ 1:
+ 	fixup lbu	t0, 0(ca1), .Lexception_fixup
+ 	fixup sb	t0, 0(ca0), .Lexception_fixup
+-	add	ca1, ca1, 1
+-	add	ca0, ca0, 1
++	cadd	ca1, ca1, 1
++	cadd	ca0, ca0, 1
+ 	beq	a0, a4, .Lexit_copy_user
+ 	andi	t0, a0, CSZREG-1
+ 	bnez	t0, 1b
+@@ -124,8 +129,8 @@ SYM_FUNC_START(__cheri_usercopy_sum_enabled)
+ 	fixup sc	ct5, 5*CSZREG(ca0), .Ltail_byte_copy_forward
+ 	fixup sc	ca3, 6*CSZREG(ca0), .Ltail_byte_copy_forward
+ 	fixup sc	ca6, 7*CSZREG(ca0), .Ltail_byte_copy_forward
+-	add	ca1, ca1, 8*CSZREG
+-	add	ca0, ca0, 8*CSZREG
++	cadd	ca1, ca1, 8*CSZREG
++	cadd	ca0, ca0, 8*CSZREG
+ 	bltu	a0, a5, 1b
+ 
+ 	beq	a0, a4, .Lexit_copy_user
+@@ -141,8 +146,8 @@ SYM_FUNC_START(__cheri_usercopy_sum_enabled)
+ 1:
+ 	fixup lc	ct0, 0(ca1), .Ltail_byte_copy_forward
+ 	fixup sc	ct0, 0(ca0), .Ltail_byte_copy_forward
+-	add	ca1, ca1, CSZREG
+-	add	ca0, ca0, CSZREG
++	cadd	ca1, ca1, CSZREG
++	cadd	ca0, ca0, CSZREG
+ 	bltu	a0, a5, 1b
+ 
+ 	beq	a0, a4, .Lexit_copy_user
+@@ -154,8 +159,8 @@ SYM_FUNC_START(__cheri_usercopy_sum_enabled)
+ 1:
+ 	fixup ld	t0, 0(ca1), .Ltail_byte_copy_forward
+ 	fixup sd	t0, 0(ca0), .Ltail_byte_copy_forward
+-	add	ca1, ca1, 8
+-	add	ca0, ca0, 8
++	cadd	ca1, ca1, 8
++	cadd	ca0, ca0, 8
+ 
+ 	beq	a0, a4, .Lexit_copy_user
+ #endif
+@@ -166,8 +171,8 @@ SYM_FUNC_START(__cheri_usercopy_sum_enabled)
+ 1:
+ 	fixup lw	t0, 0(ca1), .Ltail_byte_copy_forward
+ 	fixup sw	t0, 0(ca0), .Ltail_byte_copy_forward
+-	add	ca1, ca1, 4
+-	add	ca0, ca0, 4
++	cadd	ca1, ca1, 4
++	cadd	ca0, ca0, 4
+ 
+ 	beq	a0, a4, .Lexit_copy_user
+ 
+@@ -177,16 +182,16 @@ SYM_FUNC_START(__cheri_usercopy_sum_enabled)
+ 1:
+ 	fixup lhu	t0, 0(ca1), .Ltail_byte_copy_forward
+ 	fixup sh	t0, 0(ca0), .Ltail_byte_copy_forward
+-	add	ca1, ca1, 2
+-	add	ca0, ca0, 2
++	cadd	ca1, ca1, 2
++	cadd	ca0, ca0, 2
+ 
+ 	beq	a0, a4, .Lexit_copy_user
+ 
+ .Ltail_byte_copy_forward:
+ 	fixup lbu	t0, 0(ca1), .Lexception_fixup
+ 	fixup sb	t0, 0(ca0), .Lexception_fixup
+-	add	ca1, ca1, 1
+-	add	ca0, ca0, 1
++	cadd	ca1, ca1, 1
++	cadd	ca0, ca0, 1
+ 	bne	a0, a4, .Ltail_byte_copy_forward
+ 
+ .Lexit_copy_user:
+@@ -217,7 +222,7 @@ SYM_FUNC_START(__cheri_usercopy_sum_enabled)
+ 	andi	t4, a1, CSZREG-1
+ 	srli	t4, t4, LGREG
+ 
+-	mv	ca6, ca1
++	cmv	ca6, ca1
+ 	andi	t5, a6, ~(CSZREG-1)
+ 	gcbase	t1, ca6
+ 	bgeu	t5, t1, 2f
+@@ -233,7 +238,7 @@ SYM_FUNC_START(__cheri_usercopy_sum_enabled)
+ 	fixup lbu	t1, 0(ca6), .Ltail_byte_copy_forward
+ 	sll	t1, t1, t3
+ 	or	t0, t0, t1
+-	add	ca6, ca6, 1
++	cadd	ca6, ca6, 1
+ 	addi	t3, t3, 8
+ 	andi	a3, a6, SZREG-1
+ 	bnez	a3, 1b
+@@ -242,14 +247,14 @@ SYM_FUNC_START(__cheri_usercopy_sum_enabled)
+ 	bnez	t4, .Lmisaligned_fixup_shift_cap_hi
+ 
+ 	fixup REG_L	t1, 0(ca6), .Ltail_byte_copy_forward
+-	add	ca6, ca6, SZREG
++	cadd	ca6, ca6, SZREG
+ 	schi	ct0, ct0, t1
+ 	j	.Lmisaligned_fixup_shift_cap_low
+ 
+ 2:
+ 	scaddr	ca6, ca6, t5
+ 	fixup lc	ct0, 0(ca6), .Ltail_byte_copy_forward
+-	add	ca6, ca6, CSZREG
++	cadd	ca6, ca6, CSZREG
+ 	bnez	t4, .Lmisaligned_fixup_shift_cap_hi
+ 
+ 	/*
+@@ -303,13 +308,13 @@ SYM_FUNC_START(__cheri_usercopy_sum_enabled)
+ 	or	t1, t1, a3
+ 	srl	a3, t0, t2
+ 	fixup lc	ct0, 0(ca6), .Ltail_byte_copy_forward
+-	add	ca6, ca6, CSZREG
++	cadd	ca6, ca6, CSZREG
+ 	sll	t5, t0, t3
+ 	or	t5, t5, a3
+ 	schi	ct1, ct1, t5
+ 	fixup sc	ct1, 0(ca0), .Ltail_byte_copy_forward
+-	add	ca1, ca1, CSZREG
+-	add	ca0, ca0, CSZREG
++	cadd	ca1, ca1, CSZREG
++	cadd	ca0, ca0, CSZREG
+ 	bltu	a0, a5, 1b
+ 
+ 	bltu	a0, a4, .Ltail_byte_copy_forward
+@@ -321,7 +326,7 @@ SYM_FUNC_START(__cheri_usercopy_sum_enabled)
+ 1:
+ 	srl	a3, t0, t2
+ 	fixup lc	ct0, 0(ca6), .Ltail_byte_copy_forward
+-	add	ca6, ca6, CSZREG
++	cadd	ca6, ca6, CSZREG
+ 	sll	t1, t0, t3
+ 	or	t1, t1, a3
+ 	srl	a3, t0, t2
+@@ -330,8 +335,8 @@ SYM_FUNC_START(__cheri_usercopy_sum_enabled)
+ 	or	t5, t5, a3
+ 	schi	ct1, ct1, t5
+ 	fixup sc	ct1, 0(ca0), .Ltail_byte_copy_forward
+-	add	ca1, ca1, CSZREG
+-	add	ca0, ca0, CSZREG
++	cadd	ca1, ca1, CSZREG
++	cadd	ca0, ca0, CSZREG
+ 	bltu	a0, a5, 1b
+ 
+ 	bltu	a0, a4, .Ltail_byte_copy_forward
+@@ -348,31 +353,31 @@ SYM_FUNC_START(__cheri_usercopy_sum_enabled)
+ 	addi	a5, a4, -(SZREG+CSZREG-1)
+ 	bgeu	a0, a5, .Ltail_byte_copy_forward
+ 
+-	mv	ca6, ca1
++	cmv	ca6, ca1
+ 
+ 	fixup REG_L	t0, 0(ca6), .Ltail_byte_copy_forward
+-	add	ca6, ca6, SZREG
++	cadd	ca6, ca6, SZREG
+ 	fixup lc	ct1, 0(ca6), .Ltail_byte_copy_forward
+-	add	ca6, ca6, CSZREG
++	cadd	ca6, ca6, CSZREG
+ 	schi	ct0, ct0, t1
+ 	fixup sc	ct0, 0(ca0), .Ltail_byte_copy_forward
+-	add	ca1, ca1, CSZREG
+-	add	ca0, ca0, CSZREG
++	cadd	ca1, ca1, CSZREG
++	cadd	ca0, ca0, CSZREG
+ 	bgeu	a0, a5, 2f
+ 1:
+ 	gchi	t0, ct1
+ 	fixup lc	ct1, 0(ca6), .Ltail_byte_copy_forward
+-	add	ca6, ca6, CSZREG
++	cadd	ca6, ca6, CSZREG
+ 	schi	ct0, ct0, t1
+ 	fixup sc	ct0, 0(ca0), .Ltail_byte_copy_forward
+-	add	ca1, ca1, CSZREG
+-	add	ca0, ca0, CSZREG
++	cadd	ca1, ca1, CSZREG
++	cadd	ca0, ca0, CSZREG
+ 	bltu	a0, a5, 1b
+ 2:
+ 	gchi	t1, ct1
+ 	fixup REG_S	t1, 0(ca0), .Ltail_byte_copy_forward
+-	add	ca1, ca1, SZREG
+-	add	ca0, ca0, SZREG
++	cadd	ca1, ca1, SZREG
++	cadd	ca0, ca0, SZREG
+ 
+ 	bltu	a0, a4, .Ltail_byte_copy_forward
+ 	j	.Lexit_copy_user
+diff --git a/arch/riscv/mm/init.c b/arch/riscv/mm/init.c
+index 6d3e38bf4401de061beeafb154032ac31c2bc0d3..aa8a5bb393451f55b5bc128d582b8de66e427db3 100644
+--- a/arch/riscv/mm/init.c
++++ b/arch/riscv/mm/init.c
+@@ -25,6 +25,7 @@
+ 
+ #include <asm/alternative.h>
+ #include <asm/fixmap.h>
++#include <asm/riscvcheri.h>
+ #include <asm/io.h>
+ #include <asm/kasan.h>
+ #include <asm/module.h>
+@@ -1054,15 +1055,17 @@ static void __init __PI create_fdt_early_page_table(__ptraddr_t fix_fdt_va,
+ 	BUILD_BUG_ON(FIX_FDT % (PMD_SIZE / PAGE_SIZE));
+ 
+ 	/* In 32-bit only, the fdt lies in its own PGD */
+-	if (!IS_ENABLED(CONFIG_64BIT)) {
+-		__pi_create_pgd_mapping(early_pg_dir, fix_fdt_va,
+-				   pa, MAX_FDT_SIZE, PAGE_KERNEL);
+-	} else {
++#ifndef CONFIG_64BIT
++	__pi_create_pgd_mapping(early_pg_dir, fix_fdt_va,
++				pa, MAX_FDT_SIZE, PAGE_KERNEL);
++#else
++	{
+ 		__pi_create_pmd_mapping(fixmap_pmd, fix_fdt_va,
+ 				   pa, PMD_SIZE, PAGE_KERNEL);
+ 		__pi_create_pmd_mapping(fixmap_pmd, fix_fdt_va + PMD_SIZE,
+ 				   pa + PMD_SIZE, PMD_SIZE, PAGE_KERNEL);
+ 	}
++#endif
+ 
+ 	dtb_early_va = (void *)cheri_make_kernel_data_cap(
+ 			fix_fdt_va + ((unsigned long)dtb_pa & (PMD_SIZE - 1)), fdtlen);
+@@ -1115,13 +1118,11 @@ static void __init __PI pt_ops_set_early(void)
+  */
+ static void __init __PI pt_ops_set_fixmap(void)
+ {
+-	/* FIXCHERI: split is wrong for 32-bit. */
+ 	void *base = NULL;
+ #ifdef CONFIG_CHERI_KERNEL
+-	ptraddr_t split = 1ULL << 63;
+-	base = cheri_address_set(kernel_data_cap, split);
+-	base = cheri_bounds_set(base, split);
+-	base = cheri_perms_and(base, CHERI_PERMS_READ | CHERI_PERMS_EXEC);
++	base = cheri_address_set(kernel_data_cap, CHERI_KERNEL_BASE);
++	base = cheri_bounds_set(base, CHERI_KERNEL_LEN);
++	base = cheri_perms_and(base, CHERI_PERMS_KERNEL_CODE);
+ #endif
+ 
+ 	pt_ops.alloc_pte = (void *)cheri_address_set(base, __c_pa(kernel_mapping_pa_to_va(alloc_pte_fixmap)));
+diff --git a/arch/riscv/mm/init_pi.h b/arch/riscv/mm/init_pi.h
+index 4edaafba05ddf0060b83af2b157347d507295cfe..428852e2a22f6de4337ce6cf3f6dc30c60a3e75a 100644
+--- a/arch/riscv/mm/init_pi.h
++++ b/arch/riscv/mm/init_pi.h
+@@ -5,12 +5,17 @@
+ #define create_pgd_mapping __pi_create_pgd_mapping
+ #define create_kernel_page_table __pi_create_kernel_page_table
+ 
++#ifndef __PAGETABLE_PMD_FOLDED
+ #define __pi_create_pgd_next_mapping(__nextp, __va, __pa, __sz, __prot)	\
+ 				(pgtable_l5_enabled ?			\
+ 		create_p4d_mapping(__nextp, __va, __pa, __sz, __prot) : \
+ 				(pgtable_l4_enabled ?			\
+ 		create_pud_mapping((pud_t *)__nextp, __va, __pa, __sz, __prot) :	\
+ 		create_pmd_mapping((pmd_t *)__nextp, __va, __pa, __sz, __prot)))
++#else
++#define __pi_create_pgd_next_mapping(__nextp, __va, __pa, __sz, __prot)	\
++	create_pte_mapping(__nextp, __va, __pa, __sz, __prot)
++#endif
+ 
+ static void __meminit __PI create_pte_mapping(pte_t *ptep,
+ 					      __ptraddr_t va, phys_addr_t pa,
+@@ -24,6 +29,7 @@ static void __meminit __PI create_pte_mapping(pte_t *ptep,
+ 		ptep[pte_idx] = pfn_pte(PFN_DOWN(pa), prot);
+ }
+ 
++#ifndef __PAGETABLE_PMD_FOLDED
+ static void __meminit __PI create_pmd_mapping(pmd_t *pmdp,
+ 					      __ptraddr_t va, phys_addr_t pa,
+ 					      phys_addr_t sz, pgprot_t prot)
+@@ -104,6 +110,7 @@ static void __meminit __PI create_p4d_mapping(p4d_t *p4dp,
+ 
+ 	create_pud_mapping(nextp, va, pa, sz, prot);
+ }
++#endif /* !__PAGETABLE_PMD_FOLDED */
+ 
+ void __meminit __PI create_pgd_mapping(pgd_t *pgdp,
+ 				       __ptraddr_t va, phys_addr_t pa,
+diff --git a/include/acpi/acrestyp.h b/include/acpi/acrestyp.h
+index 842f932e2c2bc0bcf587e9260f6ca7899d7ce8dd..b1704e3a8de4cda812cc723ef7fef3c6dde98e7f 100644
+--- a/include/acpi/acrestyp.h
++++ b/include/acpi/acrestyp.h
+@@ -117,7 +117,7 @@ typedef u32 acpi_rsdesc_size;	/* Max Resource Descriptor size is (Length+3) = (6
+ /*
+  * If possible, pack the following structures to byte alignment
+  */
+-#ifndef ACPI_MISALIGNMENT_NOT_SUPPORTED
++#if !defined(ACPI_MISALIGNMENT_NOT_SUPPORTED) && !defined(CONFIG_CHERI_KERNEL)
+ #pragma pack(1)
+ #endif
+ 
+diff --git a/include/linux/mm.h b/include/linux/mm.h
+index 7abe4310997322fcc030a4c533d80bccc2aadef7..47a966473869fb44ff0233853421b98ce2f527f3 100644
+--- a/include/linux/mm.h
++++ b/include/linux/mm.h
+@@ -395,9 +395,13 @@ enum {
+ #ifdef CONFIG_ARM64_MORELLO
+ 	DECLARE_VMA_BIT_ALIAS(READ_CAPS, HIGH_ARCH_2),
+ 	DECLARE_VMA_BIT_ALIAS(WRITE_CAPS, HIGH_ARCH_3),
+-#elif defined(CONFIG_RISCV_CHERI)
++#elif defined(CONFIG_RISCV_CHERI) && defined(CONFIG_64BIT)
+ 	DECLARE_VMA_BIT_ALIAS(READ_CAPS, HIGH_ARCH_0),
+ 	DECLARE_VMA_BIT_ALIAS(WRITE_CAPS, HIGH_ARCH_1),
++#elif defined(CONFIG_RISCV_CHERI)
++	/* rv32 has one bit to spare. The two are always set together. */
++	DECLARE_VMA_BIT_ALIAS(READ_CAPS, ARCH_1),
++	DECLARE_VMA_BIT_ALIAS(WRITE_CAPS, ARCH_1),
+ #endif
+ };
+ #undef DECLARE_VMA_BIT
+diff --git a/include/linux/syscalls.h b/include/linux/syscalls.h
+index ad107e5a86784e438fca5cda565d9b65e34bf7c7..7b5eb2f7d1de52331d8cf2fd2db75df6d70c4344 100644
+--- a/include/linux/syscalls.h
++++ b/include/linux/syscalls.h
+@@ -130,7 +130,16 @@ struct file_attr;
+ #define __TYPE_IS_LL(t) (__TYPE_AS(t, 0LL) || __TYPE_AS(t, 0ULL))
+ #ifdef CONFIG_CHERI_PURECAP_UABI
+ #define __TYPE_IS_USER_PTR(t) (sizeof(t) == sizeof(user_uintptr_t))
+-#define __SC_LONG(t, a) uintcap_t a
++#ifdef CONFIG_64BIT
++#define __TYPE_IS_REG_PAIR(t) 0
++#else
++/*
++ * 64-bit integers take two registers, as in the non-CHERI 32-bit ABI. They are
++ * as big as a capability here, so go by the type.
++ */
++#define __TYPE_IS_REG_PAIR(t) __TYPE_IS_LL(t)
++#endif
++#define __SC_LONG(t, a) __typeof(__builtin_choose_expr(__TYPE_IS_REG_PAIR(t), 0LL, (uintcap_t)0)) a
+ #else /* !CONFIG_CHERI_PURECAP_UABI */
+ #define __SC_LONG(t, a) __typeof(__builtin_choose_expr(__TYPE_IS_LL(t), 0LL, 0L)) a
+ #endif /* !CONFIG_CHERI_PURECAP_UABI */
+@@ -159,7 +168,8 @@ struct file_attr;
+ #else
+ #define __SC_TEST(t, a) 					\
+ 	(void)(__builtin_cheri_address_get			\
+-	       (__builtin_choose_expr(sizeof(t) > sizeof(long),	\
++	       (__builtin_choose_expr(sizeof(t) > sizeof(long) && \
++				      !__TYPE_IS_REG_PAIR(t),	\
+ 				      (t)(a), 0)))
+ #endif
+ #else /* !CONFIG_CHERI_PURECAP_UABI */
+diff --git a/include/net/dst.h b/include/net/dst.h
+index ba46e78e6936ab22e264ceeafefc83b701a960d1..67160072e9e2d12538f591768cdc7c1a2016951d 100644
+--- a/include/net/dst.h
++++ b/include/net/dst.h
+@@ -68,8 +68,8 @@ struct dst_entry {
+ 	 * __rcuref wants to be on a different cache line from
+ 	 * input/output/ops or performance tanks badly
+ 	 */
+-#ifdef CONFIG_64BIT
+-	/* 64-bit offset 64 (128 for CHERI) */
++#if defined(CONFIG_64BIT) || defined(CONFIG_CHERI_KERNEL)
++	/* 64-bit offset 64 (128 for CHERI), rv32 CHERI offset 64 */
+ 	rcuref_t		__rcuref __cheri_pointer_align;
+ #endif
+ 	int			__use;
+@@ -78,7 +78,7 @@ struct dst_entry {
+ 	short			error;
+ 	short			__pad;
+ 	__u32			tclassid;
+-#ifndef CONFIG_64BIT
++#if !defined(CONFIG_64BIT) && !defined(CONFIG_CHERI_KERNEL)
+ 	struct lwtunnel_state   *lwtstate;
+ 	rcuref_t		__rcuref;	/* 32-bit offset 64 */
+ #endif
+@@ -93,7 +93,7 @@ struct dst_entry {
+ 	 */
+ 	struct list_head	rt_uncached;
+ 	struct uncached_list	*rt_uncached_list;
+-#ifdef CONFIG_64BIT
++#if defined(CONFIG_64BIT) || defined(CONFIG_CHERI_KERNEL)
+ 	struct lwtunnel_state   *lwtstate;
+ #endif
+ };
+diff --git a/include/uapi/asm-generic/posix_types.h b/include/uapi/asm-generic/posix_types.h
+index 8605544c773291fc701a46fb50aa994cce9306b3..1061ba40fa5e6d0e63e0c1918a64759855e38e58 100644
+--- a/include/uapi/asm-generic/posix_types.h
++++ b/include/uapi/asm-generic/posix_types.h
+@@ -31,7 +31,7 @@ typedef long		__kernel_intptr_t;
+ #endif
+ 
+ #ifndef __kernel_ptraddr_t
+-#ifdef __PTRADDR_TYPE__
++#if defined(__PTRADDR_TYPE__) && __SIZEOF_LONG__ == 8
+ typedef __PTRADDR_TYPE__ __kernel_ptraddr_t;
+ #else
+ typedef unsigned long __kernel_ptraddr_t;
+diff --git a/io_uring/io_uring.c b/io_uring/io_uring.c
+index 2b617e4f89a38a2960f489123fe8116598ff1803..37ddf9617c60ef638a7d62220f3811f06c35677d 100644
+--- a/io_uring/io_uring.c
++++ b/io_uring/io_uring.c
+@@ -3241,7 +3241,7 @@ static int __init io_uring_init(void)
+ 	__BUILD_BUG_VERIFY_OFFSET_SIZE(struct io_uring_sqe, eoffset, sizeof(etype), ename)
+ #define BUILD_BUG_SQE_ELEM_SIZE(eoffset, esize, ename) \
+ 	__BUILD_BUG_VERIFY_OFFSET_SIZE(struct io_uring_sqe, eoffset, esize, ename)
+-#ifdef CONFIG_CHERI_PURECAP_UABI
++#if defined(CONFIG_CHERI_PURECAP_UABI) && defined(CONFIG_64BIT)
+ 	BUILD_BUG_ON(sizeof(struct io_uring_sqe) != 128);
+ 	BUILD_BUG_SQE_ELEM(0,  __u8,  opcode);
+ 	BUILD_BUG_SQE_ELEM(1,  __u8,  flags);
+@@ -3283,7 +3283,7 @@ static int __init io_uring_init(void)
+ 	BUILD_BUG_SQE_ELEM(96, __uintcap_t, addr3);
+ 	BUILD_BUG_SQE_ELEM_SIZE(96, 0, cmd);
+ 	BUILD_BUG_SQE_ELEM(112, __uintcap_t, __pad2);
+-#else /* !CONFIG_CHERI_PURECAP_UABI */
++#else /* 64-bit capabilities take the place of a __u64 */
+ 	BUILD_BUG_ON(sizeof(struct io_uring_sqe) != 64);
+ 	BUILD_BUG_SQE_ELEM(0,  __u8,   opcode);
+ 	BUILD_BUG_SQE_ELEM(1,  __u8,   flags);

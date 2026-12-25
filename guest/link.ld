@@ -7,6 +7,7 @@ SECTIONS {
   .data : { *(.data* .sdata*) }
   .bss : { *(.bss* .sbss* COMMON) }
   . = ALIGN(16);
+  __stack_bottom = .;
   . += 0x4000;
   __stack_top = .;
 }

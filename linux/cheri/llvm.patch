@@ -1,0 +1,26 @@
+diff --git a/llvm/lib/CodeGen/SelectionDAG/SelectionDAGBuilder.cpp b/llvm/lib/CodeGen/SelectionDAG/SelectionDAGBuilder.cpp
+index eb2fb65708b0e38db9e90cdd20dc2859d5dc53b0..a6f01e76524da3022ade9778ba088bc2a6e77eaa 100644
+--- a/llvm/lib/CodeGen/SelectionDAG/SelectionDAGBuilder.cpp
++++ b/llvm/lib/CodeGen/SelectionDAG/SelectionDAGBuilder.cpp
+@@ -4001,7 +4001,20 @@ void SelectionDAGBuilder::visitPtrToInt(const User &I) {
+   EVT DestVT = DAG.getTargetLoweringInfo().getValueType(DAG.getDataLayout(),
+                                                         I.getType());
+   if (N.getValueType().isFatPointer()) {
+-    setValue(&I, DAG.getNode(ISD::PTRTOINT, getCurSDLoc(), DestVT, N));
++    // PTRTOINT yields an address. Any other width is an extension or truncation
++    // of that, as it is for integer pointers: IR has i64 results on 32-bit
++    // targets too, e.g. from the pointer difference in sprintf -> stpcpy.
++    EVT AddrVT = EVT::getIntegerVT(
++        *DAG.getContext(), DAG.getDataLayout().getIndexTypeSizeInBits(
++                               I.getOperand(0)->getType()));
++    if (DestVT.getScalarSizeInBits() > AddrVT.getScalarSizeInBits() &&
++        !DestVT.isVector())
++      N = DAG.getZExtOrTrunc(
++          DAG.getNode(ISD::PTRTOINT, getCurSDLoc(), AddrVT, N), getCurSDLoc(),
++          DestVT);
++    else
++      N = DAG.getNode(ISD::PTRTOINT, getCurSDLoc(), DestVT, N);
++    setValue(&I, N);
+     return;
+   }
+   EVT PtrMemVT =
