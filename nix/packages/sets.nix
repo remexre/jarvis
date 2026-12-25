@@ -118,10 +118,10 @@ rec {
   # Images of them, whole and in the pieces that a page fetches.
   cheri-disks = step "disks" [ ../../scripts/split-disks.mjs ] {
     nativeBuildInputs = [ erofs-utils nodejs-slim ];
+    SETS = "base tools"; # and dev, once its build has been tried
   } ''
     mkdir $OUT/sets
     ln -s ${guest-base}/set $OUT/sets/base
     ln -s ${guest-tools}/set $OUT/sets/tools
-    ln -s ${guest-dev}/set $OUT/sets/dev
   '' "cp -r $OUT/disks $out";
 }
