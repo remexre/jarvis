@@ -212,18 +212,23 @@ Against Sail, comparing every register, CSR, tag and byte of RAM:
 | Model | Part | Result |
 |---|---|---|
 | stock | firmware and kernel, up to the first program | all 30,089,035 steps agree: 5.5 million in M, 24.5 in S |
-| ours, patched to the profile | boot and `abitest` | PROFILE_HERE |
+| patched to match the profile ([sail-check.md](sail-check.md)) | the same, `/init`, the shell and `abitest`, to power-off | all 50,310,334 steps agree: 5.5 million in M, 42.8 in S, 1.9 in U |
 
 Stock Sail always has Zylg. This kernel does not know about it and gives programs
-stacks that are local, so the first one dies there. jarvis has no Zylg.
+stacks that are local, so the first one dies there. jarvis has no Zylg. The
+patches to the other model are our reading of the draft, so for user space this is
+a check against ourselves in part.
+
+Of the build script, the `toolchain` step has not been run from nothing with the
+patch in it: the compiler used here was built from the same commit and then
+rebuilt after each fix. The other three steps have.
 
 ## What this does not test
 
 - **`execve` of anything dynamic.** There is no shared musl for riscv32 yet, so
   the dynamic linker's half of the start-up ABI is unused.
-- **`ptrace`, core dumps, `io_uring`, `aio`, System V IPC, sockets beyond
-  what BusyBox does.** They compile, or are configured out. The struct sizes above are from
-  the headers.
+- **`ptrace`, core dumps, `io_uring`, `aio`, System V IPC and sockets.** They
+  compile, or are configured out. The struct sizes above are from the headers.
 - **The rest of the PCuABI spec.** `pcuabi.rst` lists where upstream's kernel
   falls short of it. The one that matters most: calls that act on another process
   do not check capabilities as the spec says.
@@ -231,4 +236,5 @@ stacks that are local, so the first one dies there. jarvis has no Zylg.
 - **Capability permissions in page tables.** They are optional and nonstandard on
   jarvis, and off. A shared file mapping's lack of C is all that keeps tags out
   of it.
+- **Browsers.** The wasm build has only run under Node.
 - **Revocation.** Nothing stops a stale pointer to memory that `malloc` reused.

@@ -68,6 +68,9 @@ RAM and tags at the end of each window (`scripts/lockstep-linux.sh`):
 | Boot, to the shell prompt | all 34,484,727 steps agree: 5.3 million in M, 28.1 in S, 1.1 in U |
 | Self-test | a sample of 21,500,000 steps agree, a fifth of it, spread evenly |
 
+The device tree has gained `y` and `zyhybrid` since. This kernel ignores them; the
+first table was measured again, and the lockstep runs were not.
+
 In these runs `mtime` moves once a step, so the kernel sees more timer
 interrupts per instruction than it would otherwise.
 
