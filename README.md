@@ -2,16 +2,19 @@
 
 A software RV32Y machine: 32-bit RISC-V with CHERI, for native and wasm. The
 plan is to run Linux on it, with some processes written in JavaScript as web
-workers. So far there is the ISA profile, the hart, and a stock rv32 Linux 6.17
-that boots to a shell on it in integer mode, natively and in wasm. There is no
-CHERI kernel and there are no JavaScript processes yet.
+workers. So far there is the ISA profile, the hart, and two kernels that boot to
+a shell on it, natively and in wasm: a stock rv32 Linux 6.17 in integer mode, and
+a pure-capability Linux 7.1 with a pure-capability userland. There are no
+JavaScript processes yet.
 
 - [docs/isa-profile.md](docs/isa-profile.md): what the machine implements, and
   what it shares with jf4j
 - [docs/sail-check.md](docs/sail-check.md): how the hart was checked against the
   Sail model, and what was not
-- [docs/linux.md](docs/linux.md): what boots, how, and what that does and does
-  not test
+- [docs/linux.md](docs/linux.md): the stock kernel: what boots, how, and what that
+  does and does not test
+- [docs/cheri-linux.md](docs/cheri-linux.md): the CHERI kernel: the system call
+  ABI, what we changed, and what is untested
 
 ## Layout
 
@@ -23,6 +26,7 @@ CHERI kernel and there are no JavaScript processes yet.
 | `crates/cosim` | lockstep comparison with the Sail model |
 | `guest/` | bare-metal test programs |
 | `linux/` | kernel and BusyBox configs, `/init`, and a self-test to run in the guest |
+| `linux/cheri/` | patches, config and tests for the CHERI kernel |
 
 ## Build and test
 
@@ -47,6 +51,18 @@ node web/run-linux.mjs            # the same in wasm
 scripts/check-linux.sh            # both, with scripted input, and compares them
 ```
 
+CHERI Linux (the first build takes about an hour, most of it LLVM):
+
+```sh
+scripts/build-cheri.sh
+target/release/jarvis-run linux --dir target/cheri
+scripts/check-linux.sh cheri
+```
+
+`cargo run --release -p jarvis-run --example trace -- target/cheri
+target/cheri/kernel/System.map 100000000` boots it and reports the first fault it
+does not expect, with the capability registers and the last jumps.
+
 Against the Sail model (the first build takes about ten minutes):
 
 ```sh
@@ -57,6 +73,7 @@ target/release/jarvis-cosim target/sail/stock.so random --tests 5000
 target/release/jarvis-cosim target/sail/profile.so random --tests 5000
 target/release/jarvis-cosim target/sail/profile.so elf FILE.elf...
 target/release/jarvis-cosim target/sail/stock.so linux FILE.txt   # types FILE
+target/release/jarvis-cosim target/sail/profile.so linux FILE.txt target/cheri
 scripts/mutants.py target/sail/stock.so --tests 20000
 ```
 

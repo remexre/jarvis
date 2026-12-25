@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
-# Boots target/linux natively and in wasm with the same typed input, on the
-# clock that counts steps, and expects both to pass linux/check.txt and to end
-# with the same output, step count and RAM.
+# Boots target/linux, or target/cheri if given "cheri", natively and in wasm with
+# the same typed input, on the clock that counts steps, and expects both to pass
+# linux/check.txt and to end with the same output, step count and RAM.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-out=target/linux
-target/release/jarvis-run linux --counted --type linux/check.txt >"$out/native.txt" &
-node web/run-linux.mjs --counted --type linux/check.txt >"$out/wasm.txt" &
+out=target/linux tests=(selftest)
+script=$(mktemp)
+if [ "${1:-}" = cheri ]; then out=target/cheri tests+=(abitest); echo abitest >"$script"; fi
+cat linux/check.txt >>"$script"
+target/release/jarvis-run linux --dir "$out" --counted --type "$script" >"$out/native.txt" &
+node web/run-linux.mjs --dir "$out" --counted --type "$script" >"$out/wasm.txt" &
 wait -n
 wait -n
 
 for f in native wasm; do
   tail -1 "$out/$f.txt"
-  grep -q "selftest: 0 failed" "$out/$f.txt" || { echo "$f: the self-test failed"; exit 1; }
+  for t in "${tests[@]}"; do
+    grep -q "$t: 0 failed" "$out/$f.txt" || { echo "$f: $t failed"; exit 1; }
+  done
   if grep -aE "unhandled signal|Segmentation fault|Oops|BUG:|WARNING:" "$out/$f.txt"; then
     echo "$f: something crashed"; exit 1
   fi

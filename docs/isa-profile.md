@@ -165,8 +165,18 @@ the other. The CSR exists only when the core is built with `pte_caps`.
 
 ## Toolchain status
 
-Read, not built: the CHERI-Alliance LLVM branch `wip-codasip-cheri-riscv-21` has
-RV32Y code generation tests that use `il32pc64f` and `+y,+zyhybrid,+cap-mode`.
-It gives the extension version 0.910, which reads as draft v0.9.10, so its
-encodings need comparing with the pinned revision before use. The guest programs
-here use `.insn` with stock clang.
+The CHERI Alliance's LLVM branch `wip-codasip-cheri-riscv-21`, at `e439afc`, builds
+C for this profile: `-march=rv32ymac_zyhybrid -mabi=il32pc64`. It needs three
+small fixes for 32-bit, in `linux/cheri/llvm.patch`. `scripts/build-cheri.sh
+toolchain` builds it. It has compiled a Linux kernel, musl and BusyBox that run on
+the hart, so the encodings those use agree with the pinned draft. Anything they
+do not use has not been compared. The other guest programs use `.insn` with stock
+clang.
+
+Two things about it to know when writing code:
+
+- It marks a purecap ELF file with `EF_RISCV_RVY` (`0x40`) and not with the older
+  CHERI flags.
+- RV32LYA has no encoding for X and ASR without W, so code that must reach system
+  registers through PCC can also write through it. A kernel's text is one such
+  case. User code needs neither.

@@ -18,6 +18,7 @@
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
 
@@ -73,6 +74,8 @@ static void catch(int sig) {
   sigaction(sig, &sa, 0);
 }
 #define TRY(op) ({ int s_ = sigsetjmp(env, 1); if (!s_) { op; } s_; })
+
+#define TRY_FAULT(e) (catch(SIGSEGV), TRY((void)*(volatile char *)&(e)) == SIGSEGV)
 
 static char *map(size_t n, int prot) {
   char *p = mmap(0, n, prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -142,6 +145,12 @@ static void memory(void) {
   check(tag(q) && base(q) == addr(q) && len(q) == __builtin_cheri_round_representable_length(big),
         "a large length rounds up to what a capability can bound");
   check(munmap(q, big) == 0, "munmap() by the owner");
+  char *r = map(4 * PAGE, PROT_READ | PROT_WRITE);
+  check(munmap(r + PAGE, PAGE) == 0 && TRY_FAULT(r[PAGE]) && !TRY_FAULT(r[2 * PAGE]), "of any pages in the range");
+  check(mmap((void *)(uintptr_t)addr(r + PAGE), PAGE, PROT_READ, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)
+            == MAP_FAILED && errno == ERESERVATION_, "the hole stays reserved");
+  check(mmap(r + PAGE, PAGE, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED
+        && errno == ENOMEM, "even for its owner");
   check(munmap(untag(p), PAGE) == -1 && errno == EINVAL, "munmap() needs a valid capability");
   check(munmap(keep(p, ~VMEM), PAGE) == -1 && errno == EINVAL, "with VMEM");
   check(munmap(bound(p, 64), PAGE) == -1 && errno == EINVAL, "that covers the range");
@@ -154,6 +163,8 @@ static void memory(void) {
   char *max = mmap(0, PAGE, PROT_READ | (PROT_READ | PROT_WRITE) << 16, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   check(tag(max) && perms(max) & W && mprotect(max, PAGE, PROT_READ | PROT_WRITE) == 0,
         "PROT_MAX() asks for permissions to use later");
+  char *xo = map(PAGE, PROT_EXEC);
+  check((perms(xo) & (R | X | W)) == (R | X) && TRY_FAULT(*xo), "PROT_EXEC alone gives R too, but the page has none");
   char *fixed = mmap(p + PAGE, PAGE, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   check(tag(fixed) && addr(fixed) == addr(p) + PAGE, "MAP_FIXED through an owning capability");
   void *steal = mmap((void *)(uintptr_t)addr(p), PAGE, PROT_READ, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -234,17 +245,33 @@ static void signals(void) {
   sigqueue(getpid(), SIGUSR1, (union sigval){.sival_ptr = p});
   check(sig_ptr == p && tag(sig_ptr), "sigqueue() to oneself delivers a capability");
   check(tag(sig_uc) && !(perms(sig_uc) & VMEM), "the context is on the stack");
+  sig_ptr = 0;
+  timer_t timer;
+  struct sigevent se = {.sigev_notify = SIGEV_SIGNAL, .sigev_signo = SIGUSR1, .sigev_value.sival_ptr = p};
+  struct itimerspec soon = {.it_value.tv_nsec = 1000000};
+  if (timer_create(CLOCK_MONOTONIC, &se, &timer) || timer_settime(timer, 0, &soon, 0)) exit(2);
+  while (!sig_ptr) {}
+  check(sig_ptr == p && tag(sig_ptr), "so does a POSIX timer");
+  timer_delete(timer);
+  sig_ptr = 0;
+  pid_t pid = fork();
+  if (!pid) _exit(sigqueue(getppid(), SIGUSR1, (union sigval){.sival_ptr = p}) != 0);
+  while (waitpid(pid, 0, 0) < 0) {}
+  while (!sig_ptr) {}
+  check(addr(sig_ptr) == addr(p) && !tag(sig_ptr), "sigqueue() from another process delivers the address only");
 
   // Capability faults are signals like any other, and can be resumed.
   sa.sa_sigaction = skip;
   sigaction(SIGSEGV, &sa, 0);
   char *q = bound(p, 8);
   register uintptr_t live __asm__("cs2") = P(p);
+  register uintptr_t fn __asm__("cs3") = P(on_queue);
   got_code = 0;
-  __asm__ volatile(".option push; .option norvc; sb zero, 8(%1); .option pop" : "+C"(live) : "C"(q) : "memory");
+  __asm__ volatile(".option push; .option norvc; sb zero, 8(%1); .option pop" : "+C"(live), "+C"(fn) : "C"(q) : "memory");
   printf("     out of bounds: si_code %d, si_addr %08x\n", got_code, addr(got_addr));
   check(got_code >= SEGV_CAPTAGERR && got_code <= SEGV_CAPACCESSERR, "an out-of-bounds store is SIGSEGV");
   check((void *)live == p && tag(live) && len(live) == len(p), "sigreturn restores whole registers");
+  check(fn == P(on_queue) && tag(fn) && sealed(fn), "and sealed ones");
   got_code = 0;
   __asm__ volatile(".option push; .option norvc; lw zero, 0(%0); .option pop" :: "C"(untag(p)));
   check(got_code >= SEGV_CAPTAGERR && got_code <= SEGV_CAPACCESSERR, "so is a load through an untagged pointer");
@@ -301,6 +328,16 @@ static void threads(void) {
   waitpid(pid, &st, 0);
   if (read(fd[0], out, 31) < 0) exit(2);
   check(st == 0 && !strcmp(out, "a b v\n"), "execve() with argv and envp");
+  // The same program, without the flag that says it is purecap.
+  int in = open("/proc/self/exe", O_RDONLY), o = open("/tmp/plain", O_WRONLY | O_CREAT | O_TRUNC, 0700);
+  static char part[4096];
+  uint32_t flags;
+  for (ssize_t n; (n = read(in, part, sizeof part)) > 0;) if (write(o, part, n) != n) exit(2);
+  pread(in, &flags, 4, 36);
+  flags &= ~0x40u;
+  check(pwrite(o, &flags, 4, 36) == 4 && close(o) == 0 && execl("/tmp/plain", "plain", "echo", "x", (char *)0) == -1
+        && errno == ENOEXEC, "an ELF file without EF_RISCV_RVY is ENOEXEC");
+  unlink("/tmp/plain");
   char *bad[] = {"x", untag("y"), 0};
   check(execve("/proc/self/exe", bad, 0) == -1 && errno == EFAULT, "execve() checks the pointers in argv");
 }

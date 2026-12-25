@@ -1,4 +1,4 @@
-//! Boots target/linux in lockstep with Sail, comparing the whole architectural
+//! Boots target/linux, or the directory after SCRIPT, in lockstep with Sail, comparing the whole architectural
 //! state after every instruction and all of RAM at the end.
 //!
 //! Sail gets no devices. An instruction that touches one runs only on the
@@ -21,7 +21,8 @@ use std::time::Instant;
 const RAM: u32 = 64 << 20;
 
 pub fn run(a: &Args) -> bool {
-    let read = |f: &str| std::fs::read(format!("target/linux/{f}")).expect("scripts/build-linux.sh");
+    let dir = a.files.get(1).map_or("target/linux", |d| d);
+    let read = |f: &str| std::fs::read(format!("{dir}/{f}")).expect("scripts/build-linux.sh or build-cheri.sh");
     let (firmware, kernel, initrd) = (read("fw_dynamic.bin"), read("Image"), read("rootfs.cpio"));
     let bootargs = "console=ttyS0 earlycon=sbi panic=-1";
     let image = Linux { firmware: &firmware, kernel: &kernel, initrd: &initrd, bootargs };

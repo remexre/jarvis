@@ -84,7 +84,6 @@ fn main() {
     let (mut nj, mut done, mut seen) = (0usize, 0u64, 0u32);
     while done < steps && cpu.bus.exit.is_none() {
         let (pc, was) = (cpu.pcc, cpu.prv);
-        let satp = cpu.csr.satp;
         step(&mut cpu, done);
         done += 1;
         if !cpu.bus.uart.tx.is_empty() {
@@ -96,7 +95,6 @@ fn main() {
             jumps[nj % 48] = (pc.addr, now, done);
             nj += 1;
         }
-        let _ = satp;
         let trapped = cpu.prv == Priv::S && now == (cpu.csr.stvec.addr & !3) && cpu.csr.sepc.addr == pc.addr
             && cpu.csr.scause >> 31 == 0 && now.wrapping_sub(pc.addr) > 4;
         let wild = was == Priv::M && cpu.prv == Priv::M && now == cpu.csr.mtvec.addr && cpu.csr.mepc.addr == pc.addr
@@ -116,7 +114,9 @@ fn main() {
         }
         let user = matches!(cause, 13 | 15) && cpu.csr.stval < 0x9c80_0000;
         let user = user || (cause >= 32 && syms.at(pc.addr).starts_with("__cheri_usercopy"));
-        if (usual || user) && !hit {
+        // The kernel turns paging on by faulting into its own trap vector.
+        let paging_on = cause == 12 && was == Priv::S && pc.addr >> 28 == 8;
+        if (usual || user || paging_on) && !hit {
             continue;
         }
         seen += 1;

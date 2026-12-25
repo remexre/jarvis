@@ -14,3 +14,12 @@ clang ${flags//imac/ima} guest/purecap.S -o target/guest/purecap.elf
 mkdir -p target/guest/purecap-only
 # shellcheck disable=SC2086
 clang ${flags//imac/ima} -DPURECAP_ONLY guest/purecap.S -o target/guest/purecap-only/purecap.elf
+# Compiled purecap code needs the compiler that build-cheri.sh builds.
+cheri=${CHERI_LLVM:-target/cheri/llvm/bin}/clang
+if [ -x "$cheri" ]; then
+  # shellcheck disable=SC2086
+  "$cheri" ${flags//rv32imac_zicsr_zifencei -mabi=ilp32/rv32ymac_zyhybrid -mabi=il32pc64} -mno-relax \
+    guest/purecap-start.S guest/purecap-abi.c -o target/guest/purecap-abi.elf
+else
+  echo "no RVY compiler: not building purecap-abi.elf"
+fi
