@@ -219,9 +219,9 @@ stacks that are local, so the first one dies there. jarvis has no Zylg. The
 patches to the other model are our reading of the draft, so for user space this is
 a check against ourselves in part.
 
-Of the build script, the `toolchain` step has not been run from nothing with the
-patch in it: the compiler used here was built from the same commit and then
-rebuilt after each fix. The other three steps have.
+`scripts/build-cheri.sh` has been run from nothing in a fresh clone, compiler
+included. It gives the same firmware, kernel and root filesystem to the byte as
+the ones measured here.
 
 ## What this does not test
 

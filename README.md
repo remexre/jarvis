@@ -30,6 +30,8 @@ JavaScript processes yet.
 
 ## Build and test
 
+Rust 1.82 or later, and Node 18 or later for the wasm runners.
+
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo build --release

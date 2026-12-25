@@ -97,7 +97,7 @@ pub fn main(mut args: impl Iterator<Item = String>) -> i32 {
     let read = |f: &str| {
         let path = format!("{dir}/{f}");
         std::fs::read(&path).unwrap_or_else(|e| {
-            eprintln!("{path}: {e}\nrun scripts/build-linux.sh first");
+            eprintln!("{path}: {e}\nrun scripts/build-linux.sh or scripts/build-cheri.sh first");
             std::process::exit(2);
         })
     };
