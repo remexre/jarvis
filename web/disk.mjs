@@ -51,8 +51,9 @@ function splitDisk(url, name, { size, piece, pieces }) {
       const last = Math.floor((offset + length - 1) / piece);
       const parts = [];
       for (let n = first; n <= last; n++) parts.push(want(n));
-      // Programs are mostly read forwards.
-      if (last + 1 < pieces.length) want(last + 1).catch(() => {});
+      // Programs are mostly read forwards. Not from the first half of a piece: that is all
+      // that booting reads of a disk with programs that nobody has started yet.
+      if (last + 1 < pieces.length && (offset + length) % piece > piece / 2) want(last + 1).catch(() => {});
       const out = new Uint8Array(length);
       for (const [i, p] of (await Promise.all(parts)).entries()) {
         const at = (first + i) * piece - offset;
