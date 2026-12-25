@@ -12,8 +12,8 @@
 # Sources are pinned commits of the CHERI Alliance's trees, fetched with git;
 # OpenSBI is upstream's 1.7, as in build-linux.sh.
 #
-# Needs what build-linux.sh needs, but not riscv64-unknown-elf-gcc, and cmake,
-# ninja and patch.
+# Needs what build-linux.sh needs, but not clang and lld, and git, cmake, ninja,
+# patch and a C++ compiler.
 # Usage: scripts/build-cheri.sh [toolchain|firmware|kernel|rootfs]...  (default: all)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -105,7 +105,7 @@ firmware() {
 
 kernel_make() {
   make -C "$src/linux" ARCH=riscv LLVM="$bin/" O="$OUT/kernel" \
-    HOSTCC=clang HOSTCXX=clang++ HOSTLD=ld.lld HOSTAR=llvm-ar \
+    HOSTCC=cc HOSTCXX=c++ HOSTLD=ld HOSTAR=ar \
     KBUILD_BUILD_TIMESTAMP=2026-12-25 KBUILD_BUILD_USER=jarvis KBUILD_BUILD_HOST=jarvis "$@"
 }
 fetch_linux() { checkout linux CHERI-Alliance/linux "$linux_commit" linux/cheri/linux.patch; }
@@ -119,23 +119,6 @@ kernel() {
   cp "$OUT/kernel/arch/riscv/boot/Image" "$OUT/"
 }
 
-# compiler-rt's builtins, without its CMake: soft floating point, up to the
-# 128-bit long double, and 64-bit arithmetic. builtins ARCHIVE HEADERS
-builtins() {
-  local rt=$src/llvm/compiler-rt/lib/builtins obj=$OUT/builtins f
-  checkout llvm CHERI-Alliance/llvm-project "$llvm_commit" linux/cheri/llvm.patch
-  rm -rf "$obj"
-  mkdir -p "$obj"
-  sed -n '/^set(GENERIC_SOURCES/,/^)/p; /^set(GENERIC_TF_SOURCES/,/^)/p' "$rt/CMakeLists.txt" |
-    grep -o '[a-z0-9_]*\.c' | sort -u |
-    grep -vE '^(emutls|enable_execute_stack|eprintf|clear_cache|gcc_personality_v0|atomic|os_version|trampoline|cpu_model)' |
-    quiet rootfs xargs -P"$jobs" -I{} "$bin/clang" --target=riscv32-unknown-linux-musl "${march[@]}" \
-      -mno-relax -O2 -ffreestanding -fforce-enable-int128 -fvisibility=hidden -fPIC -w \
-      -nostdinc -isystem "$2" \
-      -c "$rt/{}" -o "$obj/{}.o"
-  "$bin/llvm-ar" rcs "$1" "$obj"/*.o
-}
-
 sysroot() {
   local sys=$OUT/sysroot want
   want=$(cat linux/cheri/{musl,linux,llvm}.patch | sha256sum)
@@ -146,7 +129,10 @@ sysroot() {
   mkdir -p "$sys/lib" "$sys/include" "$OUT/musl"
   local cheri_h
   cheri_h=$("$bin/clang" -print-resource-dir)/include
-  builtins "$sys/lib/libclang_rt.builtins.a" "$cheri_h"
+  checkout llvm CHERI-Alliance/llvm-project "$llvm_commit" linux/cheri/llvm.patch
+  AR="$bin/llvm-ar" quiet rootfs scripts/build-builtins.sh "$src/llvm/compiler-rt" \
+    "$sys/lib/libclang_rt.builtins.a" \
+    "$bin/clang" --target=riscv32-unknown-linux-musl "${march[@]}" -mno-relax
   quiet rootfs env -C "$OUT/musl" "$src/musl/configure" --target=riscv32 --prefix="$sys" \
     --disable-shared --enable-caprelocs CC="$bin/clang" \
     CFLAGS="--target=riscv32-unknown-linux-musl ${march[*]} -mno-relax -O2 -isystem $cheri_h" \
@@ -173,6 +159,7 @@ rootfs() {
   : >"$OUT/rootfs.log"
   sysroot
   checkout busybox CHERI-Alliance/busybox "$busybox_commit"
+  sed -i 's|&& /bin/pwd)|\&\& pwd)|' "$src/busybox/Makefile"   # NixOS has no /bin/pwd
   mkdir -p "$OUT/bb"
   local mk=(make -C "$src/busybox" O="$OUT/bb" ARCH=riscv CC="$OUT/sysroot/cc" HOSTCC=cc
     AR="$bin/llvm-ar" NM="$bin/llvm-nm" STRIP="$bin/llvm-strip" OBJCOPY="$bin/llvm-objcopy"
