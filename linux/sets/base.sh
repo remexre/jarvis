@@ -55,6 +55,8 @@ gnu() {
 
 base() {
   # Terminal descriptions are compiled into ncurses, so there is no terminfo to load.
+  # Without these programs its configure leaves them out and goes on.
+  type -P tic infocmp >/dev/null || { echo "need tic and infocmp, of ncurses" >&2; return 1; }
   gnu ncurses --without-cxx --without-cxx-binding --without-ada --without-manpages \
     --without-tests --without-debug --without-progs --enable-widec --disable-db-install \
     --with-fallbacks=xterm-256color,xterm,vt100,vt220,linux,screen-256color,tmux-256color

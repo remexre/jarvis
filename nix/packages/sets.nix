@@ -1,7 +1,7 @@
 # The sets of programs on read-only disks. Each piece is a step of
 # scripts/build-sets.sh, which has the versions, the flags and the reasons.
 {
-  lib, stdenv, runCommand, fetchurl, applyPatches, bison, flex, cmake, ninja, python3,
+  lib, stdenv, runCommand, fetchurl, applyPatches, bison, flex, cmake, ncurses, ninja, python3,
   erofs-utils, nodejs-slim,
   llvm, sysroot, llvm-source, gdb-source,
 }:
@@ -17,7 +17,8 @@ let
   # Runs a step with `files` of linux/sets, and what it needs of earlier steps in $OUT.
   step = name: files: attrs: setup: install: stdenv.mkDerivation ({
     name = "cheri-set-${name}";
-    nativeBuildInputs = [ cmake ninja python3 ];
+    nativeBuildInputs = [ cmake ninja python3 ]
+      ++ lib.optional (name == "base") ncurses;   # tic and infocmp
     dontUnpack = true;
     dontConfigure = true;
     dontFixup = true;
