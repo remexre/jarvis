@@ -11,8 +11,7 @@ dev() {
     size addr2line c++filt llvm-{ar,ranlib,nm,objcopy,objdump,strip,readelf,readobj,size,symbolizer}; do
     ln -s llvm "$d/bin/$l"
   done
-  cp linux/sets/clang.cfg "$d/bin/"
-  ln -s clang.cfg "$d/bin/clang++.cfg"
+  cp linux/sets/clang{,++}.cfg "$d/bin/"
   ln -s clang.cfg "$d/bin/clang-cpp.cfg"
   cp -r "$sys/include" "$d/"
   cp -r "$cxx/include/." "$work/ncurses/root/usr/include/." "$d/include/"

@@ -1402,6 +1402,33 @@ index 0c819f4a399af2edf4cfb12b2fe7a8011a01514a..977b97b156518b1cc29cdd466cfe3149
    // Re-raising a signal via `raise` loses the original siginfo. Recent
    // versions of linux (>= 3.9) support processes sending a signal to itself
    // with arbitrary signal information using a syscall. If this syscall is
+diff --git a/llvm/lib/Target/RISCV/RISCVInstrInfoXCheri.td b/llvm/lib/Target/RISCV/RISCVInstrInfoXCheri.td
+index d0b374a5a2c2c57ab06ac173d58affe130a7a597..419f3c618919c282e36d3729a94f8b88cb17e2d6 100644
+--- a/llvm/lib/Target/RISCV/RISCVInstrInfoXCheri.td
++++ b/llvm/lib/Target/RISCV/RISCVInstrInfoXCheri.td
+@@ -2001,7 +2001,7 @@ defm : PseudoCmpXchgPat<"atomic_cmp_swap_cap", PseudoCmpXchgCap, CLenVT, GPCR>;
+ 
+ /// Capability Mode Instructions
+ 
+-multiclass CheriLdPat<PatFrag LoadOp, RVInst Inst, ValueType ReturnVt = XLenVT> {
++multiclass CheriLdPat<SDPatternOperator LoadOp, RVInst Inst, ValueType ReturnVt = XLenVT> {
+   def : Pat<(ReturnVt (LoadOp (CapRegImm GPCR:$rs1, simm12:$imm12))),
+             (Inst GPCR:$rs1, simm12:$imm12)>;
+ }
+@@ -2290,8 +2290,11 @@ let Predicates = [HasYOrZCheriPurecapOrCheri, HasStdExtA, IsCapMode] in {
+ // Fences will be inserted for atomic load/stores according to the logic in
+ // RISCVTargetLowering::{emitLeadingFence,emitTrailingFence}.
+ 
+-defm : CheriLdPat<atomic_load_8,  CLB>;
+-defm : CheriLdPat<atomic_load_16, CLH>;
++// An unsigned load has to be one: nothing else clears the upper bits.
++defm : CheriLdPat<atomic_load_asext_8,  CLB>;
++defm : CheriLdPat<atomic_load_zext_8,   CLBU>;
++defm : CheriLdPat<atomic_load_asext_16, CLH>;
++defm : CheriLdPat<atomic_load_zext_16,  CLHU>;
+ defm : CheriLdPat<atomic_load_32, CLW>;
+ 
+ defm : CheriAtomicStPat<atomic_store_8,  CSB, GPR, XLenVT>;
 diff --git a/llvm/lib/Target/RISCV/RISCVInstrInfoY.td b/llvm/lib/Target/RISCV/RISCVInstrInfoY.td
 index d9cc6aecd49024ea1c0b755f8beb913fc2256939..740db65106db6713e0112a2f35b4f132b3001b2a 100644
 --- a/llvm/lib/Target/RISCV/RISCVInstrInfoY.td
