@@ -5,7 +5,9 @@
 //! core, and Sail then takes over the core's registers. So this checks the
 //! hart (paging, traps, interrupts, integer code), and not the devices.
 //!
-//! SCRIPT has lines to type, one at each shell prompt.
+//! SCRIPT has lines to type, one at each shell prompt. `--skip N` runs N steps
+//! on the core alone first, so that several processes can share out a long run:
+//! a step is the same step in each.
 
 use crate::state;
 use crate::{config, known, memory_diff, push_memory, state_diff, Args, Oracle};
@@ -15,8 +17,8 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::time::Instant;
 
-/// Just enough for the images, since all of it is copied and compared.
-const RAM: u32 = 48 << 20;
+/// Enough for the self-test, and little more, since all of it is copied and compared.
+const RAM: u32 = 64 << 20;
 
 pub fn run(a: &Args) -> bool {
     let read = |f: &str| std::fs::read(format!("target/linux/{f}")).expect("scripts/build-linux.sh");
@@ -33,32 +35,37 @@ pub fn run(a: &Args) -> bool {
         std::fs::read_to_string(f).expect("SCRIPT").lines().rev().map(String::from).collect()
     });
 
-    push_memory(&mut sail, &cpu.bus.ram);
-    state::get(&mut cpu, &mut ours);
-    sail.set(&ours);
-    let max = if a.steps == 0 { u64::MAX } else { a.steps };
+    let max = if a.steps == 0 { u64::MAX } else { a.skip + a.steps };
+    let mut n = 0u64;
     let (mut compared, mut devices, mut skipped) = (0u64, 0u64, 0u64);
     let mut by_priv = [0u64; 4];
     let mut traps: BTreeMap<String, u64> = BTreeMap::new();
     let mut tail = vec![];
     let start = Instant::now();
     let mut failed = None;
-    while compared < max && cpu.bus.exit.is_none() {
+    while n < max && cpu.bus.exit.is_none() {
+        if n == a.skip {
+            push_memory(&mut sail, &cpu.bus.ram);
+            state::get(&mut cpu, &mut ours);
+            sail.set(&ours);
+        }
+        let lockstep = n >= a.skip;
+        n += 1;
         let accesses = cpu.bus.device_accesses;
         let (pc, prv, instret) = (cpu.pcc.addr, cpu.prv, cpu.csr.minstret);
         cpu.step();
         cpu.bus.clint.mtime += 1;
         let idle = std::mem::take(&mut cpu.wfi) && cpu.mip() & cpu.csr.mie == 0;
         cpu.update_irqs();
-        if cpu.csr.minstret == instret {
+        if lockstep && cpu.csr.minstret == instret {
             let c = if cpu.prv == Priv::M { cpu.csr.mcause } else { cpu.csr.scause };
             let kind = if c >> 31 != 0 { "interrupt" } else { "cause" };
             *traps.entry(format!("{kind} {} from {prv:?} to {:?}", c & 0xff, cpu.prv)).or_default() += 1;
         }
         let mut resync = cpu.bus.device_accesses != accesses;
         if resync {
-            devices += 1;
-        } else {
+            devices += lockstep as u64;
+        } else if lockstep {
             let threw = !sail.step();
             state::get(&mut cpu, &mut ours);
             sail.get(&mut theirs);
@@ -95,8 +102,10 @@ pub fn run(a: &Args) -> bool {
             resync = true;
         }
         if resync {
-            state::get(&mut cpu, &mut ours);
-            sail.set(&ours);
+            if lockstep {
+                state::get(&mut cpu, &mut ours);
+                sail.set(&ours);
+            }
             if !cpu.bus.uart.tx.is_empty() {
                 let out = std::mem::take(&mut cpu.bus.uart.tx);
                 let _ = std::io::stdout().write_all(&out);
@@ -110,7 +119,7 @@ pub fn run(a: &Args) -> bool {
         }
     }
     println!(
-        "\n{compared} steps compared in {:.0}s ({} in M, {} in S, {} in U), {devices} device accesses \
+        "\nup to step {n}: {compared} steps compared in {:.0}s ({} in M, {} in S, {} in U), {devices} device accesses \
          not compared, {skipped} known differences",
         start.elapsed().as_secs_f64(),
         by_priv[3],
@@ -119,6 +128,10 @@ pub fn run(a: &Args) -> bool {
     );
     for (t, n) in traps {
         println!("  {n:>8} {t}");
+    }
+    if compared == 0 {
+        println!("nothing compared: the run ended first");
+        return false;
     }
     let failed = failed.or_else(|| memory_diff(&mut sail, &cpu.bus.ram));
     match &failed {

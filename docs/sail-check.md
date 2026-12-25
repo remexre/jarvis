@@ -60,11 +60,24 @@ those only shows up in the reset state. Earlier versions of the
 generator missed several, which is why it is shaped the way it is. These are
 bugs someone thought of; it says little about the others.
 
+## Linux, 2026-12-25
+
+`jarvis-cosim ... linux` boots an unpatched rv32 kernel in lockstep with stock.
+The whole boot agrees, and so does a sample of a self-test: 56 million steps in
+all, with the hart's TLB on. [linux.md](linux.md) has the numbers. Sail has no
+devices, so an instruction that touches one runs on the hart alone and Sail then
+takes over its registers.
+
+The hart gained external interrupts for this, so the random tests ran again on
+stock: 2,301,519 steps over 40,000 tests, no mismatch (seeds from 5000000000),
+and 21 of 21 planted bugs still caught. The profile and purecap builds and
+riscv-tests were not run again.
+
 ## What was not checked against Sail
 
 - **The PTE capability bits.** They are not in the draft. Unit tests only.
-- **Devices**: the CLINT's registers, the console and power-off. Timer and
-  software interrupts themselves were checked.
+- **Devices**: the CLINT's registers, the PLIC, the serial port and power-off.
+  The interrupts themselves were checked.
 - **The wasm build** in lockstep. It runs the same programs as the native one
   with the same results.
 - **More than one hart, or RAM shared with other threads.** There is one hart.

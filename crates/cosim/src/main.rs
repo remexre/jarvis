@@ -3,7 +3,7 @@
 //!   jarvis-cosim ORACLE.so random [--seed N] [--tests N] [--steps N]
 //!   jarvis-cosim ORACLE.so elf FILE...
 //!   jarvis-cosim ORACLE.so reset
-//!   jarvis-cosim ORACLE.so linux [--steps N] [SCRIPT]
+//!   jarvis-cosim ORACLE.so linux [--skip N] [--steps N] [SCRIPT]
 //!
 //! ORACLE.so is stock.so, profile.so or purecap.so, as scripts/build-sail.sh
 //! makes them. Its name decides how the core is configured.
@@ -29,6 +29,7 @@ struct Args {
     seed: u64,
     tests: u64,
     steps: u64,
+    skip: u64,
     keep_going: u32,
     trace: bool,
 }
@@ -43,6 +44,7 @@ fn args() -> Args {
         seed: 0,
         tests: 1000,
         steps: 0,
+        skip: 0,
         keep_going: 1,
         trace: false,
     };
@@ -53,6 +55,7 @@ fn args() -> Args {
             "--seed" => a.seed = num(),
             "--tests" => a.tests = num(),
             "--steps" => a.steps = num(),
+            "--skip" => a.skip = num(),
             "--max-failures" => a.keep_going = num() as u32,
             _ => a.files.push(x),
         }

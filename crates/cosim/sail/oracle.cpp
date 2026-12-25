@@ -6,6 +6,8 @@
 #include "oracle.h"
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <iterator>
 #include <type_traits>
 
 extern "C" {
@@ -57,15 +59,28 @@ struct Setter {
   }
   void reservation() { oracle_reservation_valid = next() != 0; oracle_reservation = next(); }
 };
+// Encoding metadata is most of the cost of reading the state, and few registers
+// change in a step. So keep each one's last encoding with the exact value it
+// came from, address and padding included: a stale hit is impossible.
+struct Encoded { zCapability from; uint32_t meta; bool valid; };
+static Encoded encoded[64];
 struct Getter {
   uint32_t *p;
+  Encoded *slot = encoded;
   void put(uint64_t v) { *p++ = (uint32_t)v; }
   void word(uint64_t &r) { put(r); }
   void word(sbits &r) { put(r.bits); }
   void dword(uint64_t &r) { put(r); put(r >> 32); }
   void cap(zCapability &c) {
+    static_assert(std::is_trivially_copyable_v<zCapability>, "compared as bytes");
     put(c.zaddress.bits);
-    put(zcapToMetadataBits(c).bits);
+    if (slot == std::end(encoded)) abort();
+    if (!slot->valid || memcmp(&slot->from, &c, sizeof c) != 0) {
+      slot->meta = zcapToMetadataBits(c).bits;
+      memcpy(&slot->from, &c, sizeof c);
+      slot->valid = true;
+    }
+    put(slot++->meta);
     put(c.ztag);
   }
   void pcc() {
