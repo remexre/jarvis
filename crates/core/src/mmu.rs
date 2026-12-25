@@ -53,27 +53,32 @@ pub(crate) const PG_U: u32 = 4;
 /// Addresses are physical. No other context is even.
 const BARE: u32 = 0;
 
-const TLB_BITS: u32 = 8;
+const TLB_BITS: u32 = 10;
 const TLB_SIZE: usize = 1 << TLB_BITS;
 
-/// `key` is the virtual page, the access class and the translation context;
-/// `val` is the physical page plus PG_* attributes.
+/// `key` is the virtual page, the access class, the translation context and, above
+/// them, the number of flushes before this; `val` is the physical page plus PG_*
+/// attributes.
 #[derive(Clone, Copy)]
 struct Entry {
-    key: u32,
+    key: u64,
     val: u32,
 }
 
 pub(crate) struct Tlb {
-    e: Box<[Entry; TLB_SIZE * 4]>,
+    e: Box<[Entry]>,
+    flushes: u32,
 }
 
 impl Tlb {
     pub fn new() -> Self {
-        Tlb { e: Box::new([Entry { key: 0, val: 0 }; TLB_SIZE * 4]) }
+        Tlb { e: vec![Entry { key: 0, val: 0 }; TLB_SIZE * 4].into(), flushes: 0 }
     }
     pub fn flush(&mut self) {
-        self.e.fill(Entry { key: 0, val: 0 });
+        self.flushes = self.flushes.wrapping_add(1);
+        if self.flushes == 0 {
+            self.e.fill(Entry { key: 0, val: 0 });
+        }
     }
 }
 
@@ -120,7 +125,7 @@ impl<B: Bus> Cpu<B> {
         if ctx == BARE {
             return Ok((va, PG_Y));
         }
-        let key = va & !0xfff | (acc as u32) << 4 | ctx;
+        let key = (va & !0xfff | (acc as u32) << 4 | ctx) as u64 | (self.tlb.flushes as u64) << 32;
         let idx = ((va >> 12) as usize & (TLB_SIZE - 1)) * 4 + acc as usize;
         let e = self.tlb.e[idx];
         let val = if e.key == key {

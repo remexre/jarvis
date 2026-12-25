@@ -100,3 +100,63 @@ base() {
     --without-tests --without-debug --without-progs --enable-widec --disable-db-install \
     --with-fallbacks=xterm-256color,xterm,vt100,vt220,linux,screen-256color,tmux-256color
 }
+
+# libc++, libc++abi, libunwind and libatomic (which has the 64-bit atomics), static,
+# into the sysroot; and `c++` beside `cc`.
+runtimes() {
+  local want
+  want=$(cat "$sys/.ok" scripts/build-sets.sh | sha256sum)
+  if [ "$(cat "$sys/.runtimes" 2>/dev/null)" = "$want" ]; then return; fi
+  : >"$work/runtimes.log"
+  rm -rf "$work/runtimes"
+  quiet runtimes cmake -G Ninja -S "$src/llvm-guest/runtimes" -B "$work/runtimes" \
+    -DLLVM_ENABLE_RUNTIMES="libunwind;libcxxabi;libcxx" -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=riscv32 -DCMAKE_INSTALL_PREFIX="$sys" \
+    -DCMAKE_C_COMPILER="$sys/cc" -DCMAKE_CXX_COMPILER="$sys/cc" -DCMAKE_ASM_COMPILER="$sys/cc" \
+    -DCMAKE_AR="$bin/llvm-ar" -DCMAKE_RANLIB="$bin/llvm-ranlib" -DCMAKE_NM="$bin/llvm-nm" \
+    -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DCMAKE_CXX_COMPILER_WORKS=ON \
+    -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_DOCS=OFF \
+    -DLIBUNWIND_ENABLE_SHARED=OFF -DLIBUNWIND_INCLUDE_TESTS=OFF -DLIBUNWIND_USE_COMPILER_RT=ON \
+    -DLIBCXXABI_ENABLE_SHARED=OFF -DLIBCXXABI_INCLUDE_TESTS=OFF -DLIBCXXABI_USE_LLVM_UNWINDER=ON \
+    -DLIBCXXABI_USE_COMPILER_RT=ON \
+    -DLIBCXX_ENABLE_SHARED=OFF -DLIBCXX_INCLUDE_TESTS=OFF -DLIBCXX_INCLUDE_BENCHMARKS=OFF \
+    -DLIBCXX_HAS_MUSL_LIBC=ON -DLIBCXX_USE_COMPILER_RT=ON -DLIBCXX_CXX_ABI=libcxxabi
+  quiet runtimes ninja -C "$work/runtimes" install
+  quiet runtimes "$sys/cc" -O2 -c "$src/llvm-guest/compiler-rt/lib/builtins/atomic.c" -o "$work/atomic.o"
+  rm -f "$sys/lib/libatomic.a"
+  "$bin/llvm-ar" rcs "$sys/lib/libatomic.a" "$work/atomic.o"
+  sed -e 's|^flags="|&--driver-mode=g++ -nostdinc++ -isystem '"$sys"'/include/c++/v1 |' \
+    -e 's|--start-group -lc |--start-group -lc++ -lc++abi -lunwind -lc |' \
+    -e 's|^# clang|# clang++|' "$sys/cc" >"$sys/c++"
+  chmod +x "$sys/c++"
+  echo "$want" >"$sys/.runtimes"
+}
+
+# clang, lld and binutils as one program that runs in the guest. The build takes about
+# as long as that of the cross compiler.
+compiler() {
+  : >"$work/compiler.log"
+  local off=() o
+  for o in LLVM_ENABLE_{ASSERTIONS,BACKTRACES,CRASH_OVERRIDES,LIBEDIT,LIBXML2,LIBPFM,PIC,PLUGINS,THREADS,UNWIND_TABLES,ZLIB,ZSTD} \
+    LLVM_INCLUDE_{TESTS,BENCHMARKS,EXAMPLES,DOCS,UTILS} CLANG_ENABLE_{STATIC_ANALYZER,OBJC_REWRITER,LIBXML2} \
+    CLANG_INCLUDE_TESTS CLANG_PLUGIN_SUPPORT CLANG_BUILD_EXAMPLES; do off+=("-D$o=OFF"); done
+  quiet compiler cmake -G Ninja -S "$src/llvm-guest/llvm" -B "$work/compiler" "${off[@]}" \
+    -DCMAKE_BUILD_TYPE=Release -DLLVM_ENABLE_PROJECTS="clang;lld" -DLLVM_TARGETS_TO_BUILD=RISCV \
+    -DLLVM_DEFAULT_TARGET_TRIPLE="$triple" -DLLVM_HOST_TRIPLE="$triple" -DLLVM_TOOL_LLVM_DRIVER_BUILD=ON \
+    -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=riscv32 -DUNIX=1 \
+    -DCMAKE_C_COMPILER="$sys/cc" -DCMAKE_CXX_COMPILER="$sys/c++" -DCMAKE_ASM_COMPILER="$sys/cc" \
+    -DCMAKE_AR="$bin/llvm-ar" -DCMAKE_RANLIB="$bin/llvm-ranlib" -DCMAKE_NM="$bin/llvm-nm" \
+    -DLLVM_NATIVE_TOOL_DIR="$bin" -DLLVM_TABLEGEN="$bin/llvm-tblgen" -DCLANG_TABLEGEN="$bin/clang-tblgen" \
+    -DCLANG_DEFAULT_LINKER=lld -DCLANG_DEFAULT_RTLIB=compiler-rt -DCLANG_DEFAULT_UNWINDLIB=libunwind \
+    -DCLANG_DEFAULT_CXX_STDLIB=libc++ -DCMAKE_INSTALL_PREFIX=/usr
+  quiet compiler ninja -C "$work/compiler" llvm-driver
+}
+dev() { :; }
+disks() { :; }
+
+for step in "${@:-base runtimes compiler dev disks}"; do
+  for s in $step; do
+    echo "== $s"
+    "$s"
+  done
+done
