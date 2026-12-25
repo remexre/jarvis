@@ -278,30 +278,32 @@ impl<B: Bus> Cpu<B> {
 
     fn amo(&mut self, insn: u32, rd: usize, rs1: usize, rs2: usize) -> Result<bool, Trap> {
         let f5 = insn >> 27;
+        let size = 1 << (insn >> 12 & 3);
         let (auth, va) = self.authority(rs1, 0);
         match f5 {
-            // LR.W
+            // LR.B, LR.H, LR.W
             2 if rs2 == 0 => {
-                if !self.fmt.authorizes(auth, va, 4, perm::R) {
+                if !self.fmt.authorizes(auth, va, size, perm::R) {
                     return trap(cause::CHERI_LOAD, va);
                 }
-                if va & 3 != 0 {
+                if va & (size - 1) != 0 {
                     return trap(cause::LOAD_ALIGN, va);
                 }
                 let pa = self.translate(va, Acc::Load)?;
                 if !self.bus.is_ram(pa) {
                     return trap(cause::LOAD_ACCESS, va);
                 }
-                let v = self.bus.load(pa, 4).unwrap_or(0);
+                let v = self.bus.load(pa, size).unwrap_or(0);
                 self.reservation = Some(pa);
-                self.wi(rd, v);
+                let up = 32 - 8 * size;
+                self.wi(rd, ((v << up) as i32 >> up) as u32);
             }
-            // SC.W
+            // SC.B, SC.H, SC.W
             3 => {
-                if !self.fmt.authorizes(auth, va, 4, perm::W) {
+                if !self.fmt.authorizes(auth, va, size, perm::W) {
                     return trap(cause::CHERI_STORE, va);
                 }
-                if va & 3 != 0 {
+                if va & (size - 1) != 0 {
                     return trap(cause::STORE_ALIGN, va);
                 }
                 let pa = self.translate(va, Acc::Store)?;
@@ -310,7 +312,7 @@ impl<B: Bus> Cpu<B> {
                 }
                 let ok = self.reservation.take() == Some(pa);
                 if ok {
-                    self.store_pa(pa, va, 4, self.x[rs2].addr)?;
+                    self.store_pa(pa, va, size, self.x[rs2].addr)?;
                 }
                 self.wi(rd, !ok as u32);
             }

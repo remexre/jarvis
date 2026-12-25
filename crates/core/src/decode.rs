@@ -200,6 +200,8 @@ pub fn decode(insn: u32, int_mode: bool, cheri: bool) -> Op {
         // FENCE, FENCE.I. There is one hart, and it sees every store at once.
         0x0f if f3 <= 1 => op(Nop, 0),
         0x2f if f3 == 2 => based(whole(Amo)),
+        // LR and SC of a byte or half: with bounds, they can't be made from LR.W.
+        0x2f if f3 < 2 && matches!(insn >> 27, 2 | 3) => based(whole(Amo)),
         0x73 => whole(System),
         0x7b if cheri => match (f3, f7, rs2) {
             (1, ..) => based(op(Ly, imm_i(insn))),

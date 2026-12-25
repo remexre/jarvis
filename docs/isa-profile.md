@@ -29,6 +29,7 @@ core was checked, and against what.
 | C ABI | purecap `il32pc64`, soft float **[provisional]** | required | the RV32 purecap ABI that CHERI LLVM already names |
 | M | yes | nice to have | the compiler can call helpers instead |
 | A (Zaamo, Zalrsc) | yes, including `lr.y`, `sc.y`, `amoswap.y` | required for threads | C11 atomics on pointers need the `.y` forms |
+| `lr.b`, `lr.h`, `sc.b`, `sc.h` | yes | required for threads | 8 and 16 bit C11 atomics. They can't be made from `lr.w`, which could reach outside the bounds. Neither A nor the draft has them, but the Sail model does, and LLVM uses them for purecap code |
 | Zicsr, Zifencei | yes | nice to have | user code rarely names them |
 | C (Zca and its RVY forms) | yes | nice to have | code density only; recompiling hides it |
 | F, D, V, B | no | — | nothing needs them yet; adding one later breaks nothing |
