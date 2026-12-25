@@ -27,6 +27,7 @@ gdb() {
   . linux/sets/base.sh          # for unpack and gnu
   gnu gmp --disable-assembly --disable-shared
   gnu mpfr --disable-shared --with-gmp="$work/gmp/root/usr"
+  rm -f "$work"/{gmp,mpfr}/root/usr/lib/*.la   # libtool would look where they say
   gdb_source
   local want
   want=$(cat "$sys/.ok" "$cxx/.ok" 2>/dev/null; echo "$gdb_commit"; cat linux/sets/gdb.patch; declare -f build_gdb)
@@ -62,6 +63,6 @@ build_gdb() {
     STRIP="$bin/llvm-strip" CC_FOR_BUILD=cc CXX_FOR_BUILD=c++ \
     CFLAGS="-O2 -std=gnu17 -I$curses/include -Wno-cheri-capability-misuse" \
     CXXFLAGS="-O2 -fforce-enable-int128 -I$curses/include -Wno-cheri-capability-misuse" \
-    LDFLAGS="-L$curses/lib -L$cxx/lib"
+    LDFLAGS="-L$curses/lib -L$cxx/lib -Wl,--image-base=0x100000"
   quiet gdb make -C "$work/gdb" -j"$jobs" all-gdb MAKEINFO=true
 }

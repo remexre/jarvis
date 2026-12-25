@@ -7,6 +7,7 @@ from read-only disks, whose contents are fetched as they are read:
   sed, gawk, make, patch and less
 - **dev**: clang, lld and LLVM's `ar`, `nm`, `objdump` and so on, with the headers and
   static libraries of musl, libc++ and ncurses
+- **gdb**: gdb, and a program to try it on ([debugging.md](debugging.md))
 
 All of it is purecap, the compiler included, and so is what the compiler makes.
 
@@ -52,11 +53,11 @@ request when it can, and the guest runs on meanwhile.
 
 ```sh
 scripts/build-cheri.sh            # the cross compiler, the kernel and the sysroot
-scripts/build-sets.sh             # all steps; or name some: base cxx compiler dev disks
+scripts/build-sets.sh             # all steps; or name some: base cxx gdb compiler dev disks
 scripts/check-sets.sh             # tests them natively; or: node, firefox
 ```
 
-With Nix: `guest-base`, `guest-llvm`, `guest-dev`, `cheri-cxx` and `cheri-disks`, all in
+With Nix: `guest-base`, `guest-gdb`, `guest-llvm`, `guest-dev`, `cheri-cxx` and `cheri-disks`, all in
 `cheri-images`.
 
 The guest's clang is as much work to build as the one that builds it.
@@ -79,6 +80,8 @@ The guest's clang is as much work to build as the one that builds it.
 
 ## Not there
 
+- C11 atomics on one or two bytes, `atomic_flag` among them. The compiler makes them of
+  `lr.b` and `lr.h`, which are not in the profile, and the program ends with an illegal
+  instruction. Use `int` or larger.
 - No manual pages, translations or time zones. The clock is in UTC.
-- No debugger. The kernel says where a program faulted, with its registers.
 - `cc -shared`, and anything that loads code at run time.

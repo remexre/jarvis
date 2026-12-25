@@ -17,6 +17,8 @@ browser or under Node, JavaScript programs run as processes.
   ABI, what we changed, and what is untested
 - [docs/userland.md](docs/userland.md): bash, coreutils and a compiler in the guest,
   on disks that are read as they are needed
+- [docs/debugging.md](docs/debugging.md): gdb in the guest: how to use it, how it shows
+  capabilities, and what a debugger may write
 - [docs/js-processes.md](docs/js-processes.md): JavaScript processes: how they
   work, what a program can call, and what they cost
 - [docs/embedding.md](docs/embedding.md): jarvis in a page of your own, and how the
@@ -42,6 +44,7 @@ browser or under Node, JavaScript programs run as processes.
 | `linux/cheri/` | patches, config and tests for the CHERI kernel |
 | `linux/js/` | the guest's half of JavaScript processes and of `/page`: drivers, `/bin/js`, `/bin/page`, examples and tests |
 | `linux/sets/` | the steps that build the guest's programs, their sources by hash, and a test |
+| `linux/gdb/` | what the kernel does for a debugger, its test, and the example to debug |
 | `linux/files/` | fixes to the kernel's 9p client, and tests, for directories of the host |
 | `flake.nix`, `nix/` | the shell, and a [Nix package](#nix-packages) for each piece; `default.nix` and `shell.nix` are the same without flakes |
 
@@ -85,10 +88,11 @@ CHERI Linux (the first build takes about an hour, most of it LLVM):
 
 ```sh
 scripts/build-cheri.sh
-scripts/build-sets.sh base disks  # bash, coreutils and others: docs/userland.md
+SETS="base gdb" scripts/build-sets.sh base cxx gdb disks    # bash, coreutils, gdb and others
 target/release/jarvis-run linux --dir target/cheri
 scripts/check-linux.sh cheri
 scripts/check-sets.sh
+scripts/check-gdb.sh
 ```
 
 The page keeps `/home` in the browser between runs, and in Chromium its "files" menu can
@@ -173,6 +177,7 @@ packages.
 | `cheri-busybox`, `js-stub` | BusyBox; `/bin/js` | `linux/busybox.config`; `linux/js/js.c` |
 | `cheri-rootfs` | those, with the tests and examples, as an initramfs | `linux/{cheri,js}/` |
 | `cheri-images` | firmware, kernel and initramfs, for `--dir` | |
+| `guest-gdb` | gdb for the guest | `linux/sets/gdb.{sh,patch}`, `cheri-cxx`, `guest-base` |
 | `linux-firmware`, `linux-kernel`, `linux-sysroot`, `linux-busybox`, `linux-rootfs`, `linux-images` | the same for the stock kernel, with nixpkgs' clang | |
 | `jarvis-run`, `jarvis-wasm`, `jarvis-cosim` | the native runner, the wasm module, the comparison with Sail | `crates/core` and their own crate; `crates/9p` for the first |
 | `jarvis-terminal` | Ghostty and Iosevka, for the page | pinned sources and `scripts/{build-terminal.sh,split-font.py}` |
@@ -186,7 +191,8 @@ booted natively and in wasm, by `scripts/check-linux.sh`), `js` and `js-firefox`
 (`scripts/check-js.sh`), `page` and `page-firefox` (`scripts/check-page.sh`), `files` and
 `files-firefox`, `store`, `home-firefox` and `folder-chromium`
 (`scripts/check-files.sh`), `terminal-firefox` (`scripts/check-terminal.sh`),
-`static-firefox` (`scripts/check-static.sh`),
+`static-firefox` (`scripts/check-static.sh`), `gdb` and `gdb-firefox`
+(`scripts/check-gdb.sh`),
 and `sail` (5000 random programs in lockstep).
 
 In CI:

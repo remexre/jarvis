@@ -223,7 +223,10 @@ the same to the byte:
 
 The kernel has gained virtio and 9p since. With them, but no device on the bus, its
 first 31,482,604 steps agree with stock Sail: 5.5 million in M, 25.9 in S, and
-37,634 in U. The run on the patched model was not repeated.
+37,634 in U. With the change for debuggers ([debugging.md](debugging.md)) too, the boot
+and `linux/gdb/ptracetest.c`, to power-off, agree with the patched model: all 51,864,371
+steps, 5.6 million in M, 43.2 in S and 3.0 in U. Of 18,998 more, which read or write a
+device, only the results were taken over.
 
 Stock Sail always has Zylg. This kernel does not know about it and gives programs
 stacks that are local, so the first one dies there. jarvis has no Zylg. The
@@ -238,7 +241,7 @@ ones first measured here, which had no JavaScript driver yet.
 
 - **`execve` of anything dynamic.** There is no shared musl for riscv32 yet, so
   the dynamic linker's half of the start-up ABI is unused.
-- **`ptrace`, core dumps, `io_uring`, `aio`, System V IPC and sockets.** They
+- **Core dumps, `io_uring`, `aio`, System V IPC and sockets.** They
   compile, or are configured out. The struct sizes above are from the headers.
 - **The rest of the PCuABI spec.** `pcuabi.rst` lists where upstream's kernel
   falls short of it. The one that matters most: calls that act on another process

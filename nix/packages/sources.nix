@@ -65,11 +65,11 @@ in
     "sha256-X/x5aljU+OGiu4vrqef9GKtM6dEtQBATRRho+SAlg5o=" { };
   # gdb without the rest of binutils, for the guest.
   guest-gdb = cheri ../../linux/sets/gdb.sh "gdb" "84174c23d9efe48e69c7aefb2b0c9a3250ceec4b"
-    "sha256-exCE+EOecYn/TaJF/XyEZecYcaA00NphwUX71RJ+SQI="
+    "sha256-n5eF6ved2pmM+W5njaI+LlffC+0tjMYZd88Pjcp9EVs="
     {
       postFetch = ''
         cd $out
-        rm -r binutils elfcpp gas gold gprof gprofng ld sim {bfd,gdb}/po {gdb,libctf,libiberty}/testsuite
+        rm -r binutils elfcpp gas gold gprof gprofng ld sim
       '';
     };
   sail-riscv = cheri ../../scripts/build-sail.sh "sail-riscv" "f76bb1985d22a779e1131002617d06ddb9cbee3b"
