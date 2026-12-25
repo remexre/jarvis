@@ -1,0 +1,140 @@
+# jarvis from any web server
+
+Everything that the page needs can be one directory of plain files, for a server that knows
+nothing of it: no code there, no special headers, below any path.
+
+```sh
+nix build .#jarvis-static                                  # in result/
+node scripts/build-static.mjs                              # or in target/static, from what is in target/
+python3 -m http.server -d result --bind 127.0.0.1 8000     # a server as plain as they come
+cp -rL --no-preserve=mode result somewhere                 # to copy it from the Nix store
+```
+
+Only [directories of a server's computer](host-files.md) are missing, which need
+`web/serve.mjs`. `/home` and `/media` work, since [the browser keeps
+them](browser-files.md).
+
+## Shared memory
+
+jarvis needs shared memory, and browsers give that only to a page that came with two
+headers:
+
+```
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
+```
+
+Send them with everything if the host lets you. Netlify and Cloudflare Pages read them from
+a file `_headers` at the top of the site:
+
+```
+/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp
+```
+
+**If the host cannot send them,** as GitHub Pages cannot, a service worker does it in the
+browser, `isolate-worker.js`. On a first visit, the page has no headers yet. It installs the
+service worker and loads itself again, before it fetches anything large. From then on the
+headers are there at once. The service worker adds them to pages and to the scripts of
+workers in its own directory or below. Everything else goes past it. When its file is gone
+from the server, it removes itself, so that it does not stay with whatever you serve at
+`localhost:8000` next.
+
+**If neither works,** the page says why, instead of waiting for ever:
+
+| Where | |
+|---|---|
+| Plain `http` from another computer | Never works, headers or not: it takes `https`, or `localhost` |
+| In a frame | Works only if the page around it has the headers too. No service worker can help there |
+| A browser without service workers | Needs the headers. Firefox has had them in private windows since version 139 |
+| Opened as a file | Never works: browsers load no modules from files |
+
+## In a page of your own
+
+`boot()` ([embedding.md](embedding.md)) never installs a service worker and never loads your
+page again. On a host without the headers it fails and says so. If you want the service
+worker, call `isolate()` before anything else in the page:
+
+```js
+import { boot, isolate } from "./jarvis/embed.js";
+await isolate({ worker: "isolate-worker.js" });
+```
+
+It returns at once if the page has shared memory. A service worker serves only what is in its
+own directory or below, so its file has to be in one that has both the page and jarvis. If
+jarvis is in `jarvis/` beside the page, put a file with one line there too:
+
+```js
+importScripts("jarvis/isolate-worker.js");
+```
+
+- **All pages down there get the headers,** with their side effects: images, scripts and
+  frames from other origins load only if those agree.
+- **If your site has a service worker already** in that directory, `isolate()` leaves it alone
+  and fails. Have yours set the two headers, on answers to requests whose `mode` is
+  `"navigate"` or whose `destination` is `"worker"`, as `web/isolate-worker.js` does. One for
+  a directory further up is not in the way, but pages that call `isolate()` then belong to
+  the new one.
+
+## What a server has to do
+
+- **Send the files** as they are. `.html`, `.js` and `.css` have to come with their usual
+  types, and no server gets those wrong. Modules are called `.js` in this directory and not
+  `.mjs`: nginx 1.30 and darkhttpd do not know those, and browsers then refuse to run them.
+  No other type matters.
+- Nothing asks for parts of files, or relies on a 404. A server may also pass off the pieces
+  of the disks, which are `.gz` files, as compressed answers.
+- **Compression** by the host is not needed. The kernel, the firmware, the root filesystem and
+  the two wasm files are packed with zstd here, under their usual names, and the page unpacks
+  them. So `jarvis-run` cannot use the ones in `images/`.
+
+## Size, and what hosts allow
+
+95 files, 9.6 MB, on December 25, 2026, without the compiler's disk. The largest is the
+kernel, 2.1 MB. Up to the first prompt in Firefox 162, a visit takes
+
+| | Fetched | From this computer | At 20 Mbit/s |
+|---|---|---|---|
+| As it is | 8.4 MB | 1.9 s | 4.8 s |
+| Without zstd | 26.4 MB | 1.7 s | 12.1 s |
+
+Of the 8.4 MB, 4.8 MB are the disk of programs, all of which is read on the way to the prompt.
+What is packed is 3.0 MB in place of 21.1 MB. With gzip, which browsers can unpack
+themselves, it would be 3.9 MB.
+
+No browser lets a page use its own zstd yet, so `web/fzstd.mjs` does it: fzstd, 26 KB of
+JavaScript that is fetched only if something is packed. It takes a tenth of a second or two.
+
+| | Limits, as their documentation has them |
+|---|---|
+| GitHub Pages | 1 GB for a site, 100 MiB for a file in git, and a soft limit of 100 GB of traffic a month, which is about 12,000 first visits |
+| Cloudflare Pages | 25 MiB for a file, and 20,000 files in the free plan |
+
+On GitHub Pages, all of a user's projects are one site to the browser, `NAME.github.io`. So
+their pages could read each other's `/home`, and two copies of jarvis there would share one.
+
+The images contain Linux, BusyBox, bash and other programs under the GPL, so whoever puts
+them on the web has to offer their source too.
+
+## What has been checked
+
+`scripts/check-static.sh` boots the directory in Firefox 162 from a server that is as
+unhelpful as it can be (`web/static-server.mjs`), and runs programs from the disks and a
+JavaScript process, with files in `/home` from one visit to the next:
+
+- with the headers, at the top of a site, without a service worker,
+- without them, in a subdirectory, on a first visit, a second one, after a reload that goes
+  past caches, and in a private window,
+- in a page above jarvis's directory, with a service worker beside it.
+
+It also checks each of the messages above, that nothing touches a service worker that is not
+ours, and that ours leaves. `nix build .#checks.static-firefox` is the same, and with
+`$CHROMIUM` it passes in Chromium 159.
+
+The other tests of the page can use the directory too: with `SITE=target/static`,
+`check-js.sh firefox`, `check-page.sh firefox`, `check-sets.sh firefox`, `check-terminal.sh`
+and `check-files.sh home` pass on it, without the headers and in a subdirectory. By hand,
+once: Python's `http.server`, nginx 1.30 as it comes, and darkhttpd.
+
+Not checked: any real host, `https`, a slow or broken connection, and Safari.

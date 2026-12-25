@@ -23,7 +23,8 @@ const typed = [];
 const read = []; // answers for the disks
 const answers = []; // and for the mounts
 onParentMessage((m) => {
-  if (m.type === "boot") return void boot(m).catch((e) => toParent({ type: "stopped", error: String(e?.stack ?? e) }));
+  // Firefox leaves the message out of the stack.
+  if (m.type === "boot") return void boot(m).catch((e) => toParent({ type: "stopped", error: e?.stack?.includes(e.message) ? e.stack : `${e}\n${e?.stack ?? ""}` }));
   seen = (seen + 1) | 0;
   if (m.type === "type") typed.push(m.data);
   else if (m.type === "resize") size = m.size;

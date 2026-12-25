@@ -24,9 +24,9 @@ everything is flushed every five seconds.
 
 **When it is not.** The browser may delete the storage of a site when the disk gets full,
 or if you clear the site's data. "Ask the browser to keep it" in the menu rules out the
-first: Firefox asks you, Chromium decides alone. Private windows forget everything when
-they close, if they can store it at all. So this is no backup. "Download as .tar" makes
-one of everything, with owners, modes and links.
+first: Firefox asks you, Chromium decides alone. Firefox keeps no files in a private window,
+and the page says so. Chromium forgets them when it closes. So this is no backup.
+"Download as .tar" makes one of everything, with owners, modes and links.
 
 **One tab at a time.** A second tab says that another one has the files, and its `/home`
 is not kept. Two guests cannot share a file system that both cache.

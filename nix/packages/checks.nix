@@ -1,7 +1,7 @@
 # The tests, as packages that build if they pass. Each has the transcript in it.
 {
   lib, runCommand, nodejs, chromium, chromedriver, dejavu_fonts, makeFontsConf, firefox-unwrapped, geckodriver, rust,
-  jarvis-run, jarvis-terminal, jarvis-wasm, jarvis-cosim, sail-stock, guest-programs, linux-images, cheri-images,
+  jarvis-run, jarvis-static, jarvis-terminal, jarvis-wasm, jarvis-cosim, sail-stock, guest-programs, linux-images, cheri-images,
 }:
 
 let
@@ -198,6 +198,16 @@ in
     export HOME=$PWD FIREFOX=${lib.getExe firefox-unwrapped}
     bash scripts/check-terminal.sh --shots $out
     cp target/cheri/terminal.txt $out/
+  '';
+
+  # The page from servers that know nothing of it.
+  static-firefox = check "static-firefox" {
+    files = [ ../../scripts/check-static.sh ../../web ];
+    native = false;
+    inputs = [ geckodriver ];
+  } ''
+    export HOME=$PWD FIREFOX=${lib.getExe firefox-unwrapped} SITE=${jarvis-static}
+    bash scripts/check-static.sh | tee $out/log
   '';
 } // lib.optionalAttrs (sail-stock != null) {
   # Random programs in lockstep with the unmodified Sail model.

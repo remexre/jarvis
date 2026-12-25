@@ -49,18 +49,26 @@ not run as a script of the page.
 
 ## What a page needs
 
+Everything in one directory, for any web server, is what `scripts/build-static.mjs` or
+`nix build .#jarvis-static` makes: [static-hosting.md](static-hosting.md). Its modules are
+called `.js`. By hand, it is
+
 - **The files:** `web/*.mjs`, in one directory, with `terminal/` from
   `scripts/build-terminal.sh` beside them if you use `term.mjs`, on the page's own origin, because
   browsers start workers from nowhere else. They need no bundler.
 - **The images,** in one directory: `jarvis_wasm.wasm`, `fw_dynamic.bin`, `Image`,
-  `rootfs.cpio`, and `disks/` if there are any. `web/serve.mjs` shows where each comes
-  from.
+  `rootfs.cpio`, and `disks/` if there are any. All but the disks may be packed with zstd,
+  without another name. `web/serve.mjs` shows where each comes from.
 - **Two headers** on the page and on the `.mjs` files, for shared memory:
 
   ```
   Cross-Origin-Opener-Policy: same-origin
   Cross-Origin-Embedder-Policy: require-corp
   ```
+
+  Where the host cannot send them, call `isolate()` first, and a service worker adds them:
+  [static-hosting.md](static-hosting.md#in-a-page-of-your-own). `boot()` never does that by
+  itself.
 
   They have side effects. Images, scripts and frames from other origins load only if
   those agree, by CORS or a `Cross-Origin-Resource-Policy` header. The page also loses

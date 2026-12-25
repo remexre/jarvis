@@ -185,6 +185,11 @@ let
       inherit jarvis-run jarvis-terminal jarvis-wasm;
       inherit (cheri) cheri-images;
     };
+    # The page for any other web server.
+    jarvis-static = callPackage ./static.nix {
+      inherit jarvis-terminal jarvis-wasm;
+      inherit (cheri) cheri-images;
+    };
     # The bare-metal test programs in guest/.
     guest-programs = callPackage ./guest.nix {
       inherit llvm-tools;
@@ -210,7 +215,7 @@ let
     inherit rust;
     inherit (linux) linux-images;
     inherit (cheri) cheri-images;
-    inherit (jarvis) jarvis-run jarvis-terminal jarvis-wasm jarvis-cosim guest-programs;
+    inherit (jarvis) jarvis-run jarvis-static jarvis-terminal jarvis-wasm jarvis-cosim guest-programs;
     sail-stock = sail.sail-stock or null;
   });
 in

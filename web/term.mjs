@@ -2,6 +2,7 @@
 // ghostty-web to draw it and to read the keyboard, in Iosevka Term. This module
 // knows nothing of the machine. scripts/build-terminal.sh makes the files that it
 // loads.
+import { unpacked } from "./unpack.mjs";
 
 const FONT = '"Iosevka Term"';
 /**
@@ -30,15 +31,23 @@ let loading;
 const load = (assets) =>
   (loading ??= Promise.all([
     import(new URL("ghostty-web.js", assets)),
+    wasm(new URL("ghostty-vt.wasm", assets)),
     stylesheet(new URL("iosevka-term.css", assets)),
-  ]).then(async ([lib]) => {
+  ]).then(async ([lib, vt]) => {
     const [ghostty] = await Promise.all([
-      lib.Ghostty.load(new URL("ghostty-vt.wasm", assets).href),
+      lib.Ghostty.load(vt).finally(() => URL.revokeObjectURL(vt)),
       // Only the piece with the letters, to measure. Others come as they are shown.
       document.fonts.load(`16px ${FONT}`).catch(() => {}),
     ]);
     return { ...lib, ghostty };
   }));
+
+/** Fetches Ghostty, which may be packed, and returns a URL of what is in it, all that load() takes. */
+async function wasm(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${r.url}: ${r.status}`);
+  return URL.createObjectURL(new Blob([await unpacked(r)], { type: "application/wasm" }));
+}
 
 function stylesheet(url) {
   return new Promise((done) => {
