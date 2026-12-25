@@ -89,8 +89,8 @@ On a cloud VM with 4 cores:
 
 It takes 13 MB of the guest's memory with the example, which is small.
 
-The disk is 12 MB, 5 MB as the page fetches it, and nobody who doesn't start gdb fetches
-more than its directory.
+The disk is 12 MB. The page fetches 0.3 MB of it when it boots and 4.6 MB more when gdb is
+first started.
 
 ## What does not work
 
