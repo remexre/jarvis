@@ -2,11 +2,12 @@
 # Makes target/terminal, which web/term.mjs loads, from pinned sources:
 #
 #   ghostty-vt.wasm        Ghostty's terminal, as Ghostty releases it
-#   ghostty-web.js         Coder's ghostty-web, which draws it, in one file
+#   ghostty-web.js         Coder's ghostty-web + scripts/ghostty-web.patch, which draws
+#                          it, in one file
 #   iosevka-term-*.woff2   Iosevka Term in pieces, and their CSS
 #   LICENSE-*              theirs
 #
-# Needs: esbuild, and Python with fontTools and Brotli. The Nix shell has them.
+# Needs: esbuild, patch, and Python with fontTools and Brotli. The Nix shell has them.
 # The sources are downloaded unless GHOSTTY_WEB (the source tree), GHOSTTY_NPM (the
 # npm package, for its copy of the wasm) and IOSEVKA (the four faces) say where
 # they are.
@@ -62,6 +63,12 @@ echo "$ghostty_vt_sha256  $GHOSTTY_NPM/ghostty-vt.wasm" | sha256sum --check --qu
 install -m644 "$GHOSTTY_NPM/ghostty-vt.wasm" "$out/"
 install -m644 "$GHOSTTY_WEB/LICENSE" "$out/LICENSE-ghostty-web"
 install -m644 "$GHOSTTY_WEB/LICENSE-Ghostty" "$out/LICENSE-ghostty"
-esbuild "$GHOSTTY_WEB/lib/index.ts" --bundle --minify --format=esm --target=es2022 \
+# A copy, since the source may be read-only.
+work=$(mktemp -d)
+trap 'rm -r "$work"' EXIT
+cp -r "$GHOSTTY_WEB/lib" "$GHOSTTY_WEB/package.json" "$work/"
+chmod -R u+w "$work"
+patch -s -d "$work" -p1 <scripts/ghostty-web.patch
+esbuild "$work/lib/index.ts" --bundle --minify --format=esm --target=es2022 \
   --log-level=warning --outfile="$out/ghostty-web.js"
 python3 scripts/split-font.py "$out" "$IOSEVKA"

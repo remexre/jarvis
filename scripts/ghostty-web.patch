@@ -1,0 +1,13 @@
+--- a/lib/surface.ts
++++ b/lib/surface.ts
+@@ -479,7 +479,9 @@
+    * separately; the non-Apple copy binding is performable only with text. */
+   private keyBinding(key: SurfaceKeyEvent): 'browser' | 'consumed' | 'encode' {
+     const mods = key.bindingMods & BINDING_MODS;
+-    if (key.event.key === Key.V && mods & (Mods.CTRL | Mods.SUPER)) return 'browser';
++    // jarvis: Ctrl+V goes to the program, as in Ghostty itself.
++    if (key.event.key === Key.V && (mods & Mods.SUPER || mods === (Mods.CTRL | Mods.SHIFT)))
++      return 'browser';
+     if (key.event.key === Key.C) {
+       if (mods & Mods.SUPER) return key.copy?.() ? 'consumed' : 'browser';
+       if (!key.apple && mods === (Mods.CTRL | Mods.SHIFT) && key.copy?.()) return 'consumed';

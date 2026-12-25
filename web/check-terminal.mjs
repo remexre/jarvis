@@ -71,9 +71,19 @@ try {
 
   const write = (text) => b.js("return navigator.clipboard.writeText(arguments[0])", text);
   await write("echo päste 日本\necho again");
-  await b.keys("v", "Control");
-  await see("^V pastes lines", (all) => all.includes("päste 日本") && all.at(-1) === `${PROMPT} echo again`);
+  await b.keys("V", "Control", "Shift");
+  await see("Ctrl-Shift-V pastes lines", (all) => all.includes("päste 日本") && all.at(-1) === `${PROMPT} echo again`);
   await run("");
+
+  // The clipboard is full, but this has to reach od, by way of a terminal that takes
+  // ^V for "the next key as it is", so twice.
+  await run("od -c");
+  await new Promise((r) => setTimeout(r, 500));
+  await b.keys("v", "Control");
+  await b.keys("v", "Control");
+  await run("");
+  await b.keys("d", "Control");
+  await see("^V goes to the program", (all) => after(all, "od")?.some((l) => /^0000000 +026 +\\n$/.test(l)));
 
   await run("echo pick this one");
   await see("a line to select", says("echo pick", "pick this one"));

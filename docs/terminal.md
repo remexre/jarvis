@@ -6,13 +6,11 @@ understands what programs print, runs in the browser as wasm. Coder's
 reads the keyboard, the mouse and the clipboard. The font is Iosevka Term, in pieces.
 
 ```js
-import { Machine } from "./host.mjs";
+import { boot } from "./embed.mjs";
 import { Terminal } from "./term.mjs";
 
 const term = await Terminal.create(element, { fontSize: 14 });
-const machine = new Machine({ wasm, images, size: term.size, onConsole: (b) => term.write(b) });
-term.onData((b) => machine.type(b));
-term.onResize((size) => machine.resize(size));
+const machine = await boot({ terminal: term });
 ```
 
 The terminal fills the element, which has to have a size of its own, and follows it.
@@ -31,7 +29,7 @@ page wants it as `terminal/`, beside `term.mjs`.
 | File | Bytes | Gzipped | |
 |---|---|---|---|
 | `ghostty-vt.wasm` | 875,305 | 312 K | libghostty-vt 1.1.0, Ghostty's own small build |
-| `ghostty-web.js` | 307,407 | 84 K | ghostty-web at `f027daf`, bundled and minified |
+| `ghostty-web.js` | 307,832 | 84 K | ghostty-web at `f027daf`, patched, bundled and minified |
 | `iosevka-term.css` | 21,292 | 2 K | says which piece of the font has which characters |
 | `iosevka-term-regular-latin.woff2` | 9,608 | | English and most of Western Europe |
 | 47 more of those | 1,213,380 | | each fetched when the first of its characters shows |
@@ -84,7 +82,8 @@ native runner, `web/run-linux.mjs` and the comparison with Sail have only that o
 As in Ghostty, which encodes them. Some that differ from habit:
 
 - Selecting copies. ^C is always sent to the program. Ctrl-Shift-C copies too.
-- ^V pastes, and so does Ctrl-Shift-V, so ^V never gets to the program.
+- Ctrl-Shift-V pastes, and so does the browser's menu. ^V goes to the program, for which
+  we patch ghostty-web (`scripts/ghostty-web.patch`), since it leaves ^V to the browser.
 - Ctrl-[ is not Escape, but `ESC [91;5u`. Ghostty does that on purpose.
 - Browsers keep a few for themselves, such as Ctrl-W, Ctrl-T and Ctrl-N in a window
   with tabs. A page cannot have them.
