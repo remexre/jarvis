@@ -34,7 +34,7 @@ let
       cp -r ${lib.fileset.toSource {
         root = ../..;
         fileset = lib.fileset.unions ([
-          ../../scripts/build-sets.sh
+          ../../linux/sets/step.sh
           (../../linux/sets + "/${name}.sh")
         ] ++ files);
       }} tree
@@ -43,7 +43,7 @@ let
       mkdir -p $OUT/dl $OUT/sets-build
       ln -s ${sysroot} $OUT/sysroot
       ${setup}
-      bash tree/scripts/build-sets.sh ${name}
+      bash tree/linux/sets/step.sh ${name}
     '';
     installPhase = install;
   } // attrs);

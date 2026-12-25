@@ -91,13 +91,16 @@ importScripts("jarvis/isolate-worker.js");
 
 ## Size, and what hosts allow
 
-95 files, 9.6 MB, on December 25, 2026, without the compiler's disk. The largest is the
-kernel, 2.1 MB. Up to the first prompt in Firefox 162, a visit takes
+252 files, 67.1 MB, on December 25, 2026. 43 MB of that is the compiler's disk, and 14 MB the
+one with vim, tmux and git. The largest file is the kernel, 2.1 MB. Up to the first prompt in
+Firefox 162, a visit takes
 
 | | Fetched | From this computer | At 20 Mbit/s |
 |---|---|---|---|
 | As it is | 8.4 MB | 1.9 s | 4.8 s |
 | Without zstd | 26.4 MB | 1.7 s | 12.1 s |
+
+The first program that somebody compiles fetches another 40 MB.
 
 Of the 8.4 MB, 4.8 MB are the disk of programs, all of which is read on the way to the prompt.
 What is packed is 3.0 MB in place of 21.1 MB. With gzip, which browsers can unpack

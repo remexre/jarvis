@@ -31,7 +31,7 @@ const [module, firmware, kernel, initrd] = await Promise.all([
   readFile(wasm).then((b) => WebAssembly.compile(b)),
   ...["fw_dynamic.bin", "Image", "rootfs.cpio"].map((f) => readFile(`${o.dir}/${f}`)),
 ]);
-const now = o.counted ? "" : ` now=${Math.floor(Date.now() / 1000)}`; // for linux/init
+const now = o.counted ? "" : ` now=${Date.now() / 1000}`; // for linux/init
 const args = `${BOOTARGS}${now} ${o.append}`.trim();
 const disks = fileDisks(o.disk, o["no-disks"] ? undefined : o.dir);
 const j = await Jarvis.createLinux(module, { firmware, kernel, initrd, args, ramMiB: Number(o.ram), disks, ...(o.counted && { seed: new Uint8Array(32) }) });

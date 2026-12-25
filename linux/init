@@ -12,9 +12,6 @@ ln -s fd/2 /dev/stderr
 mount -t sysfs sys /sys
 mount -t devpts pts /dev/pts
 mount -t tmpfs tmp /tmp
-# There is no clock chip. Whoever started the machine may say what time it was then.
-[ -z "$now" ] || date -s "@$((now + $(cut -d. -f1 /proc/uptime)))" >/dev/null
-unset now
 mount -t tmpfs run /run
 hostname jarvis
 echo root:x:0:0:root:/root:/bin/sh >/etc/passwd
@@ -33,6 +30,16 @@ if [ -n "$sets" ]; then
   mkdir -p /run/usr/new /run/usr/work
   mount -t overlay -o "lowerdir=${sets#:},upperdir=/run/usr/new,workdir=/run/usr/work" usr /usr
 fi
+
+# There is no clock chip. Whoever started the machine may say what time it was then, in
+# seconds with decimals. If we were behind, new files in a directory of the host would come
+# from the future, which make warns of. So half a second goes on top, some of which was
+# spent before the kernel started. Without coreutils' date it is up to a second more.
+if [ -n "$now" ]; then
+  now=$(awk -v now="$now" '{ printf "%.2f", now + $1 + 0.5 }' /proc/uptime)
+  /usr/bin/date -s "@$now" >/dev/null 2>&1 || date -s "@$((${now%.*} + 1))" >/dev/null
+fi
+unset now
 
 # What the web page around the machine offers, if there is one: docs/embedding.md
 mkdir /page && mount -t page page /page 2>/dev/null || rmdir /page
