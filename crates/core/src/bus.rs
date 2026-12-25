@@ -222,8 +222,9 @@ impl Board {
             self.update_lines();
             return Some(v as u32);
         }
-        // The power-off port. Drivers may read it before they write it.
-        (word && pa == POWEROFF_BASE).then_some(0)
+        // The power-off port. Drivers read it first, and Linux's skips the
+        // write if that would change nothing, so read as no exit code in use.
+        (word && pa == POWEROFF_BASE).then_some(u32::MAX)
     }
 
     #[cold]

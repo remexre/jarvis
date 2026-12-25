@@ -53,6 +53,11 @@ code, misaligned words across pages, threads, timer signals, soft float, fork an
 exec. On QEMU 8.2 the same firmware, kernel and userland also boot and the same
 checks pass.
 
+The kernel's own `rv32_defconfig` (SMP, floating point, networking and drivers
+built in) boots on the native build too, with 256 MiB of RAM, and passes the
+self-test. It takes about 1.5 billion steps to reach a shell, most of them setting
+up trace events. `scripts/build-linux.sh` does not build it.
+
 Against stock Sail, comparing all registers and CSRs after every step and all of
 RAM and tags at the end of each window (`scripts/lockstep-linux.sh`):
 
@@ -70,8 +75,9 @@ No bug in the hart. Three things around it:
 
 1. OpenSBI refused a power-off region of 4 bytes. The device tree now gives it a
    page.
-2. OpenSBI reads the power-off port before writing it, which faulted. It now
-   reads as zero.
+2. OpenSBI reads the power-off port before writing it, which faulted. It can
+   now be read. It gives all ones, because Linux's own power-off driver skips a
+   write that would change nothing.
 3. The hart had no way to take an external interrupt, since nothing raised one.
    The PLIC now does. Reading a device can also change its interrupt line, so the
    hart looks again after device loads, and not only after stores.

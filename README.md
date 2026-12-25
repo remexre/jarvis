@@ -70,7 +70,7 @@ own instruction trace.
 | `0x0200_0000` | CLINT: `msip`, `mtimecmp`, `mtime`; word access only |
 | `0x0c00_0000` | PLIC: 31 sources; context 0 is M-mode, 1 is S-mode; word access only |
 | `0x1000_0000` | 16550A serial port, PLIC source 10; byte access only |
-| `0x1001_0000` | power off, with an exit code; reads as zero |
+| `0x1001_0000` | power off, with an exit code; reads as all ones |
 | `0x8000_0000` | RAM, and the reset pc |
 
 `crates/core/src/fdt.rs` writes the device tree. `mtime` runs at 10 MHz, and
