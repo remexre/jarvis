@@ -6,12 +6,18 @@
 }:
 
 let
-  tarballs = map (line: let s = lib.splitString " " line; in fetchurl {
+  # What a list such as linux/sets/sources.list has, and where build-sets.sh looks for it.
+  tarballs = list: map (line: let s = lib.splitString " " line; in fetchurl {
     sha256 = lib.elemAt s 1;
-    url = "http://archive.ubuntu.com/ubuntu/pool/${lib.elemAt s 2}";
+    url = lib.optionalString (! lib.hasPrefix "https:" (lib.elemAt s 2)) "http://archive.ubuntu.com/ubuntu/pool/" + lib.elemAt s 2;
     # A + in a store path is fine, but build-sets.sh looks for the name as it is.
     name = baseNameOf (lib.elemAt s 2);
-  }) (lib.splitString "\n" (lib.trim (builtins.readFile ../../linux/sets/sources.list)));
+  }) (lib.splitString "\n" (lib.trim (builtins.readFile list)));
+  link-tarballs = list: ''
+    for f in ${toString (tarballs list)}; do ln -s $f "$OUT/dl/''${f#*-}"; done
+  '';
+  # For steps that build packages with configure and make.
+  gnu = [ ../../linux/sets/gnu.sh ../../linux/sets/rawmemchr.c ];
 
   # Runs a step with `files` of linux/sets, and what it needs of earlier steps in $OUT.
   step = name: files: attrs: setup: install: stdenv.mkDerivation ({
@@ -67,9 +73,8 @@ let
 in
 rec {
   # bash, coreutils, make and so on, and ncurses for programs of one's own.
-  guest-base = step "base" [ ../../linux/sets/sources.list ../../linux/sets/rawmemchr.c ] { } ''
-    for f in ${toString tarballs}; do ln -s $f "$OUT/dl/''${f#*-}"; done
-  '' ''
+  guest-base = step "base" ([ ../../linux/sets/sources.list ../../linux/sets/bash.patch ] ++ gnu) { }
+    (link-tarballs ../../linux/sets/sources.list) ''
     mkdir $out
     cp -r $OUT/sets/base $out/set
     cp -r $OUT/sets-build/ncurses/root $out/ncurses
