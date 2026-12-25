@@ -6,20 +6,20 @@ understands what programs print, runs in the browser as wasm. Coder's
 reads the keyboard, the mouse and the clipboard. The font is Iosevka Term, in pieces.
 
 ```js
-import { Machine } from "./host.mjs";
+import { boot } from "./embed.mjs";
 import { Terminal } from "./term.mjs";
 
 const term = await Terminal.create(element, { fontSize: 14 });
-const machine = new Machine({ wasm, images, size: term.size, onConsole: (b) => term.write(b) });
-term.onData((b) => machine.type(b));
-term.onResize((size) => machine.resize(size));
+const machine = await boot({ terminal: term });
 ```
 
 The terminal fills the element, which has to have a size of its own, and follows it.
 `create()` also takes `fontFamily`, `scrollback` in lines, and a `theme` with the color
 names of xterm.js. `term.ghostty` is ghostty-web's own object, whose API is mostly
-xterm.js's, for everything else. `web/term.mjs` knows nothing of the machine, and the
-machine nothing of it: `web/index.html` joins them.
+xterm.js's, for everything else. The colors are xterm's, with other blues: `THEME` in
+`web/term.mjs`. `web/term.mjs` knows nothing of the machine, and the
+machine nothing of it: `boot()` in `web/embed.mjs` joins them, as above. See
+[embedding.md](embedding.md).
 
 ## The pieces
 
@@ -29,7 +29,7 @@ page wants it as `terminal/`, beside `term.mjs`.
 | File | Bytes | Gzipped | |
 |---|---|---|---|
 | `ghostty-vt.wasm` | 875,305 | 312 K | libghostty-vt 1.1.0, Ghostty's own small build |
-| `ghostty-web.js` | 307,407 | 84 K | ghostty-web at `f027daf`, bundled and minified |
+| `ghostty-web.js` | 307,832 | 84 K | ghostty-web at `f027daf`, patched, bundled and minified |
 | `iosevka-term.css` | 21,292 | 2 K | says which piece of the font has which characters |
 | `iosevka-term-regular-latin.woff2` | 9,608 | | English and most of Western Europe |
 | 47 more of those | 1,213,380 | | each fetched when the first of its characters shows |
@@ -82,7 +82,8 @@ native runner, `web/run-linux.mjs` and the comparison with Sail have only that o
 As in Ghostty, which encodes them. Some that differ from habit:
 
 - Selecting copies. ^C is always sent to the program. Ctrl-Shift-C copies too.
-- ^V pastes, and so does Ctrl-Shift-V, so ^V never gets to the program.
+- Ctrl-Shift-V pastes, and so does the browser's menu. ^V goes to the program, for which
+  we patch ghostty-web (`scripts/ghostty-web.patch`), since it leaves ^V to the browser.
 - Ctrl-[ is not Escape, but `ESC [91;5u`. Ghostty does that on purpose.
 - Browsers keep a few for themselves, such as Ctrl-W, Ctrl-T and Ctrl-N in a window
   with tabs. A page cannot have them.
@@ -93,7 +94,8 @@ As in Ghostty, which encodes them. Some that differ from habit:
 on Linux: it types, edits with the arrows, presses ^C, ^W and Alt-b, pastes two lines,
 selects with the mouse, scrolls back, resizes the page under a program that waits for
 that and under `vi`, and looks at what the terminal shows, what the clipboard holds and
-which pieces of the font were fetched.
+which pieces of the font were fetched. It also reads the canvas's pixels for each of the
+256 colors, bold text, the cursor and a selection.
 
 By hand, once: colors, bold, italic, underlines, wide characters, combining marks,
 Braille, Powerline symbols and emoji, by looking at them, and the bytes that 28 keys

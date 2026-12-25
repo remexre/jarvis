@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>A page with a computer in it</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --hue: 210;
+    --ink: light-dark(oklch(28% .05 var(--hue)), oklch(92% .02 var(--hue)));
+    --quiet: light-dark(oklch(48% .05 var(--hue)), oklch(72% .04 var(--hue)));
+    --paper: light-dark(oklch(97% .015 var(--hue)), oklch(20% .025 var(--hue)));
+    --card: light-dark(#fff, oklch(25% .03 var(--hue)));
+    --line: light-dark(oklch(86% .04 var(--hue)), oklch(38% .04 var(--hue)));
+    --strong: light-dark(oklch(52% .14 var(--hue)), oklch(74% .12 var(--hue)));
+  }
+  body { font: 16px/1.5 system-ui, sans-serif; color: var(--ink); background: var(--paper); margin: 0; }
+  main { display: grid; grid-template-columns: minmax(18rem, 1fr) minmax(0, 46rem); gap: 2rem; max-width: 84rem;
+         margin: 0 auto; padding: 2rem; box-sizing: border-box; align-items: start; }
+  @media (max-width: 68rem) { main { grid-template-columns: minmax(0, 1fr); } }
+  h1 { font-size: 2.2rem; line-height: 1.15; margin: 0 0 1.5rem; text-wrap: balance; min-height: 1.15em; overflow-wrap: anywhere; }
+  code { font-family: ui-monospace, monospace; }
+  label, h2 { display: flex; justify-content: space-between; align-items: baseline; font-size: 1rem; font-weight: 600; margin: 1.25rem 0 .4rem; }
+  label code, h2 code { font-weight: 400; font-size: .85rem; color: var(--quiet); }
+  input[type=range] { width: 100%; margin: 0; accent-color: var(--strong); }
+  textarea { width: 100%; box-sizing: border-box; font: inherit; color: inherit; background: var(--card);
+             border: 1px solid var(--line); border-radius: 4px; padding: .6rem .7rem; resize: vertical; }
+  #bars { display: grid; grid-template-columns: auto 1fr; gap: .25rem .75rem; margin: 0; font-size: .9rem; min-height: 6rem; align-content: start; }
+  #bars dt { text-align: right; max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #bars dd { margin: 0; display: flex; align-items: center; gap: .5rem; font-variant-numeric: tabular-nums; }
+  #bars i { background: var(--strong); height: .8rem; border-radius: 0 2px 2px 0; min-width: 1px; }
+  #bars:empty::before { content: "Nothing drawn yet"; color: var(--quiet); grid-column: 1 / -1; }
+  #card canvas { display: block; width: 100%; aspect-ratio: 5 / 2; background: var(--card); border: 1px solid var(--line);
+           border-radius: 4px; box-sizing: border-box; image-rendering: pixelated; }
+  #screen { height: 30rem; padding: .6rem; border-radius: 4px; }
+  textarea:focus-visible, button:focus-visible { outline: 2px solid var(--strong); outline-offset: 1px; }
+  #status { color: var(--quiet); font-size: .9rem; margin: 0 0 .4rem; }
+  #try { list-style: none; padding: 0; margin: .5rem 0 0; }
+  button { font: inherit; color: inherit; background: none; border: 1px solid var(--line); border-radius: 4px; padding: .3rem .8rem; cursor: pointer; }
+  button:hover { border-color: var(--strong); }
+  #try button { font: .85rem/1.5 ui-monospace, monospace; border-color: transparent; padding: .2rem .4rem; margin-left: -.4rem; text-align: left; overflow-wrap: anywhere; }
+  #try button:hover { border-color: var(--line); }
+  section { min-width: 0; }
+  dialog { color: inherit; background: var(--card); border: 1px solid var(--strong); border-radius: 6px; padding: 1rem 1.2rem; position: static; width: auto; margin: 0 0 1.25rem; }
+  dialog p { margin: 0 0 .75rem; font-size: 1.1rem; }
+</style>
+<main>
+  <section id="card">
+    <h1 id="title">A page with a computer in it</h1>
+    <dialog id="ask"><p></p><button value="yes">Yes</button> <button value="no">No</button></dialog>
+    <label for="hue">Hue <code>/page/hue</code></label>
+    <input id="hue" type="range" min="0" max="359" value="210">
+    <label for="note">Note <code>/page/note</code></label>
+    <textarea id="note" rows="4">The shell can read this, and you can both write in it.</textarea>
+    <h2>Bars <code>bars</code></h2>
+    <dl id="bars"></dl>
+    <h2>Canvas <code>/page/canvas</code></h2>
+    <canvas width="200" height="80"></canvas>
+  </section>
+  <section>
+    <p id="status">Loading</p>
+    <div id="screen"></div>
+    <h2>Click one to type it</h2>
+    <ul id="try"></ul>
+  </section>
+</main>
+
+<script type="module">
+  import { boot, command, events, object, value } from "./embed.mjs";
+  import { Terminal } from "./term.mjs";
+  const $ = (id) => document.getElementById(id);
+
+  // What the shell gets to see and do. Everything else about jarvis is boot().
+  const page = {
+    title: value({
+      get: () => $("title").textContent,
+      set: (text) => void ($("title").textContent = document.title = text),
+    }),
+
+    hue: value({
+      get: () => $("hue").value,
+      set(text) {
+        if (!/^\d+$/.test(text)) throw Object.assign(new Error("a hue is a number"), { code: "EINVAL" });
+        $("hue").value = text % 360;
+        paint();
+      },
+    }),
+
+    note: value({ get: () => $("note").value, set: (text) => void ($("note").value = text) }),
+
+    // A line for each click on this side of the page, while somebody reads.
+    clicks: events($("card"), "click", (e) => `${Math.round(e.clientX)} ${Math.round(e.clientY)} ${e.target.id || e.target.localName}`),
+
+    // For life.js: a canvas for a program to draw on by itself.
+    canvas: object(({ transfer }) => {
+      const old = document.querySelector("#card canvas");
+      const canvas = old.cloneNode(); // one can only be given away once
+      old.replaceWith(canvas);
+      return transfer(canvas.transferControlToOffscreen());
+    }),
+
+    bin: {
+      // Draws lines of "NUMBER LABEL" from standard input, as they come.
+      bars: command(async ({ stdin }) => {
+        $("bars").replaceChildren();
+        for await (const line of stdin.lines()) {
+          const [, n, label] = /^\s*(\d+(?:\.\d+)?)\s*(.*)$/.exec(line) ?? [];
+          if (n === undefined) throw new Error(`${JSON.stringify(line)} does not start with a number`);
+          const [dt, dd, bar] = ["dt", "dd", "i"].map((t) => document.createElement(t));
+          dt.textContent = dt.title = label;
+          dd.dataset.n = n;
+          dd.append(bar, n);
+          $("bars").append(dt, dd);
+          const all = [...$("bars").querySelectorAll("dd")];
+          const most = Math.max(...all.map((d) => d.dataset.n), 1e-9);
+          for (const d of all) d.firstChild.style.width = `${(70 * d.dataset.n) / most}%`;
+        }
+      }),
+
+      // Waits for somebody to answer. `ask "Really?" && ...`
+      ask: command(({ argv, signal }) => new Promise((answer) => {
+        const dialog = $("ask");
+        if (dialog.open) throw new Error("another question is open");
+        dialog.firstChild.textContent = argv.slice(1).join(" ") || "Go on?";
+        dialog.show();
+        const done = (status) => (dialog.close(), (dialog.onclick = null), answer(status));
+        dialog.onclick = (e) => e.target.value && done(e.target.value === "yes" ? 0 : 1);
+        signal.addEventListener("abort", () => done(1)); // ^C takes the question away
+      })),
+    },
+  };
+
+  const paint = () => document.documentElement.style.setProperty("--hue", $("hue").value);
+  $("hue").addEventListener("input", paint);
+
+  const term = await Terminal.create($("screen"), { fontSize: 14, log: new URLSearchParams(location.search).has("log") });
+  for (const line of [
+    "cat /page/title",
+    "echo 'Hello from the shell' > /page/title",
+    "for h in $(seq 0 10 359); do echo $h > /page/hue; done",
+    "tr a-z A-Z < /page/note | tee /page/note",
+    "du /bin/* | sort -rn | head -6 | bars",
+    "ask 'Clear the note?' && : > /page/note",
+    "cat /page/clicks",
+    "life.js",
+  ]) {
+    const button = document.createElement("button");
+    button.textContent = line;
+    button.onclick = () => (machine?.type(`${line}\r`), term.focus());
+    const li = document.createElement("li");
+    li.append(button);
+    $("try").append(li);
+  }
+
+  let machine;
+  try {
+    machine = await boot({ page, terminal: term, args: "quiet", onStop: (why) => ($("status").textContent = why.error ?? `The machine stopped with code ${why.code}`) });
+    $("status").textContent = "Running. Ctrl-C ends a command";
+    term.focus();
+    Object.assign(globalThis, { machine, term }); // for the tests
+  } catch (e) {
+    $("status").textContent = e.message;
+    throw e;
+  }
+</script>

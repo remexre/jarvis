@@ -17,6 +17,8 @@ browser or under Node, JavaScript programs run as processes.
   ABI, what we changed, and what is untested
 - [docs/js-processes.md](docs/js-processes.md): JavaScript processes: how they
   work, what a program can call, and what they cost
+- [docs/embedding.md](docs/embedding.md): jarvis in a page of your own, and how the
+  page offers its programs files and commands
 - [docs/terminal.md](docs/terminal.md): Ghostty in the page, its font, and the
   guest's console
 - [docs/host-files.md](docs/host-files.md): directories of the host in the guest:
@@ -34,7 +36,7 @@ browser or under Node, JavaScript programs run as processes.
 | `guest/` | bare-metal test programs |
 | `linux/` | kernel and BusyBox configs, `/init`, and a self-test to run in the guest |
 | `linux/cheri/` | patches, config and tests for the CHERI kernel |
-| `linux/js/` | the guest's half of JavaScript processes: a driver, `/bin/js`, examples and tests |
+| `linux/js/` | the guest's half of JavaScript processes and of `/page`: drivers, `/bin/js`, `/bin/page`, examples and tests |
 | `linux/files/` | fixes to the kernel's 9p client, and tests, for directories of the host |
 | `flake.nix`, `nix/` | the shell, and a [Nix package](#nix-packages) for each piece; `default.nix` and `shell.nix` are the same without flakes |
 
@@ -103,10 +105,13 @@ node web/serve.mjs                # then open the address it prints
 node web/run-js.mjs               # the same under Node, in the terminal
 scripts/check-js.sh               # the tests, under Node
 scripts/check-js.sh firefox       # and in Firefox; needs geckodriver
+scripts/check-page.sh             # the same for what the page offers its programs
+scripts/check-page.sh firefox     # and for the demo
 scripts/check-terminal.sh         # the page's terminal, in Firefox
 ```
 
 In the guest, try `hello.js`, or write a file that starts with `#!/bin/js`.
+`/demo.html` at the same address is a page that shell commands read and change.
 
 Against the Sail model (the first build takes about ten minutes):
 
@@ -150,7 +155,7 @@ packages.
 | Package | What | Built from |
 |---|---|---|
 | `cheri-llvm` | clang, lld and binutils with RVY. **Slow: over an hour on 4 cores** | `linux/cheri/llvm.patch` |
-| `cheri-firmware`, `cheri-kernel` | OpenSBI; the purecap kernel with the `/dev/js` driver | their patches and configs |
+| `cheri-firmware`, `cheri-kernel` | OpenSBI; the purecap kernel with the drivers of `/dev/js` and `/page` | their patches and configs |
 | `cheri-sysroot` | purecap musl, headers and builtins, and a `cc` for guest programs | `linux/cheri/{musl,linux}.patch` |
 | `cheri-busybox`, `js-stub` | BusyBox; `/bin/js` | `linux/busybox.config`; `linux/js/js.c` |
 | `cheri-rootfs` | those, with the tests and examples, as an initramfs | `linux/{cheri,js}/` |
@@ -164,7 +169,7 @@ packages.
 
 The checks are `rust` (`cargo test`), `guest`, `linux` and `cheri` (each kernel
 booted natively and in wasm, by `scripts/check-linux.sh`), `js` and `js-firefox`
-(`scripts/check-js.sh`), `files` and
+(`scripts/check-js.sh`), `page` and `page-firefox` (`scripts/check-page.sh`), `files` and
 `files-firefox` (`scripts/check-files.sh`), `terminal-firefox`
 (`scripts/check-terminal.sh`), and `sail` (5000 random programs in lockstep).
 

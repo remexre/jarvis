@@ -25,7 +25,7 @@ export function startWorker(url, on, fail) {
 /** Inside a worker: messages from whoever started it, and a way to answer. */
 export function onParentMessage(f) {
   if (node) threads.parentPort.on("message", f);
-  else globalThis.onmessage = (e) => f(e.data);
+  else addEventListener("message", (e) => f(e.data));
 }
 export const toParent = node
   ? (m, transfer) => threads.parentPort.postMessage(m, transfer)

@@ -77,7 +77,7 @@ let
       patches = [ ../../linux/cheri/opensbi.patch ];
       llvm = cheri-llvm;
     };
-    # With the driver of /dev/js, and fixes for 9p.
+    # With the drivers of /dev/js and /page, and fixes for 9p.
     cheri-kernel = callPackage ./kernel.nix {
       name = "cheri-kernel-7.1";
       src = sources.cheri-linux;
@@ -126,6 +126,7 @@ let
           ../../linux/cheri/rootfs.list
           ../../linux/js/rootfs.list
           ../../linux/js/check.sh
+          ../../linux/js/pagecheck.sh
           ../../linux/files/rootfs.list
           ../../linux/files/check.sh
           ../../linux/sets/rootfs.list
@@ -137,6 +138,7 @@ let
       programs = {
         busybox = "${cheri-busybox}/busybox";
         js = js-stub;
+        page = cheri-program ../../linux/js/page.c;
         abitest = cheri-program ../../linux/cheri/abitest.c;
         filetest = cheri-program ../../linux/files/filetest.c;
         bench = cheri-program ../../linux/js/bench.c;

@@ -3,18 +3,23 @@
 // headers for that.
 import { ioError } from "./mount.mjs";
 import * as P from "./protocol.mjs";
+import { PageServer } from "./page.mjs";
 import { startWorker } from "./platform.mjs";
 
 /** The last two are for init's environment. */
 export const BOOTARGS = "console=hvc0 earlycon=sbi panic=-1 TERM=xterm-256color COLORTERM=truecolor";
 
 export class Machine {
+  /** Resolves when the machine has stopped, to { code } or { error }, and more. */
+  stopped;
   #control = new SharedArrayBuffer(P.CONTROL_BYTES);
   #words = new Int32Array(this.#control);
   #worker;
   /** Workers in use, by process, and one that has loaded already. */
   #procs = new Map();
   #spare;
+  #page;
+  #done;
 
   /**
    * @param {object} o
@@ -25,21 +30,32 @@ export class Machine {
    * @param {{cols: number, rows: number}} [o.size] of the console
    * @param {(data: Uint8Array) => void} [o.onConsole]
    * @param {(why: {code?, error?, steps?, ms?, busy?}) => void} [o.onStop]
+   * @param {object} [o.page] what the page offers to programs, for expose()
+   * @param {(error, path: string) => void} [o.onPageError] an error in a function of
+   *   a file, of which the program sees only a number. Goes to the browser's console
+   *   if left out.
    */
-  constructor({ wasm, images, disks = [], mounts = [], args = "", ramMiB = 128, size = { cols: 80, rows: 24 }, onConsole = () => {}, onStop = () => {}, onSpawn = () => {} }) {
+  constructor({ wasm, images, disks = [], mounts = [], args = "", ramMiB = 128, size = { cols: 80, rows: 24 }, onConsole = () => {}, onStop = () => {}, onSpawn = () => {}, page = {}, onPageError }) {
+    this.#page = new PageServer((m) => this.#post(m), onPageError);
+    this.expose(page);
     let over = false;
+    let stopped;
+    this.stopped = new Promise((f) => (stopped = f));
     const done = (why) => {
       if (over) return;
       over = true;
       this.terminate();
       onStop(why);
+      stopped(why);
     };
+    this.#done = done;
     this.#worker = startWorker(
       new URL("./machine.mjs", import.meta.url),
       (m) => {
         if (m.type === "console") onConsole(m.data);
         else if (m.type === "spawn") onSpawn(), this.#spawn(m);
         else if (m.type === "exit") this.#exit(m.id);
+        else if (m.type === "page") this.#page.handle(m);
         else if (m.type === "disk") this.#read(disks, m);
         else if (m.type === "mount") this.#request(mounts, m);
         else if (m.type === "stopped") done(m);
@@ -56,26 +72,44 @@ export class Machine {
     Atomics.add(this.#words, P.BELL, 1);
     Atomics.notify(this.#words, P.BELL);
   }
-  /** Console input. */
+  /** Console input, bytes or text. */
   type(data) {
+    if (typeof data === "string") data = new TextEncoder().encode(data);
     this.#post({ type: "type", data });
   }
   /** Tells the guest that its console has another size. */
   resize({ cols, rows }) {
     this.#post({ type: "resize", size: { cols, rows } });
   }
-  /** Pulls the plug. */
+  /** Pulls the plug. `stopped` resolves when it has. */
   stop() {
     this.#post({ type: "stop" });
   }
-  /** Ends everything at once. */
+  /** Ends everything at once, whether or not the machine still answers. */
   terminate() {
+    this.#page.end();
     this.#worker.terminate();
     this.#spare?.worker.terminate();
     this.#spare = undefined;
-    for (const p of this.#procs.values()) p.worker.terminate();
+    for (const p of this.#procs.values()) p.life.abort(), p.worker.terminate();
     this.#procs.clear();
+    this.#done({});
   }
+  /**
+   * Offers something to programs: `expose(path, thing)`, or `expose({ name: thing,
+   * ... })` for several. It appears under /page. docs/embedding.md says what a thing
+   * can be. Returns a function that takes it back.
+   */
+  expose(path, thing) {
+    if (typeof path === "string") return this.#page.expose(path, thing);
+    const undo = Object.entries(path).map(([k, v]) => this.#page.expose(k, v));
+    return () => undo.forEach((f) => f());
+  }
+  /** Takes back what is at a path. Returns whether there was anything. */
+  withdraw(path) {
+    return this.#page.withdraw(path);
+  }
+
   /** How many JavaScript processes there are. */
   get processes() {
     return this.#procs.size;
@@ -94,19 +128,28 @@ export class Machine {
   }
 
   #proc() {
-    const p = {};
+    const p = { life: new AbortController() };
     const fail = (e) => {
       p.failed = String(e?.message ?? e);
       if (p.id) this.#post({ type: "crash", id: p.id, message: p.failed });
     };
-    p.worker = startWorker(new URL("./proc.mjs", import.meta.url), () => {}, fail);
+    p.worker = startWorker(new URL("./proc.mjs", import.meta.url), (m) => m.type === "take" && this.#take(p, m), fail);
     return p;
+  }
+  /** A process redeems the ticket that it read from the file of an object(). */
+  async #take(p, { ticket, n }) {
+    try {
+      const { value, moved } = await this.#page.take(ticket, p.life.signal);
+      p.worker.postMessage({ type: "given", n, value }, moved);
+    } catch (e) {
+      p.worker.postMessage({ type: "given", n, error: String(e?.message ?? e) });
+    }
   }
   #spawn({ id, sab }) {
     const p = this.#spare ?? this.#proc();
     p.id = id;
     if (p.failed) this.#post({ type: "crash", id, message: p.failed });
-    p.worker.postMessage({ sab, control: this.#control });
+    p.worker.postMessage({ type: "start", sab, control: this.#control });
     this.#procs.set(id, p);
     this.#spare = this.#proc();
   }
@@ -114,6 +157,7 @@ export class Machine {
     const p = this.#procs.get(id);
     this.#procs.delete(id);
     if (p) p.id = undefined; // its end is no news now
+    p?.life.abort();
     p?.worker.terminate();
   }
 }

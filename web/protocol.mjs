@@ -60,6 +60,56 @@ export const HANDLE = 3; // handle, offset, length or -1
 export const RING_REPLY = 1;
 export const RING_SIGNAL = 2;
 
+// --- /page -----------------------------------------------------------------
+// The other user of windows: drivers/misc/jarvis-page.c in linux/js/linux.patch.
+// docs/embedding.md explains it. These bells are for the page, web/page.mjs.
+export const RING_TREE = 16; // ready for changes to the tree
+export const RING_READ = 17;
+export const RING_WRITE = 18;
+export const RING_COMMIT = 19;
+
+// Header words of an open file
+export const NODE = 0;
+export const HOW = 1;
+export const PID = 2;
+export const READ_DONE = 3;
+export const READ_RET = 4;
+export const WRITE_DONE = 5;
+export const WRITE_RET = 6;
+export const WRITE_LEN = 7;
+export const COMMIT_DONE = 8;
+export const COMMIT_RET = 9;
+export const READ_LAST = 10; // the file ends after this answer
+/** Bytes of data each way: first what the page says, then what the guest does. */
+export const HALF = (WINDOW - HEADER) / 2;
+
+// HOW
+export const HOW_READ = 1;
+export const HOW_WRITE = 2;
+export const HOW_APPEND = 4;
+export const HOW_CALL = 8;
+
+// Changes to the tree: words op, id, parent, kind, mode, and length of the name,
+// then the name, padded.
+export const TREE_END = 0;
+export const TREE_ADD = 1;
+export const TREE_REMOVE = 2;
+export const TREE_MORE = 3; // the end of this window, but not of the list
+export const DIR = 0;
+export const STREAM = 1;
+export const COMMAND = 2;
+
+// The first byte of a message in a call of a command. linux/js/page.c has the
+// first five, web/sys.mjs the rest.
+export const RUN = "R"; // cwd, number of arguments, arguments, environment
+export const INPUT = "0"; // asks for standard input, or is some
+export const OUTPUT = "1";
+export const ERROR_OUTPUT = "2";
+export const EXIT = "x"; // and a byte, the status
+export const CALL = "J"; // length, arguments in JSON
+export const RESULT = "r"; // the start of a result in JSON, up to the end of file
+export const THROWN = "e"; // the same of an error
+
 // The control block that everybody shares.
 export const BELL = 0; // counts anything that the machine should wake up for
 export const MESSAGES = 1; // counts messages posted to the machine

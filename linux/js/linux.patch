@@ -1,8 +1,8 @@
 diff --git a/drivers/misc/Kconfig b/drivers/misc/Kconfig
-index 00683bf06..306cdf2b5 100644
+index 00683bf06..852656cb7 100644
 --- a/drivers/misc/Kconfig
 +++ b/drivers/misc/Kconfig
-@@ -644,6 +644,13 @@ config MCHP_LAN966X_PCI
+@@ -644,6 +644,14 @@ config MCHP_LAN966X_PCI
  	    - lan966x-miim (MDIO_MSCC_MIIM)
  	    - lan966x-switch (LAN966X_SWITCH)
  
@@ -11,26 +11,27 @@ index 00683bf06..306cdf2b5 100644
 +	depends on OF && HAS_IOMEM && 32BIT
 +	help
 +	  /dev/js, through which processes whose code is JavaScript, run by the
-+	  host in web workers, make system calls.
++	  host in web workers, make system calls. And a file system, "page", of
++	  what the web page around the machine offers to its programs.
 +
  source "drivers/misc/c2port/Kconfig"
  source "drivers/misc/eeprom/Kconfig"
  source "drivers/misc/cb710/Kconfig"
 diff --git a/drivers/misc/Makefile b/drivers/misc/Makefile
-index b32a2597d..8e621b294 100644
+index b32a2597d..dcdba3005 100644
 --- a/drivers/misc/Makefile
 +++ b/drivers/misc/Makefile
 @@ -75,3 +75,4 @@ obj-$(CONFIG_MCHP_LAN966X_PCI)	+= lan966x-pci.o
  obj-y				+= keba/
  obj-y				+= amd-sbi/
  obj-$(CONFIG_MISC_RP1)		+= rp1/
-+obj-$(CONFIG_JARVIS_JS)		+= jarvis-js.o
++obj-$(CONFIG_JARVIS_JS)		+= jarvis-js.o jarvis-page.o
 diff --git a/drivers/misc/jarvis-js.c b/drivers/misc/jarvis-js.c
 new file mode 100644
-index 000000000..1437c1638
+index 000000000..62e091b43
 --- /dev/null
 +++ b/drivers/misc/jarvis-js.c
-@@ -0,0 +1,253 @@
+@@ -0,0 +1,320 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The JavaScript port of the jarvis machine, crates/core/src/jsport.rs there.
@@ -56,6 +57,8 @@ index 000000000..1437c1638
 +#include <linux/uaccess.h>
 +#include <linux/wait.h>
 +
++#include "jarvis-js.h"
++
 +#define JS_ID		0x00
 +#define JS_CHANNELS	0x04
 +#define JS_WINDOW	0x08
@@ -64,27 +67,24 @@ index 000000000..1437c1638
 +#define JS_BELL(n)	(0x104 + 8 * (n))
 +#define JS_MAGIC	0x3150534a	/* "JSP1" */
 +#define JS_MAX		64
++#define JS_SPARE	4
 +
 +/* Ring with a code from 1 to 255, or with 0 not at all, and then maybe wait. */
 +#define JSIOC_RING	_IO('J', 0)
 +#define JSIOC_RING_WAIT	_IO('J', 1)
-+
-+struct js_channel {
-+	struct js_port *port;
-+	unsigned int nr;
-+	void *window;
-+	wait_queue_head_t wait;
-+	int raised;
-+};
 +
 +struct js_port {
 +	struct miscdevice misc;
 +	void __iomem *regs;
 +	size_t size;
 +	unsigned int count;
-+	spinlock_t lock;	/* for channel[] */
++	spinlock_t lock;	/* for the rest */
 +	struct js_channel *channel[JS_MAX];
++	void *spare[JS_SPARE];	/* windows to use again */
 +};
++
++/* The machine has one. */
++static struct js_port *js_port;
 +
 +static irqreturn_t js_irq(int irq, void *data)
 +{
@@ -107,27 +107,65 @@ index 000000000..1437c1638
 +				continue;
 +			WRITE_ONCE(ch->raised, 1);
 +			wake_up_interruptible(&ch->wait);
++			if (ch->work)
++				schedule_work(ch->work);
 +		}
 +	}
 +	spin_unlock(&port->lock);
 +	return ret;
 +}
 +
-+static int js_open(struct inode *inode, struct file *file)
++size_t js_window_size(void)
 +{
-+	struct js_port *port = container_of(file->private_data, struct js_port, misc);
++	return js_port ? js_port->size : 0;
++}
++
++/* Allocating 16 pages and freeing them takes longer than most uses of a window. */
++static void *js_get_window(struct js_port *port)
++{
++	void *window = NULL;
++	unsigned long flags;
++	unsigned int i;
++
++	spin_lock_irqsave(&port->lock, flags);
++	for (i = 0; i < JS_SPARE && !window; i++)
++		swap(window, port->spare[i]);
++	spin_unlock_irqrestore(&port->lock, flags);
++	return window ? window : alloc_pages_exact(port->size, GFP_KERNEL);
++}
++
++static void js_put_window(struct js_port *port, void *window)
++{
++	unsigned long flags;
++	unsigned int i;
++
++	spin_lock_irqsave(&port->lock, flags);
++	for (i = 0; i < JS_SPARE && window; i++)
++		if (!port->spare[i])
++			swap(window, port->spare[i]);
++	spin_unlock_irqrestore(&port->lock, flags);
++	if (window)
++		free_pages_exact(window, port->size);
++}
++
++struct js_channel *js_channel_open(size_t clear)
++{
++	struct js_port *port = js_port;
 +	struct js_channel *ch;
 +	unsigned long flags;
 +	unsigned int nr;
 +
++	if (!port)
++		return ERR_PTR(-ENODEV);
 +	ch = kzalloc(sizeof(*ch), GFP_KERNEL);
 +	if (!ch)
-+		return -ENOMEM;
-+	ch->window = alloc_pages_exact(port->size, GFP_KERNEL | __GFP_ZERO);
++		return ERR_PTR(-ENOMEM);
++	ch->window = js_get_window(port);
 +	if (!ch->window) {
 +		kfree(ch);
-+		return -ENOMEM;
++		return ERR_PTR(-ENOMEM);
 +	}
++	memset(ch->window, 0, clear);
 +	ch->port = port;
 +	init_waitqueue_head(&ch->wait);
 +
@@ -138,19 +176,27 @@ index 000000000..1437c1638
 +		port->channel[nr] = ch;
 +	spin_unlock_irqrestore(&port->lock, flags);
 +	if (nr == port->count) {
-+		free_pages_exact(ch->window, port->size);
++		js_put_window(port, ch->window);
 +		kfree(ch);
-+		return -EAGAIN;
++		return ERR_PTR(-EAGAIN);
 +	}
 +	ch->nr = nr;
-+	file->private_data = ch;
 +	writel(virt_to_phys(ch->window), port->regs + JS_BASE(nr));
-+	return 0;
++	return ch;
 +}
 +
-+static int js_release(struct inode *inode, struct file *file)
++/* Work to do whenever the host raises the channel, or NULL. */
++void js_channel_on_raise(struct js_channel *ch, struct work_struct *work)
 +{
-+	struct js_channel *ch = file->private_data;
++	unsigned long flags;
++
++	spin_lock_irqsave(&ch->port->lock, flags);
++	ch->work = work;
++	spin_unlock_irqrestore(&ch->port->lock, flags);
++}
++
++void js_channel_close(struct js_channel *ch)
++{
 +	struct js_port *port = ch->port;
 +	unsigned long flags;
 +
@@ -159,8 +205,29 @@ index 000000000..1437c1638
 +	spin_lock_irqsave(&port->lock, flags);
 +	port->channel[ch->nr] = NULL;
 +	spin_unlock_irqrestore(&port->lock, flags);
-+	free_pages_exact(ch->window, port->size);
++	js_put_window(port, ch->window);
 +	kfree(ch);
++}
++
++void js_channel_ring(struct js_channel *ch, u8 code)
++{
++	writel(code, ch->port->regs + JS_BELL(ch->nr));
++}
++
++static int js_open(struct inode *inode, struct file *file)
++{
++	/* All of it, since the process can map it. */
++	struct js_channel *ch = js_channel_open(js_window_size());
++
++	if (IS_ERR(ch))
++		return PTR_ERR(ch);
++	file->private_data = ch;
++	return 0;
++}
++
++static int js_release(struct inode *inode, struct file *file)
++{
++	js_channel_close(file->private_data);
 +	return 0;
 +}
 +
@@ -179,7 +246,7 @@ index 000000000..1437c1638
 +		return -ENOTTY;
 +	if (cmd == JSIOC_RING) {
 +		if (code)
-+			writel(code, regs + JS_BELL(ch->nr));
++			js_channel_ring(ch, code);
 +		return 0;
 +	}
 +	/*
@@ -188,7 +255,7 @@ index 000000000..1437c1638
 +	 */
 +	local_irq_save(flags);
 +	if (code)
-+		writel(code, regs + JS_BELL(ch->nr));
++		js_channel_ring(ch, code);
 +	raised = readl(regs + JS_RAISED(ch->nr / 32)) & bit;
 +	if (raised)
 +		writel(bit, regs + JS_RAISED(ch->nr / 32));
@@ -262,6 +329,7 @@ index 000000000..1437c1638
 +	ret = devm_request_irq(dev, irq, js_irq, 0, "jarvis-js", port);
 +	if (ret)
 +		return ret;
++	js_port = port;
 +	port->misc.minor = MISC_DYNAMIC_MINOR;
 +	port->misc.name = "js";
 +	port->misc.mode = 0666;
@@ -284,3 +352,641 @@ index 000000000..1437c1638
 +	},
 +};
 +builtin_platform_driver(js_driver);
+diff --git a/drivers/misc/jarvis-js.h b/drivers/misc/jarvis-js.h
+new file mode 100644
+index 000000000..a46bb1e9a
+--- /dev/null
++++ b/drivers/misc/jarvis-js.h
+@@ -0,0 +1,28 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef JARVIS_JS_H
++#define JARVIS_JS_H
++
++#include <linux/types.h>
++#include <linux/wait.h>
++#include <linux/workqueue.h>
++
++struct js_port;
++
++/* A window of memory that the host sees too, and a doorbell. */
++struct js_channel {
++	struct js_port *port;
++	unsigned int nr;
++	void *window;
++	wait_queue_head_t wait;	/* woken when the host raises the channel */
++	int raised;
++	struct work_struct *work;	/* scheduled then too, if set */
++};
++
++size_t js_window_size(void);
++/* The first `clear` bytes of the window are zero. */
++struct js_channel *js_channel_open(size_t clear);
++void js_channel_on_raise(struct js_channel *ch, struct work_struct *work);
++void js_channel_close(struct js_channel *ch);
++void js_channel_ring(struct js_channel *ch, u8 code);
++
++#endif
+diff --git a/drivers/misc/jarvis-page.c b/drivers/misc/jarvis-page.c
+new file mode 100644
+index 000000000..80bf9e66c
+--- /dev/null
++++ b/drivers/misc/jarvis-page.c
+@@ -0,0 +1,598 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * What the web page around the jarvis machine offers to its programs, as a file
++ * system. The host says which files there are, on one channel of the JavaScript
++ * port. Every open file has a channel of its own, for as long as it is open, so
++ * the host hears of its end however that comes about.
++ *
++ * Two kinds of file:
++ *
++ * A stream has no size and no position. read() waits until the page has
++ * something, and gives back at most one of the page's answers, so that a reader
++ * with a large enough buffer sees them one by one. write() returns when the page
++ * has taken the data. What a file was given as a whole counts when the last
++ * writer closes it, but not if a signal killed that writer.
++ *
++ * A command is a script for /bin/page, so that it can be executed. An ioctl()
++ * makes a stream of it, through which to call the function that it stands for.
++ */
++#include <linux/anon_inodes.h>
++#include <linux/completion.h>
++#include <linux/fs.h>
++#include <linux/fs_context.h>
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/mutex.h>
++#include <linux/pagemap.h>
++#include <linux/poll.h>
++#include <linux/sched/signal.h>
++#include <linux/slab.h>
++#include <linux/uio.h>
++#include <linux/workqueue.h>
++#include <linux/xarray.h>
++
++#include "jarvis-js.h"
++
++#define PAGE_FS_MAGIC	0x45474150	/* "PAGE" */
++
++/* Bells. Below 16 they belong to /dev/js. web/protocol.mjs has the same. */
++enum {
++	RING_TREE = 16,		/* ready for changes to the tree */
++	RING_READ,		/* wants data */
++	RING_WRITE,		/* has data */
++	RING_COMMIT,		/* that was all of it */
++};
++
++/* The start of a file's window. The host sets the *_done. */
++struct page_header {
++	u32 node;
++	u32 how;		/* HOW_*, below */
++	u32 pid;
++	u32 read_done;
++	s32 read_ret;		/* bytes at READ_AT, or an error */
++	u32 write_done;
++	s32 write_ret;
++	u32 write_len;		/* bytes at WRITE_AT */
++	u32 commit_done;
++	s32 commit_ret;
++	u32 read_last;		/* nothing follows this answer */
++};
++
++#define HOW_READ	1
++#define HOW_WRITE	2
++#define HOW_APPEND	4
++#define HOW_CALL	8
++
++#define DATA_AT		1024
++#define READ_AT		DATA_AT
++
++struct page_file {
++	struct js_channel *ch;
++	struct page_header *h;
++	size_t half;		/* bytes of data each way */
++	struct mutex read_lock;
++	bool asked;		/* a read is with the host */
++	size_t at, have;	/* what is left of its answer */
++	bool last;		/* and that is all there will be */
++	struct mutex write_lock;
++	bool sent;		/* a write's result has not been looked at */
++	bool dirty;		/* not committed */
++};
++
++/* A change to the tree, as the host writes it. The name follows. */
++struct page_change {
++	u32 op, id, parent, kind, mode, name_len;
++};
++enum { OP_END, OP_ADD, OP_REMOVE, OP_MORE };
++enum { KIND_DIR, KIND_STREAM, KIND_COMMAND };
++
++struct page_node {
++	u32 id;
++	u32 kind;
++	umode_t mode;		/* what the page allows, whatever chmod says */
++};
++
++struct page_fs {
++	struct super_block *sb;
++	struct js_channel *ch;
++	struct work_struct work;
++	struct completion ready;	/* the tree as it was at the mount is there */
++	struct xarray nodes;		/* dentries, by id */
++};
++
++#define PAGEIOC_CALL	_IO('P', 0)
++
++static const char command_text[] = "#!/bin/page\n";
++
++/* --- open files ---------------------------------------------------------- */
++
++static struct page_file *page_file_new(u32 node, u32 how)
++{
++	struct page_file *f = kzalloc(sizeof(*f), GFP_KERNEL);
++
++	if (!f)
++		return ERR_PTR(-ENOMEM);
++	/* Clearing all of the window would take longer than most reads. */
++	f->ch = js_channel_open(DATA_AT);
++	if (IS_ERR(f->ch)) {
++		int err = PTR_ERR(f->ch);
++
++		kfree(f);
++		return ERR_PTR(err);
++	}
++	f->h = f->ch->window;
++	f->half = (js_window_size() - DATA_AT) / 2;
++	mutex_init(&f->read_lock);
++	mutex_init(&f->write_lock);
++	f->h->node = node;
++	f->h->how = how;
++	f->h->pid = task_tgid_nr(current);
++	return f;
++}
++
++static bool killed(void)
++{
++	return current->signal->flags & SIGNAL_GROUP_EXIT && current->signal->group_exit_code & 0x7f;
++}
++
++static int page_release(struct inode *inode, struct file *file)
++{
++	struct page_file *f = file->private_data;
++
++	/* Two processes that close it at once can both think the other is last. */
++	if (f->dirty && !(f->h->how & HOW_CALL) && !killed())
++		js_channel_ring(f->ch, RING_COMMIT);
++	js_channel_close(f->ch);
++	kfree(f);
++	return 0;
++}
++
++static int page_open(struct inode *inode, struct file *file)
++{
++	struct page_node *n = inode->i_private;
++	struct page_file *f;
++	u32 how = 0;
++
++	if (file->f_mode & FMODE_READ)
++		how |= HOW_READ;
++	if (file->f_mode & FMODE_WRITE)
++		how |= HOW_WRITE;
++	if (file->f_flags & O_APPEND)
++		how |= HOW_APPEND;
++	/* Root may open anything, but not do what the page has no function for. */
++	if ((how & HOW_READ && !(n->mode & 0444)) || (how & HOW_WRITE && !(n->mode & 0222)))
++		return -EACCES;
++	f = page_file_new(n->id, how);
++	if (IS_ERR(f))
++		return PTR_ERR(f);
++	/* `: >file` empties it. */
++	f->dirty = how & HOW_WRITE && file->f_flags & O_TRUNC;
++	file->private_data = f;
++	return stream_open(inode, file);
++}
++
++/* Has the host look for data, unless it is already or there is some. */
++static void page_ask(struct page_file *f)
++{
++	if (f->asked || f->have || f->last)
++		return;
++	WRITE_ONCE(f->h->read_done, 0);
++	f->asked = true;
++	js_channel_ring(f->ch, RING_READ);
++}
++
++/*
++ * A signal ends the wait and not the request: whatever the host was asked for
++ * is there for the next read, and nothing of a stream gets lost.
++ */
++static ssize_t page_read(struct kiocb *iocb, struct iov_iter *to)
++{
++	struct file *file = iocb->ki_filp;
++	struct page_file *f = file->private_data;
++	bool wait = !(file->f_flags & O_NONBLOCK) && !(iocb->ki_flags & IOCB_NOWAIT);
++	ssize_t ret;
++
++	if (!iov_iter_count(to))
++		return 0;
++	if (mutex_lock_interruptible(&f->read_lock))
++		return -ERESTARTSYS;
++	if (!f->have) {
++		ret = 0;
++		if (f->last)
++			goto out;
++		page_ask(f);
++		if (wait)
++			ret = wait_event_interruptible(f->ch->wait, READ_ONCE(f->h->read_done));
++		else
++			ret = READ_ONCE(f->h->read_done) ? 0 : -EAGAIN;
++		if (ret)
++			goto out;
++		f->asked = false;
++		ret = f->h->read_ret;
++		if (ret <= 0)
++			goto out;
++		f->last = f->h->read_last;
++		f->at = READ_AT;
++		f->have = min_t(size_t, ret, f->half);
++	}
++	ret = copy_to_iter((char *)f->ch->window + f->at, f->have, to);
++	f->at += ret;
++	f->have -= ret;
++	if (!ret)
++		ret = -EFAULT;
++out:
++	mutex_unlock(&f->read_lock);
++	return ret;
++}
++
++/* The result of the write before, if there was one, once it is there. */
++static int page_settle(struct page_file *f, bool wait)
++{
++	int ret;
++
++	if (!f->sent)
++		return 0;
++	if (!wait && !READ_ONCE(f->h->write_done))
++		return -EAGAIN;
++	if (wait_event_interruptible(f->ch->wait, READ_ONCE(f->h->write_done)))
++		return -ERESTARTSYS;
++	f->sent = false;
++	ret = f->h->write_ret;
++	return ret < 0 ? ret : 0;
++}
++
++/*
++ * Data that the host has been given cannot be taken back. So if a signal comes
++ * while the host is busy with it, it counts as written, and an error is for the
++ * next call to report. Messages to a command always succeed, so nobody waits.
++ */
++static ssize_t page_write(struct kiocb *iocb, struct iov_iter *from)
++{
++	struct file *file = iocb->ki_filp;
++	struct page_file *f = file->private_data;
++	bool wait = !(file->f_flags & O_NONBLOCK) && !(iocb->ki_flags & IOCB_NOWAIT);
++	ssize_t done = 0;
++	int ret = 0;
++
++	if (mutex_lock_interruptible(&f->write_lock))
++		return -ERESTARTSYS;
++	while (iov_iter_count(from)) {
++		size_t len = min(iov_iter_count(from), f->half);
++
++		ret = page_settle(f, wait);
++		if (ret)
++			break;
++		len = copy_from_iter((char *)f->ch->window + READ_AT + f->half, len, from);
++		if (!len) {
++			ret = -EFAULT;
++			break;
++		}
++		f->dirty = true;
++		f->h->write_len = len;
++		WRITE_ONCE(f->h->write_done, 0);
++		f->sent = true;
++		js_channel_ring(f->ch, RING_WRITE);
++		if (wait && !(f->h->how & HOW_CALL)) {
++			ret = page_settle(f, true);
++			if (ret && ret != -ERESTARTSYS)
++				break;
++		}
++		done += len;
++		if (ret)
++			break;
++	}
++	mutex_unlock(&f->write_lock);
++	return done ? done : ret;
++}
++
++static __poll_t page_poll(struct file *file, struct poll_table_struct *wait)
++{
++	struct page_file *f = file->private_data;
++	__poll_t events = poll_requested_events(wait), ret = 0;
++
++	poll_wait(file, &f->ch->wait, wait);
++	if (file->f_mode & FMODE_READ && events & (EPOLLIN | EPOLLRDNORM)) {
++		/* If somebody is reading, they have asked. */
++		if (mutex_trylock(&f->read_lock)) {
++			page_ask(f);
++			if (f->have || f->last || READ_ONCE(f->h->read_done))
++				ret |= EPOLLIN | EPOLLRDNORM;
++			mutex_unlock(&f->read_lock);
++		}
++	}
++	if (file->f_mode & FMODE_WRITE && (!f->sent || READ_ONCE(f->h->write_done)))
++		ret |= EPOLLOUT | EPOLLWRNORM;
++	return ret;
++}
++
++/* On every close(), of which only the last one matters. */
++static int page_flush(struct file *file, fl_owner_t id)
++{
++	struct page_file *f = file->private_data;
++	int ret, late;
++
++	if (!(file->f_mode & FMODE_WRITE) || f->h->how & HOW_CALL || file_count(file) > 1)
++		return 0;
++	if (!f->dirty || killed())
++		return 0;
++	mutex_lock(&f->write_lock);
++	f->dirty = false;
++	WRITE_ONCE(f->h->commit_done, 0);
++	js_channel_ring(f->ch, RING_COMMIT);
++	/* Nobody could interrupt a process that is exiting, or hear from it. */
++	if (current->flags & PF_EXITING) {
++		mutex_unlock(&f->write_lock);
++		return 0;
++	}
++	late = page_settle(f, true);
++	ret = wait_event_interruptible(f->ch->wait, READ_ONCE(f->h->commit_done));
++	mutex_unlock(&f->write_lock);
++	if (ret || late == -ERESTARTSYS)
++		return -EINTR;	/* close() must not be restarted */
++	return late ? late : min(f->h->commit_ret, 0);
++}
++
++static const struct file_operations page_stream_fops = {
++	.open = page_open,
++	.read_iter = page_read,
++	.write_iter = page_write,
++	.poll = page_poll,
++	.flush = page_flush,
++	.release = page_release,
++};
++
++/* --- commands ------------------------------------------------------------ */
++
++static ssize_t command_read(struct kiocb *iocb, struct iov_iter *to)
++{
++	size_t len = sizeof(command_text) - 1, n;
++
++	if (iocb->ki_pos < 0 || iocb->ki_pos >= len || !iov_iter_count(to))
++		return 0;
++	n = copy_to_iter(command_text + iocb->ki_pos, len - iocb->ki_pos, to);
++	iocb->ki_pos += n;
++	return n ? n : -EFAULT;
++}
++
++/*
++ * Not open() for writing: the kernel refuses to execute a file that somebody
++ * has open so, and two calls at once are fine.
++ */
++static long command_ioctl(struct file *file, unsigned int cmd, user_uintptr_t arg)
++{
++	struct page_node *n = file_inode(file)->i_private;
++	struct page_file *f;
++	int fd;
++
++	if (cmd != PAGEIOC_CALL)
++		return -ENOTTY;
++	f = page_file_new(n->id, HOW_READ | HOW_WRITE | HOW_CALL);
++	if (IS_ERR(f))
++		return PTR_ERR(f);
++	fd = anon_inode_getfd("[page]", &page_stream_fops, f, O_RDWR | O_CLOEXEC);
++	if (fd < 0) {
++		js_channel_close(f->ch);
++		kfree(f);
++	}
++	return fd;
++}
++
++static int command_open(struct inode *inode, struct file *file)
++{
++	return file->f_mode & FMODE_WRITE ? -EACCES : 0;
++}
++
++static const struct file_operations page_command_fops = {
++	.open = command_open,
++	.read_iter = command_read,
++	.unlocked_ioctl = command_ioctl,
++	.llseek = generic_file_llseek,
++};
++
++/* --- the tree ------------------------------------------------------------ */
++
++/* Anybody who may can change modes and owners. Streams have no size to change. */
++static int page_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *attr)
++{
++	attr->ia_valid &= ~ATTR_SIZE;
++	return simple_setattr(idmap, dentry, attr);
++}
++static const struct inode_operations page_file_iops = {
++	.setattr = page_setattr,
++	.getattr = simple_getattr,
++};
++
++static void page_evict_inode(struct inode *inode)
++{
++	clear_inode(inode);
++	kfree(inode->i_private);
++}
++static const struct super_operations page_super_ops = {
++	.statfs = simple_statfs,
++	.evict_inode = page_evict_inode,
++};
++
++static struct inode *page_inode(struct super_block *sb, const struct page_change *c)
++{
++	struct inode *inode = new_inode(sb);
++	struct page_node *n = kzalloc(sizeof(*n), GFP_KERNEL);
++
++	if (!inode || !n) {
++		iput(inode);
++		kfree(n);
++		return NULL;
++	}
++	n->id = c->id;
++	n->kind = c->kind;
++	n->mode = c->mode & 0777;
++	inode->i_private = n;
++	inode->i_ino = c->id + 1;
++	simple_inode_init_ts(inode);
++	if (c->kind == KIND_DIR) {
++		inode->i_mode = S_IFDIR | n->mode;
++		inode->i_op = &simple_dir_inode_operations;
++		inode->i_fop = &simple_dir_operations;
++		inc_nlink(inode);
++	} else {
++		inode->i_mode = S_IFREG | n->mode;
++		inode->i_op = &page_file_iops;
++		inode->i_fop = &page_stream_fops;
++		if (c->kind == KIND_COMMAND) {
++			inode->i_fop = &page_command_fops;
++			i_size_write(inode, sizeof(command_text) - 1);
++		}
++	}
++	return inode;
++}
++
++static int page_add(struct page_fs *fs, const struct page_change *c, const char *name)
++{
++	struct dentry *parent = xa_load(&fs->nodes, c->parent), *dentry;
++	struct inode *inode;
++	int err;
++
++	if (!parent || !d_is_dir(parent))
++		return -ENOENT;
++	dentry = simple_start_creating(parent, name);
++	if (IS_ERR(dentry))
++		return PTR_ERR(dentry);
++	inode = page_inode(fs->sb, c);
++	err = inode ? xa_err(xa_store(&fs->nodes, c->id, dentry, GFP_KERNEL)) : -ENOMEM;
++	if (err) {
++		iput(inode);
++	} else {
++		d_make_persistent(dentry, inode);
++		if (c->kind == KIND_DIR)
++			inc_nlink(d_inode(parent));
++		inode_set_mtime_to_ts(d_inode(parent), inode_set_ctime_current(d_inode(parent)));
++	}
++	simple_done_creating(dentry);
++	return err;
++}
++
++static void page_forget(struct dentry *dentry)
++{
++	struct page_fs *fs = dentry->d_sb->s_fs_info;
++	struct page_node *n = d_inode(dentry)->i_private;
++
++	xa_erase(&fs->nodes, n->id);
++}
++
++/* The host has written a batch of changes. */
++static void page_work(struct work_struct *work)
++{
++	struct page_fs *fs = container_of(work, struct page_fs, work);
++	const char *at = fs->ch->window, *end = at + js_window_size();
++	char name[NAME_MAX + 1];
++	bool more = false;
++
++	for (;;) {
++		struct page_change c;
++		struct dentry *dentry;
++		int err = 0;
++
++		if (end - at < sizeof(c))
++			break;
++		memcpy(&c, at, sizeof(c));
++		at += sizeof(c);
++		if (c.op != OP_ADD && c.op != OP_REMOVE) {
++			more = c.op == OP_MORE;
++			break;
++		}
++		if (c.op == OP_REMOVE) {
++			dentry = xa_load(&fs->nodes, c.id);
++			if (dentry && c.id)
++				simple_recursive_removal(dentry, page_forget);
++			continue;
++		}
++		if (c.name_len > NAME_MAX || c.name_len > end - at)
++			break;
++		memcpy(name, at, c.name_len);
++		name[c.name_len] = 0;
++		at += ALIGN(c.name_len, 4);
++		err = page_add(fs, &c, name);
++		if (err)
++			pr_warn("page: cannot add %s: %d\n", name, err);
++	}
++	js_channel_ring(fs->ch, RING_TREE);
++	if (!more)
++		complete_all(&fs->ready);
++}
++
++static int page_fill_super(struct super_block *sb, struct fs_context *fc)
++{
++	const struct page_change top = { .kind = KIND_DIR, .mode = 0755 };
++	struct page_fs *fs = kzalloc(sizeof(*fs), GFP_KERNEL);
++	int err;
++
++	if (!fs)
++		return -ENOMEM;
++	fs->sb = sb;
++	INIT_WORK(&fs->work, page_work);
++	init_completion(&fs->ready);
++	xa_init(&fs->nodes);
++	sb->s_fs_info = fs;
++	sb->s_blocksize = PAGE_SIZE;
++	sb->s_blocksize_bits = PAGE_SHIFT;
++	sb->s_magic = PAGE_FS_MAGIC;
++	sb->s_op = &page_super_ops;
++	sb->s_time_gran = 1;
++	sb->s_root = d_make_root(page_inode(sb, &top));
++	if (!sb->s_root)
++		return -ENOMEM;
++	err = xa_err(xa_store(&fs->nodes, 0, sb->s_root, GFP_KERNEL));
++	if (err)
++		return err;
++	fs->ch = js_channel_open(DATA_AT);
++	if (IS_ERR(fs->ch)) {
++		err = PTR_ERR(fs->ch);
++		fs->ch = NULL;
++		return err;
++	}
++	js_channel_on_raise(fs->ch, &fs->work);
++	js_channel_ring(fs->ch, RING_TREE);
++	/* An old host would never say. Then the mount is empty. */
++	wait_for_completion_killable_timeout(&fs->ready, 10 * HZ);
++	return 0;
++}
++
++static int page_get_tree(struct fs_context *fc)
++{
++	return get_tree_single(fc, page_fill_super);
++}
++static const struct fs_context_operations page_context_ops = {
++	.get_tree = page_get_tree,
++};
++static int page_init_fs_context(struct fs_context *fc)
++{
++	fc->ops = &page_context_ops;
++	return 0;
++}
++
++static void page_kill_sb(struct super_block *sb)
++{
++	struct page_fs *fs = sb->s_fs_info;
++
++	if (fs && fs->ch) {
++		js_channel_on_raise(fs->ch, NULL);
++		cancel_work_sync(&fs->work);
++		js_channel_close(fs->ch);
++	}
++	kill_anon_super(sb);
++	if (fs) {
++		xa_destroy(&fs->nodes);
++		kfree(fs);
++	}
++}
++
++static struct file_system_type page_fs_type = {
++	.name = "page",
++	.init_fs_context = page_init_fs_context,
++	.kill_sb = page_kill_sb,
++};
++
++static int __init page_init(void)
++{
++	return register_filesystem(&page_fs_type);
++}
++fs_initcall(page_init);

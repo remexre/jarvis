@@ -27,6 +27,8 @@ if [ -n "$sets" ]; then
   mount -t overlay -o "lowerdir=${sets#:},upperdir=/run/usr/new,workdir=/run/usr/work" usr /usr
 fi
 
+# What the web page around the machine offers, if there is one: docs/embedding.md
+mkdir /page && mount -t page page /page 2>/dev/null || rmdir /page
 # Directories of the host, docs/host-files.md. A tag says where, and may say :ro.
 # Caching what is read is safe with our patches, which make the release end in +.
 case $(uname -r) in *+) cache=readahead ;; *) cache=none ;; esac
@@ -39,7 +41,7 @@ for t in /sys/bus/virtio/drivers/9pnet_virtio/virtio*/mount_tag; do
   mount -t 9p -o "$mode,trans=virtio,cache=${p9cache:-$cache},msize=131072" "$tag" "$dir"
 done
 
-export HOME=/root PATH=/usr/bin:/usr/sbin:/bin:/sbin TERM=${TERM:-vt100}
+export HOME=/root PATH=/usr/bin:/usr/sbin:/bin:/sbin:/page/bin TERM=${TERM:-vt100}
 cd
 echo "$(uname -srm), up $(cut -d' ' -f1 /proc/uptime)s"
 # The console that the kernel was told to use: ttyS0, or hvc0 in the page.
