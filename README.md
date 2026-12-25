@@ -32,8 +32,12 @@ JavaScript processes yet.
 
 Rust 1.82 or later, and Node 18 or later for the wasm runners.
 
+With Nix, `nix-shell` gives a shell with everything below, no rustup needed.
+There is no flake: this repository uses SHA-256 object names, and flakes in Nix
+2.36 and Lix 2.95 cannot open such a checkout. `nix develop -f shell.nix` works.
+
 ```sh
-rustup target add wasm32-unknown-unknown
+rustup target add wasm32-unknown-unknown    # not under Nix
 cargo build --release
 cargo build --release -p jarvis-wasm --target wasm32-unknown-unknown
 cargo test --release
