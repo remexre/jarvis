@@ -1,17 +1,35 @@
 #!/bin/busybox sh
 # Runs as pid 1 from the initramfs, then hands the console to a shell.
-/bin/busybox mkdir -p /proc /sys /dev /tmp /bin /sbin /usr/bin /usr/sbin
-/bin/busybox --install -s
+/bin/busybox mkdir -p /proc /sys /dev /tmp /bin /sbin /run /usr/bin /usr/sbin
+/bin/busybox --install -s /bin
 mount -t devtmpfs dev /dev
 mkdir -p /dev/pts /dev/shm
 mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t devpts pts /dev/pts
 mount -t tmpfs tmp /tmp
+mount -t tmpfs run /run
 hostname jarvis
-export HOME=/ PATH=/bin:/sbin:/usr/bin:/usr/sbin TERM=${TERM:-vt100}
+
+# Every disk is a set of files for /usr. They are mounted on top of each other, and
+# on top of that is a layer in memory, so that /usr can be written to.
+sets=
+for disk in /sys/block/vd*; do
+  [ -e "$disk" ] || continue
+  set=/run/sets/$(cat "$disk/serial")
+  mkdir -p "$set"
+  mount -t erofs -o ro "/dev/${disk##*/}" "$set" && sets=$sets:$set
+done
+if [ -n "$sets" ]; then
+  mkdir -p /run/usr/new /run/usr/work
+  mount -t overlay -o "lowerdir=${sets#:},upperdir=/run/usr/new,workdir=/run/usr/work" usr /usr
+fi
+
+export HOME=/ PATH=/usr/bin:/usr/sbin:/bin:/sbin TERM=${TERM:-vt100}
 echo "$(uname -srm), up $(cut -d' ' -f1 /proc/uptime)s"
 # setsid gives the shell a controlling terminal, so ^C works. Leaving the shell
 # powers off.
-setsid -c sh -i </dev/ttyS0 >/dev/ttyS0 2>&1
+if [ -x /usr/bin/bash ]; then SHELL=/usr/bin/bash; else SHELL=/bin/sh; fi
+export SHELL
+setsid -c $SHELL -i </dev/ttyS0 >/dev/ttyS0 2>&1
 poweroff -f
