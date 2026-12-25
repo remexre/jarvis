@@ -13,6 +13,8 @@ pub struct Machine {
     cpu: Cpu<Board>,
     /// Offset in RAM of the riscv-tests `tohost` word, if the image has one.
     tohost: Option<usize>,
+    /// The last 9P message taken.
+    message: Vec<u8>,
 }
 
 /// SAFETY for all callers below: `m` is a live handle from `jarvis_create`,
@@ -36,13 +38,14 @@ pub unsafe extern "C" fn jarvis_free(ptr: *mut u8, len: usize) {
 pub extern "C" fn jarvis_create(ram_mib: u32) -> *mut Machine {
     let ram = ram_mib.clamp(1, 2047) << 20;
     let cpu = Cpu::new(Board::new(ram), Config::default(), jarvis_core::bus::RAM_BASE);
-    Box::into_raw(Box::new(Machine { cpu, tohost: None }))
+    Box::into_raw(Box::new(Machine { cpu, tohost: None, message: vec![] }))
 }
 /// A machine about to boot Linux: OpenSBI's fw_dynamic.bin, a RISC-V Image, a
 /// cpio archive (or nothing), and UTF-8 boot arguments. Null if they do not
 /// fit in RAM or the kernel is not an Image. `js` adds a JavaScript port, which
 /// the host then has to serve. `disks` is text, with a line for each disk: its
-/// size in sectors of 512 bytes, a space, and its name.
+/// size in sectors of 512 bytes, a space, and its name. `mounts` is the same for file
+/// systems, with their tags.
 #[no_mangle]
 pub unsafe extern "C" fn jarvis_create_linux(
     ram_mib: u32,
@@ -57,10 +60,13 @@ pub unsafe extern "C" fn jarvis_create_linux(
     js: bool,
     disks: *const u8,
     disks_len: usize,
+    mounts: *const u8,
+    mounts_len: usize,
 ) -> *mut Machine {
     let bytes = |p, n| std::slice::from_raw_parts(p, n);
-    let (Ok(bootargs), Ok(disks)) =
-        (std::str::from_utf8(bytes(args, args_len)), std::str::from_utf8(bytes(disks, disks_len)))
+    let text = |p, n| std::str::from_utf8(bytes(p, n));
+    let (Ok(bootargs), Ok(disks), Ok(mounts)) =
+        (text(args, args_len), text(disks, disks_len), text(mounts, mounts_len))
     else {
         return std::ptr::null_mut();
     };
@@ -69,6 +75,7 @@ pub unsafe extern "C" fn jarvis_create_linux(
         .filter_map(|l| l.split_once(' '))
         .filter_map(|(sectors, name)| Some((name, sectors.parse().ok()?)))
         .collect();
+    let mounts: Vec<&str> = mounts.lines().collect();
     let image = Linux {
         firmware: bytes(firmware, firmware_len),
         kernel: bytes(kernel, kernel_len),
@@ -76,9 +83,10 @@ pub unsafe extern "C" fn jarvis_create_linux(
         bootargs,
         js,
         disks: &disks,
+        mounts: &mounts,
     };
     match boot::linux(ram_mib.clamp(1, 2047) << 20, Config::default(), &image) {
-        Ok(cpu) => Box::into_raw(Box::new(Machine { cpu, tohost: None })),
+        Ok(cpu) => Box::into_raw(Box::new(Machine { cpu, tohost: None, message: vec![] })),
         Err(_) => std::ptr::null_mut(),
     }
 }
@@ -233,6 +241,32 @@ pub unsafe extern "C" fn jarvis_disk_complete(
 ) {
     let m = m(h);
     m.cpu.bus.disk_complete(disk, id, std::slice::from_raw_parts(ptr, len));
+    m.cpu.update_irqs();
+}
+
+/// The guest's next message to a file system. Returns the request's number, or 0 if
+/// there is none; `at` gets the file system's number, and the message's address and
+/// length. The message is there until the next call.
+#[no_mangle]
+pub unsafe extern "C" fn jarvis_p9_request(h: *mut Machine, at: *mut u32) -> u32 {
+    let m = m(h);
+    let Some((n, r)) = m.cpu.bus.p9_request() else { return 0 };
+    m.message = r.message;
+    let words = [n as u32, m.message.as_ptr() as u32, m.message.len() as u32];
+    std::ptr::copy_nonoverlapping(words.as_ptr(), at, 3);
+    r.id
+}
+/// Answer one.
+#[no_mangle]
+pub unsafe extern "C" fn jarvis_p9_complete(
+    h: *mut Machine,
+    mount: usize,
+    id: u32,
+    ptr: *const u8,
+    len: usize,
+) {
+    let m = m(h);
+    m.cpu.bus.p9_complete(mount, id, std::slice::from_raw_parts(ptr, len));
     m.cpu.update_irqs();
 }
 

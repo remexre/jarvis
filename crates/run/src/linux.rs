@@ -9,8 +9,13 @@
 //!   --dir DIR      where the images are (target/linux)
 //!   --disk FILE    a disk image, to go with those in DIR/disks
 //!   --no-disks     without those in DIR/disks
+//!   --mount DIR[:/PATH][:ro]
+//!                  a directory of this machine, for the guest to read and write, or
+//!                  only to read. It is at PATH in the guest, or /mnt. Repeat it for
+//!                  more. See docs/host-files.md.
 
 use crate::{flush_console, ticks, SLICE};
+use jarvis_9p::{Mount, Server};
 use jarvis_core::boot::{self, Linux};
 use jarvis_core::disk::SECTOR;
 use jarvis_core::{Board, Config, Cpu};
@@ -89,6 +94,7 @@ pub fn main(mut args: impl Iterator<Item = String>) -> i32 {
     let (mut ram, mut max, mut counted, mut script) = (128, u64::MAX, false, None);
     let (mut append, mut dir) = (String::new(), "target/linux".to_string());
     let (mut disks, mut own_disks) = (vec![], true);
+    let mut mounts: Vec<Mount> = vec![];
     while let Some(a) = args.next() {
         let mut val = || args.next().unwrap_or_else(|| panic!("{a} needs a value"));
         match a.as_str() {
@@ -100,6 +106,7 @@ pub fn main(mut args: impl Iterator<Item = String>) -> i32 {
             "--dir" => dir = val(),
             "--disk" => disks.push(PathBuf::from(val())),
             "--no-disks" => own_disks = false,
+            "--mount" => mounts.push(Mount::parse(&val())),
             _ => panic!("unknown option {a}"),
         }
     }
@@ -131,6 +138,13 @@ pub fn main(mut args: impl Iterator<Item = String>) -> i32 {
     let sizes: Vec<(&str, u32)> = disks.iter().map(|(name, f)| {
         (&name[..], f.metadata().map_or(0, |m| m.len() / SECTOR as u64) as u32)
     }).collect();
+    let mut servers: Vec<Server> = mounts.iter().map(|m| {
+        Server::new(&m.dir, m.read_only).unwrap_or_else(|e| {
+            eprintln!("{}: {e}", m.dir.display());
+            std::process::exit(2);
+        })
+    }).collect();
+    let tags: Vec<&str> = mounts.iter().map(|m| &m.tag[..]).collect();
     let image = Linux {
         firmware: &firmware,
         kernel: &kernel,
@@ -138,6 +152,7 @@ pub fn main(mut args: impl Iterator<Item = String>) -> i32 {
         bootargs: bootargs.trim(),
         js: false,
         disks: &sizes,
+        mounts: &tags,
     };
     let mut cpu = boot::linux(ram << 20, Config::default(), &image).unwrap_or_else(|e| {
         eprintln!("{e}");
@@ -163,6 +178,12 @@ pub fn main(mut args: impl Iterator<Item = String>) -> i32 {
                 data.clear();
             }
             cpu.bus.disk_complete(n, r.id, &data);
+            cpu.update_irqs();
+            served = true;
+        }
+        while let Some((n, r)) = cpu.bus.p9_request() {
+            let answer = servers[n].handle(&r.message);
+            cpu.bus.p9_complete(n, r.id, &answer);
             cpu.update_irqs();
             served = true;
         }

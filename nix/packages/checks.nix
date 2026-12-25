@@ -38,8 +38,9 @@ in
   # cargo test, for all of the workspace.
   rust = rust {
     name = "check-rust";
-    crates = [ "core" "cosim" "run" "wasm" ];
+    crates = [ "9p" "core" "cosim" "run" "wasm" ];
     files = [
+      ../../crates/9p/tests
       ../../crates/core/tests
       ../../crates/cosim/sail/rv32y.json
       ../../crates/run/examples
@@ -65,6 +66,12 @@ in
   cheri = check "cheri" { files = boot; dir = "cheri"; images = cheri-images; } ''
     bash scripts/check-linux.sh cheri
     cp target/cheri/*.txt $out/
+  '';
+
+  # Directories of the host.
+  files = check "files" { files = [ ../../scripts/check-files.sh ]; dir = "cheri"; images = cheri-images; } ''
+    bash scripts/check-files.sh
+    cp target/cheri/files-*.txt $out/
   '';
 
   # JavaScript processes, under Node and in Firefox.

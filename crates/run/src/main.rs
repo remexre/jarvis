@@ -2,14 +2,16 @@
 //!
 //!   jarvis-run [--ram MIB] [--max-steps N] [--purecap] FILE...
 //!   jarvis-run linux [--ram MIB] [--max-steps N] [--counted] [--type FILE]
-//!                    [--append ARGS] [--dir DIR]
+//!                    [--append ARGS] [--dir DIR] [--mount DIR[:/PATH][:ro]]...
+//!   jarvis-run 9p DIR[:ro]
 //!
 //! The first form runs ELF images. A program ends by writing the power-off
 //! port, or the riscv-tests `tohost` word, and the exit status is nonzero
 //! unless every program reports success. `--purecap` runs a hart without
 //! Zyhybrid, which only has capability mode.
 //!
-//! The second is in linux.rs.
+//! The second is in linux.rs. The third serves a directory over 9P on its standard
+//! input and output, for web/serve.mjs.
 
 mod linux;
 
@@ -69,6 +71,17 @@ fn run(file: &str, ram: u32, max: u64, cfg: Config) -> Result<String, String> {
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("linux") {
         std::process::exit(linux::main(std::env::args().skip(2)));
+    }
+    if std::env::args().nth(1).as_deref() == Some("9p") {
+        let spec = std::env::args().nth(2).expect("DIR[:ro]");
+        let m = jarvis_9p::Mount::parse(&spec);
+        let served = jarvis_9p::Server::new(&m.dir, m.read_only)
+            .and_then(|mut s| jarvis_9p::serve(&mut s, &mut std::io::stdin().lock(), &mut std::io::stdout().lock()));
+        if let Err(e) = served {
+            eprintln!("{}: {e}", m.dir.display());
+            std::process::exit(1);
+        }
+        return;
     }
     let (mut ram, mut max, mut files) = (16, 200_000_000, vec![]);
     let mut cfg = Config::default();

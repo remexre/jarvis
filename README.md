@@ -17,12 +17,15 @@ browser or under Node, JavaScript programs run as processes.
   ABI, what we changed, and what is untested
 - [docs/js-processes.md](docs/js-processes.md): JavaScript processes: how they
   work, what a program can call, and what they cost
+- [docs/host-files.md](docs/host-files.md): directories of the host in the guest:
+  what works, and what keeps the guest inside them
 
 ## Layout
 
 | Path | What |
 |---|---|
 | `crates/core` | the hart, the v1 board and the Linux loader; no dependencies, no unsafe code |
+| `crates/9p` | serves a directory of the host to the guest; Linux only |
 | `crates/run` | runs ELF images and Linux natively |
 | `crates/wasm`, `web/` | the wasm build, a JavaScript wrapper, the page, the workers of JavaScript processes, and Node runners |
 | `crates/cosim` | lockstep comparison with the Sail model |
@@ -30,6 +33,7 @@ browser or under Node, JavaScript programs run as processes.
 | `linux/` | kernel and BusyBox configs, `/init`, and a self-test to run in the guest |
 | `linux/cheri/` | patches, config and tests for the CHERI kernel |
 | `linux/js/` | the guest's half of JavaScript processes: a driver, `/bin/js`, examples and tests |
+| `linux/files/` | fixes to the kernel's 9p client, and tests, for directories of the host |
 | `flake.nix`, `nix/` | the shell, and a [Nix package](#nix-packages) for each piece; `default.nix` and `shell.nix` are the same without flakes |
 
 ## Build and test
@@ -73,6 +77,14 @@ CHERI Linux (the first build takes about an hour, most of it LLVM):
 scripts/build-cheri.sh
 target/release/jarvis-run linux --dir target/cheri
 scripts/check-linux.sh cheri
+```
+
+To keep files between runs, give the guest a directory of yours, on `/mnt` or where
+you say, and with `:ro` only to read:
+
+```sh
+target/release/jarvis-run linux --dir target/cheri --mount ~/jarvis-home --mount ~/src:/src:ro
+scripts/check-files.sh            # tests that, on scratch directories
 ```
 
 `cargo run --release -p jarvis-run --example trace -- target/cheri
@@ -137,14 +149,14 @@ packages.
 | `cheri-rootfs` | those, with the tests and examples, as an initramfs | `linux/{cheri,js}/` |
 | `cheri-images` | firmware, kernel and initramfs, for `--dir` | |
 | `linux-firmware`, `linux-kernel`, `linux-sysroot`, `linux-busybox`, `linux-rootfs`, `linux-images` | the same for the stock kernel, with nixpkgs' clang | |
-| `jarvis-run`, `jarvis-wasm`, `jarvis-cosim` | the native runner, the wasm module, the comparison with Sail | `crates/core` and their own crate |
+| `jarvis-run`, `jarvis-wasm`, `jarvis-cosim` | the native runner, the wasm module, the comparison with Sail | `crates/core` and their own crate; `crates/9p` for the first |
 | `jarvis-web` | the page and its server | `web/`, `jarvis-wasm`, `cheri-images` |
 | `guest-programs` | the bare-metal programs | `guest/` |
 | `sail-stock`, `sail-profile`, `sail-purecap` | the Sail models. Slow: ten minutes each, x86-64 only | `crates/cosim/sail/` |
 
 The checks are `rust` (`cargo test`), `guest`, `linux` and `cheri` (each kernel
 booted natively and in wasm, by `scripts/check-linux.sh`), `js` and `js-firefox`
-(`scripts/check-js.sh`), and `sail` (5000 random programs in lockstep).
+(`scripts/check-js.sh`), `files` (`scripts/check-files.sh`), and `sail` (5000 random programs in lockstep).
 
 In CI:
 
@@ -173,6 +185,8 @@ are not compared: change both.
 | `0x1000_0000` | 16550A serial port, PLIC source 10; byte access only |
 | `0x1001_0000` | power off, with an exit code; reads as all ones |
 | `0x1002_0000` | JavaScript port, PLIC source 11, if the host has one; word access only |
+| `0x1003_0000` | up to 8 virtio disks, 4 KiB each, PLIC sources 16 to 23 |
+| `0x1004_0000` | up to 8 virtio 9P devices, for directories of the host, PLIC sources 24 to 31 |
 | `0x8000_0000` | RAM, and the reset pc |
 
 `crates/core/src/fdt.rs` writes the device tree. `mtime` runs at 10 MHz, and
