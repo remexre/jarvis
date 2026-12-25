@@ -150,6 +150,13 @@ function iterate(v) {
   return typeof v.next === "function" ? v : undefined;
 }
 
+/** Ends an iterator when the signal says so, also if that was a while ago. */
+function endWith(signal, items) {
+  const end = () => void Promise.resolve(items.return?.()).catch(() => {});
+  if (signal.aborted) end();
+  else signal.addEventListener("abort", end);
+}
+
 /** Items for one reader, until it is gone. */
 class Queue {
   #items = [];
@@ -241,7 +248,7 @@ class Stream extends Open {
       await this.entry.settled;
       const v = this.offer.object ? this.server.ticket(this) : await this.offer.get(this.context);
       this.#items = iterate(v) ?? [v].values();
-      this.context.signal.addEventListener("abort", () => void Promise.resolve(this.#items.return?.()).catch(() => {}));
+      endWith(this.context.signal, this.#items);
     }
     while (!this.#rest?.length) {
       const { done, value } = await this.#items.next();
@@ -256,6 +263,7 @@ class Stream extends Open {
   write(data) {
     if (this.offer.set) {
       this.#parts.push(data);
+      this.#current = false;
       if (!this.offer.eager) return this.reply("write", data.length);
       return void this.#set().then(
         () => this.reply("write", data.length),
@@ -280,7 +288,9 @@ class Stream extends Open {
     this.#current = true;
     const done = this.entry.settled.then(async () => {
       if (this.how & P.HOW_APPEND && this.offer.get && !this.#before) {
-        const v = await this.offer.get(this.context);
+        let v = await this.offer.get(this.context);
+        if (typeof Blob !== "undefined" && v instanceof Blob) v = await v.arrayBuffer();
+        // Of a file that goes on, there is no old text.
         this.#before = iterate(v) ? new Uint8Array() : bytesOf(v);
       }
       const bytes = join([this.#before ?? new Uint8Array(), ...this.#parts]);
@@ -390,7 +400,7 @@ class Call extends Open {
       } else {
         const v = await this.offer.call(...argv.slice(1));
         const items = iterate(v) ?? [v].values();
-        signal.addEventListener("abort", () => void Promise.resolve(items.return?.()).catch(() => {}));
+        endWith(signal, items);
         for (let i; !(i = await items.next()).done; ) await stdout.write(line(i.value));
       }
     } catch (e) {
