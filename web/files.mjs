@@ -20,7 +20,7 @@ class Files {
       else c.fail(Object.assign(new Error(data.error), { name: data.name ?? "Error" }));
     };
     this.#worker.onerror = (e) => {
-      this.#failed = new Error(e.message ?? "the worker did not load");
+      this.#failed = new Error(e.message ?? "their worker did not load");
       for (const c of this.#calls.values()) c.fail(this.#failed);
       this.#calls.clear();
     };
@@ -77,6 +77,7 @@ export async function browserFiles({ path = "/home", name = "home", wait = 2000 
     await files.call("browser", { name, wait });
   } catch (e) {
     files.end();
+    if (e.name === "SecurityError") throw new Error("this browser does not let pages keep files here. Some do not in private windows");
     throw e;
   }
   return files;

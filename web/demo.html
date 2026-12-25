@@ -66,7 +66,7 @@
 </main>
 
 <script type="module">
-  import { boot, command, events, object, value } from "./embed.mjs";
+  import { boot, command, events, isolate, object, value } from "./embed.mjs";
   import { Terminal } from "./term.mjs";
   const $ = (id) => document.getElementById(id);
 
@@ -129,6 +129,12 @@
       })),
     },
   };
+
+  // For a host that does not send the headers for shared memory.
+  await isolate().catch((e) => {
+    $("status").textContent = e.message;
+    throw e;
+  });
 
   const paint = () => document.documentElement.style.setProperty("--hue", $("hue").value);
   $("hue").addEventListener("input", paint);

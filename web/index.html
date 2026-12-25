@@ -9,14 +9,16 @@
 </style>
 <div id="status">loading</div>
 <div id="screen"></div>
-<script type="module">
-  import { boot } from "./embed.mjs";
+<!-- The page has to say something too if a script does not load. -->
+<script type="module" onerror="document.getElementById('status').textContent = 'Error: the scripts did not load. They have to come from a web server, as JavaScript.'">
+  import { boot, isolate } from "./embed.mjs";
   import { pageFiles } from "./files-panel.mjs";
   import { serverMounts } from "./mount.mjs";
   import { Terminal } from "./term.mjs";
 
   const status = (s) => (document.getElementById("status").textContent = s);
   try {
+    await isolate();
     const query = new URLSearchParams(location.search);
     const mounts = await serverMounts("mounts.json");
     // docs/browser-files.md. With ?home=none, nothing is kept.

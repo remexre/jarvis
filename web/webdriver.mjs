@@ -1,6 +1,8 @@
 // Serves the page and opens it in a real browser, for tests, by WebDriver. Needs
 // geckodriver on PATH, and Firefox where it looks for it, or in $FIREFOX. Or, if
 // $CHROMIUM says where one is, chromedriver on PATH. $CHROMIUM_FLAGS are more for it.
+// With $SITE, a directory from scripts/build-static.mjs, the page comes from there and
+// a server that knows nothing of it, web/static-server.mjs.
 import { spawn } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 
@@ -36,6 +38,7 @@ export class Browser {
 
   /**
    * @param {object} o
+   * @param {string} [o.dir] the images. Without them, nothing is served
    * @param {string[]} [o.mounts] directories, as for web/serve.mjs
    * @param {object} [o.prefs] for Firefox
    * @param {string[]} [o.args] for Chromium
@@ -43,10 +46,14 @@ export class Browser {
    */
   static async launch({ dir, terminal = "target/terminal", mounts = [], prefs = {}, args = [], headless = true }) {
     const b = new Browser();
-    const server = new URL("serve.mjs", import.meta.url).pathname;
-    const [, url] = await start("node", [server, "--port", "0", "--dir", dir, "--terminal", terminal, ...mounts.flatMap((m) => ["--mount", m])], /(http:\S+)\//);
-    b.#url = url.replace("localhost", "127.0.0.1");
-    const { CHROMIUM, CHROMIUM_FLAGS, FIREFOX } = process.env;
+    const { CHROMIUM, CHROMIUM_FLAGS, FIREFOX, SITE } = process.env;
+    const here = (f) => new URL(f, import.meta.url).pathname;
+    if (dir) {
+      const server = SITE ? [here("static-server.mjs"), SITE, JSON.stringify({ at: "/some/where/" })]
+        : [here("serve.mjs"), "--port", "0", "--dir", dir, "--terminal", terminal, ...mounts.flatMap((m) => ["--mount", m])];
+      const [, url] = await start("node", server, /(http:\S+)\//);
+      b.#url = url.replace("localhost", "127.0.0.1");
+    }
     const [program, options] = CHROMIUM ? ["chromedriver", [`--port=${b.#port}`, "--log-level=OFF"]] : ["geckodriver", ["--port", String(b.#port), "--log", "fatal"]];
     const driver = spawn(program, options, { stdio: ["ignore", "ignore", "inherit"] });
     driver.on("error", () => {}); // said below
@@ -74,8 +81,11 @@ export class Browser {
     return this.#wd("POST", `${this.#session}/actions`, { actions: [{ id: source.type, ...source }] });
   }
 
-  open(path) {
-    return this.#wd("POST", `${this.#session}/url`, { url: path.startsWith("/") ? this.#url + path : path });
+  async open(path) {
+    const ours = path.startsWith("/");
+    await this.#wd("POST", `${this.#session}/url`, { url: ours ? this.#url + path : path });
+    // The first visit to a plain server loads the page again: web/isolate.mjs.
+    while (ours && process.env.SITE && !(await this.js("return crossOriginIsolated").catch(() => false))) await new Promise((r) => setTimeout(r, 20));
   }
   /** Runs the body of a function in the page. It may return a promise. */
   js(script, ...args) {

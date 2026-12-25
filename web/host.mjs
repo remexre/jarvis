@@ -1,6 +1,6 @@
 // Starts a machine and the workers of its JavaScript processes. Works in a page
 // and in Node. The page has to be cross-origin isolated: web/serve.mjs sends the
-// headers for that.
+// headers for that, and web/isolate.mjs does without.
 import { ioError } from "./mount.mjs";
 import * as P from "./protocol.mjs";
 import { PageServer } from "./page.mjs";
@@ -60,7 +60,7 @@ export class Machine {
         else if (m.type === "mount") this.#request(mounts, m);
         else if (m.type === "stopped") done(m);
       },
-      (error) => done({ error: String(error?.stack ?? error) }),
+      (error) => done({ error: String(error) }),
     );
     this.#worker.postMessage({ type: "boot", wasm, images, ramMiB, console: size, disks: disks.map(({ name, size }) => ({ name, size })), mounts: mounts.map((m) => m.tag), sab: this.#control, args: `${BOOTARGS} now=${Math.floor(Date.now() / 1000)} ${args}`.trim() });
     this.#spare = this.#proc();

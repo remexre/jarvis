@@ -4,6 +4,7 @@ import { Machine } from "./host.mjs";
 
 export { Machine };
 export { browserFiles, canPickFolders, discardBrowserFiles, PickedFolders } from "./files.mjs";
+export { isolate } from "./isolate.mjs";
 export { command, events, feed, file, object, value } from "./page.mjs";
 
 /**
@@ -19,7 +20,7 @@ export { command, events, feed, file, object, value } from "./page.mjs";
  */
 export async function boot({ images = "images", terminal, onConsole, disks, ...rest } = {}) {
   if (!globalThis.crossOriginIsolated)
-    throw new Error("jarvis needs shared memory, so its page has to be cross-origin isolated: see docs/embedding.md");
+    throw new Error("jarvis needs shared memory, so its page has to be cross-origin isolated: have the server send two headers, or call isolate() first. See docs/embedding.md");
   const base = new URL(`${images}`.replace(/\/?$/, "/"), document.baseURI);
   const get = async (name) => {
     const r = await fetch(new URL(name, base));

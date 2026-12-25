@@ -16,7 +16,8 @@ export function startWorker(url, on, fail) {
     w.onmessage = (e) => on(e.data);
     w.onerror = (e) => {
       e.preventDefault?.();
-      fail(new Error(e.message ?? "the worker did not load"));
+      // No message means that it never ran.
+      fail(new Error(e.message ?? `${url} did not load. Does it come as JavaScript, and with the same Cross-Origin-Embedder-Policy as the page?`));
     };
   }
   return w;
