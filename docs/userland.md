@@ -50,8 +50,8 @@ kept, as `/home` is.
   network. That was tried, with `curl`, TLS and `ss`, and makes the kernel 0.3 MB larger to
   fetch, of 2.1 MB. It is not turned on.
 - **curl** 8.18.0, with TLS by [Mbed TLS][mbedtls] 3.6.5, the smallest of the usual libraries, and
-  Mozilla's certificates in `/usr/share/ssl/cert.pem`, 0.2 MB. Without a network it reads `file://`, and
-  talks to Unix sockets (`--unix-socket`).
+  Mozilla's certificates in `/usr/share/ssl/cert.pem`, 0.2 MB. Without a network it reads
+  `file://`, and talks to Unix sockets (`--unix-socket`).
 - **SQLite** 3.46.1: the shell `sqlite3`, with everything that is optional but ICU, and
   `sqlite3.h` and `libsqlite3.a` for your own programs (`cc x.c -lsqlite3`). **Not with a
   write-ahead log** where files are from outside, which is `/home` in the page and directories
@@ -96,7 +96,7 @@ it, so `scripts/split-disks.mjs` cuts the images into pieces of 1 MiB, packed, a
 named by their contents. The page fetches a piece when the guest reads from it, and
 the next one ahead of time. The browser caches them for good, since a piece never
 changes. A visitor who does not compile, and who starts none of the tools, fetches only
-the table of files of each, 0.5 MB. The first `cc` fetches most of the compiler, about
+the table of files of each, 1.3 MB. The first `cc` fetches most of the compiler, about
 40 MB.
 
 `/init` puts each disk on `/run/sets/NAME`, and all of them, one over the other, on
@@ -197,9 +197,11 @@ The guest's clang is as much work to build as the one that builds it.
 
 ## Not there
 
-- No translations or time zones, and no manual pages for C (sections 2 and 3), clang or gdb. The clock is in UTC.
-- No network, so `curl` cannot fetch anything, and git only knows repositories in this machine. `git clone`, `fetch` and `push`
-  work between directories. The programs of git that need Perl are left out (`send-email`,
-  `svn` and so on), and so are the example hooks that it copies to each new repository.
+- No translations or time zones, and no manual pages for C (sections 2 and 3), clang or gdb.
+  The clock is in UTC.
+- No network, so `curl` cannot fetch anything, and git only knows repositories in this machine.
+  `git clone`, `fetch` and `push` work between directories. The programs of git that need Perl
+  are left out (`send-email`, `svn` and so on), and so are the example hooks that it copies to
+  each new repository.
 - No Python, Lua or others in vim, and no clipboard but the terminal's.
 - `cc -shared`, and anything that loads code at run time.

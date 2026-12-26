@@ -95,27 +95,27 @@ importScripts("jarvis/isolate-worker.js");
 
 ## Size, and what hosts allow
 
-252 files, 67.1 MB, on December 25, 2026. 43 MB of that is the compiler's disk, and 14 MB the
-one with vim, tmux and git. The largest file is the kernel, 2.1 MB. Up to the first prompt in
-Firefox 162, a visit takes
+325 files, 95.7 MB, on December 26, 2026. 44 MB of that is the compiler's disk, and 33 MB the
+one with vim, tmux, git and the smaller programs. The largest file is the kernel, 2.1 MB. Up to
+the first prompt in Firefox 162, a visit takes
 
 | | Fetched | From this computer | At 20 Mbit/s |
 |---|---|---|---|
-| As it is | 8.4 MB | 1.9 s | 4.8 s |
-| Without zstd | 26.4 MB | 1.7 s | 12.1 s |
+| As it is | 10.0 MB | 2.0 s | 6.1 s |
+| Without zstd | 29.0 MB | 2.2 s | 13.6 s |
 
 The first program that somebody compiles fetches another 40 MB.
 
-Of the 8.4 MB, 4.8 MB are the disk of programs, all of which is read on the way to the prompt.
-What is packed is 3.0 MB in place of 21.1 MB. With gzip, which browsers can unpack
-themselves, it would be 3.9 MB.
+Of the 10.0 MB, 4.9 MB are from the disk with bash and doas, and 1.3 MB the beginnings of the
+other disks, where their tables of files are. What is packed is 3.2 MB in place of 22.3 MB.
+With gzip, which browsers can unpack themselves, it would be 4.1 MB.
 
 No browser lets a page use its own zstd yet, so `web/fzstd.mjs` does it: fzstd, 26 KB of
 JavaScript that is fetched only if something is packed. It takes a tenth of a second or two.
 
 | | Limits, as their documentation has them |
 |---|---|
-| GitHub Pages | 1 GB for a site, 100 MiB for a file in git, and a soft limit of 100 GB of traffic a month, which is about 12,000 first visits |
+| GitHub Pages | 1 GB for a site, 100 MiB for a file in git, and a soft limit of 100 GB of traffic a month, which is about 10,000 first visits |
 | Cloudflare Pages | 25 MiB for a file, and 20,000 files in the free plan |
 
 On GitHub Pages, all of a user's projects are one site to the browser, `NAME.github.io`. So
