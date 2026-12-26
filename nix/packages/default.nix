@@ -140,6 +140,7 @@ let
       programs = {
         busybox = "${cheri-busybox}/busybox";
         js = js-stub;
+        malloctest = cheri-program ../../linux/cheri/malloctest.c;
         page = cheri-program ../../linux/js/page.c;
         abitest = cheri-program ../../linux/cheri/abitest.c;
         filetest = cheri-program ../../linux/files/filetest.c;

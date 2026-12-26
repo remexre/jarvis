@@ -1,2 +1,3 @@
 file /bin/abitest ${OUT}/abitest 0755 0 0
+file /bin/malloctest ${OUT}/malloctest 0755 0 0
 file /bin/layout ${OUT}/layout 0755 0 0
