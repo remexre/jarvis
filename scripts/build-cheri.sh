@@ -10,7 +10,7 @@
 #                                  and /page, linux/js/hvc.patch, a cheaper console,
 #                                  linux/files/linux.patch, fixes for 9p, and
 #                                  linux/gdb/linux.patch, for debuggers
-#   target/cheri/rootfs.cpio       BusyBox, linux/cheri/abitest.c, linux/selftest.c and
+#   target/cheri/rootfs.cpio       BusyBox, linux/cheri/{abitest,malloctest}.c, linux/selftest.c and
 #                                  linux/js and linux/files, on musl + linux/cheri/musl.patch
 #
 # Sources are pinned commits of the CHERI Alliance's trees, fetched with git;
@@ -184,7 +184,7 @@ rootfs() {
   quiet rootfs "${mk[@]}" -j"$jobs" busybox
   cp "$OUT/bb/busybox" "$OUT/"
   local p
-  for p in linux/selftest.c linux/cheri/{abitest,layout}.c linux/js/{js,page,replay,bench}.c linux/files/filetest.c; do
+  for p in linux/selftest.c linux/cheri/{abitest,malloctest,layout}.c linux/js/{js,page,replay,bench}.c linux/files/filetest.c; do
     quiet rootfs "$OUT/sysroot/cc" -O2 -Wall -Wno-cheri-capability-misuse -o "$OUT/$(basename "$p" .c)" "$p"
   done
   cc -O2 -o "$OUT/gen_init_cpio" "$src/linux/usr/gen_init_cpio.c"

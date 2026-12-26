@@ -18,6 +18,8 @@ browser or under Node, JavaScript programs run as processes.
   ABI, what we changed, and what is untested
 - [docs/userland.md](docs/userland.md): bash, vim, git and a compiler in the guest,
   on disks that are read as they are needed
+- [docs/malloc.md](docs/malloc.md): the guest's `malloc()`: how it works, what it
+  promises, and how fast it is
 - [docs/debugging.md](docs/debugging.md): gdb in the guest: how to use it, how it shows
   capabilities, and what a debugger may write
 - [docs/js-processes.md](docs/js-processes.md): JavaScript processes: how they
@@ -118,6 +120,10 @@ scripts/check-files.sh home       # what the browser keeps
 `cargo run --release -p jarvis-run --example trace -- target/cheri
 target/cheri/kernel/System.map 100000000` boots it and reports the first fault it
 does not expect, with the capability registers and the last jumps.
+
+`cargo run --release -p jarvis-run --example profile -- target/cheri SCRIPT --elf PROGRAM`
+types the lines of SCRIPT, and says how many instructions each took and in which functions
+they were. PROGRAM is one that still has its symbols.
 
 JavaScript processes, once CHERI Linux and the wasm module are built:
 

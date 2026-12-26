@@ -1,3 +1,16 @@
+diff --git a/Makefile b/Makefile
+index b7569bcc8f30379a2fe431fd37eaa7f894a00064..ebba953cb47d85706dcab55c17ae3fcb6590f96c 100644
+--- a/Makefile
++++ b/Makefile
+@@ -18,7 +18,7 @@ sharedir = $(prefix)/share
+ libdir = $(prefix)/lib
+ syslibdir = /lib
+ 
+-MALLOC_DIR = mallocng
++MALLOC_DIR = capslab
+ SRC_DIRS = $(addprefix $(srcdir)/,src/* src/malloc/$(MALLOC_DIR) crt ldso $(COMPAT_SRC_DIRS))
+ BASE_GLOBS = $(addsuffix /*.[cS],$(SRC_DIRS))
+ ARCH_GLOBS = $(addsuffix /$(ARCH)/*.[csS],$(SRC_DIRS))
 diff --git a/arch/riscv32/atomic_arch.h b/arch/riscv32/atomic_arch.h
 index 4d418f631503e26a73564c36cc46d14315cc0865..157dc0d4912bcfd13fea9191a315e53525023241 100644
 --- a/arch/riscv32/atomic_arch.h
@@ -371,9 +384,27 @@ index 70d2773fba278ca65ff71103f72cb887caba0e37..b7cde3d5666bc902cf7916b26db6c5a3
  #define VDSO_USEFUL
  #define VDSO_CGT_SYM "__vdso_clock_gettime"
 diff --git a/configure b/configure
-index 56cd5c9a2177fe1cc592d7872bd02f43418bf995..fb1be2ae7a964c6c64521978fb2e7a6bd1152264 100755
+index 56cd5c9a2177fe1cc592d7872bd02f43418bf995..36e0dc8b837165fbe6bb6e91b68bac0f8d366680 100755
 --- a/configure
 +++ b/configure
+@@ -39,7 +39,7 @@ Optional features:
+   --enable-caprelocs      enable caprelocs for static linking
+ 
+ Optional packages:
+-  --with-malloc=...       choose malloc implementation [mallocng]
++  --with-malloc=...       choose malloc implementation [capslab]
+ 
+ Some influential environment variables:
+   CC                      C compiler command [detected]
+@@ -165,7 +165,7 @@ static=yes
+ wrapper=auto
+ gcc_wrapper=no
+ clang_wrapper=no
+-malloc_dir=mallocng
++malloc_dir=capslab
+ enable_builtins=yes
+ 
+ for arg ; do
 @@ -518,7 +518,7 @@ fi
  #
  if test "$enable_builtins" = yes ; then
@@ -610,6 +641,718 @@ index af70504355ea4de4595734deb7a10de86fb18807..e5b4e50aec0ef23123303d017c44d98b
  
  /* R_RISCV_CHERI_RELATIVE generated with --local-caprelocs=elf */
  static inline void
+diff --git a/src/malloc/capslab/capslab.h b/src/malloc/capslab/capslab.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..8d03488330dafc5a5bff4903342ef9fb2823c42c
+--- /dev/null
++++ b/src/malloc/capslab/capslab.h
+@@ -0,0 +1,112 @@
++#ifndef CAPSLAB_H
++#define CAPSLAB_H
++
++/*
++ * An allocator for purecap programs, for 32-bit addresses. What it is made for is few
++ * instructions, exact bounds, and no wide pointers where a program could find them.
++ *
++ * - Memory comes in spans of whole pages. A span is a slab, of slots of one size, or one
++ *   block. Larger blocks are mappings of their own.
++ * - Nothing of the allocator's is in the memory it hands out, freed or not. A program that
++ *   writes to what it has freed can spoil what another part of it keeps there now, but
++ *   not the allocator.
++ * - map[] has the span of every page. free() needs that, since the pointer it gets reaches
++ *   no further than the block.
++ * - Each slot has a word on the side. While the slot is in use, that is the upper half of
++ *   the pointer that malloc() returned: bounds and permissions. free() and realloc() take
++ *   that very pointer and no other. It is something else once the slot is free, so the
++ *   same comparison finds blocks that are freed twice.
++ * - The words of free slots link them in a queue, oldest first. So a slot rests for as
++ *   long as there are others.
++ */
++
++#define _GNU_SOURCE
++#include <errno.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/mman.h>
++#include "atomic.h"
++#include "cheri_helpers.h"
++#include "dynlink.h"
++#include "libc.h"
++#include "lock.h"
++#include "fork_impl.h"
++
++#define mmap __mmap
++#define munmap __munmap
++#define madvise __madvise
++#define mremap __mremap
++
++#define PAGE_SHIFT 12
++#define PAGE (1u << PAGE_SHIFT)
++
++/* Slots of 16 to 128 bytes in steps of 16, then four sizes to each doubling. */
++#define SMALL_MAX 4096
++#define CLASSES 28
++/* More than this has a mapping of its own. */
++#define LARGE_MIN (128u << 10)
++#define ARENA (1u << 20)
++/* Free memory to keep, in pages: this much, or a share of what is in use. */
++#define KEEP 256
++#define KEEP_SHARE 4
++
++/* What Span.class says of spans that are not slabs. */
++enum { BLOCK = CLASSES, FREE, LARGE, UNUSED };
++
++/*
++ * The word of a slot that is free: the next in the queue, or END, with the upper bits all
++ * ones. Some of those are reserved, and zero in any capability with a tag.
++ */
++#define END (-1)
++#define FREE_WORD(next) ((uint32_t)(next) | 0xffff0000u)
++
++struct arena {
++	struct arena *next;
++	char *vm;            /* all of it, with the right to change the mapping */
++	uint32_t fresh;      /* pages from here on were never used */
++	uint32_t pages;
++};
++
++struct span {
++	uint32_t base;       /* the address of the first slot */
++	uint32_t inv;        /* 2^32 / size, rounded up, or 0 if there is only one slot */
++	uint32_t size;       /* of a slot */
++	int16_t head, tail;  /* the queue of free slots; head is END if there are none */
++	uint16_t used;       /* slots in use */
++	uint16_t ready;      /* the first slots, which have been in the queue */
++	uint16_t slots;      /* all */
++	uint8_t class;
++	uint8_t zero;        /* the memory was never used, as far as we know */
++	char *mem;           /* the slots, as programs may use them */
++	struct span *next, *prev; /* in a ring: slabs with free slots, or free runs */
++	struct arena *arena;
++	char *vm;            /* LARGE: the whole mapping, and its size */
++	uint32_t pages;
++	uint32_t word[];
++};
++
++struct state {
++	struct span *active[CLASSES]; /* rings; what malloc() takes from is first */
++	struct span **map;
++	struct span *spare[CLASSES + 1]; /* unused struct spans, by the words they have */
++	char *meta, *meta_end;
++	struct arena *arenas;
++	/* Runs of free pages: rings, by length, and the last one has all longer ones. */
++	struct span *runs[32];
++	uint32_t run_bits;
++	uint32_t dirty;      /* pages in runs, but for those known to be zero */
++	uint32_t busy;       /* pages in spans */
++};
++
++#define ctx __malloc_ctx
++extern hidden struct state ctx;
++extern hidden volatile int __malloc_lock[1];
++
++#define MT (libc.need_locks)
++
++
++static inline uint32_t addr_of(const void *p) { return __builtin_cheri_address_get(p); }
++static inline uint32_t high_of(const void *p) { return __builtin_cheri_high_get(p); }
++
++#endif
+diff --git a/src/malloc/capslab/donate.c b/src/malloc/capslab/donate.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..0e11ebf3411d0bc7c1bf88f35a2e08092734a811
+--- /dev/null
++++ b/src/malloc/capslab/donate.c
+@@ -0,0 +1,6 @@
++#include "capslab.h"
++
++/* The dynamic linker's leftovers, a few KiB, are not worth the trouble. */
++void __malloc_donate(char *start, char *end)
++{
++}
+diff --git a/src/malloc/capslab/malloc.c b/src/malloc/capslab/malloc.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..cf94facefa2d00f879212fcd5b434ab13b44a45c
+--- /dev/null
++++ b/src/malloc/capslab/malloc.c
+@@ -0,0 +1,576 @@
++#include "capslab.h"
++
++struct state ctx;
++volatile int __malloc_lock[1];
++
++static const uint16_t size_of[CLASSES] = {
++	16, 32, 48, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512,
++	640, 768, 896, 1024, 1280, 1536, 1792, 2048, 2560, 3072, 3584, 4096,
++};
++#define X2(c) c, c
++#define X4(c) X2(c), X2(c)
++#define X8(c) X4(c), X4(c)
++#define X16(c) X8(c), X8(c)
++#define X32(c) X16(c), X16(c)
++/* By the size, rounded up, in units of 16 bytes. */
++static const uint8_t class_of[SMALL_MAX / 16 + 1] = {
++	0, 0, 1, 2, 3, 4, 5, 6, 7, X2(8), X2(9), X2(10), X2(11), X4(12), X4(13), X4(14), X4(15),
++	X8(16), X8(17), X8(18), X8(19), X16(20), X16(21), X16(22), X16(23),
++	X32(24), X32(25), X32(26), X32(27),
++};
++#define CLASS(n) class_of[((n) + 15) / 16]
++
++static inline int slab_pages(int c)
++{
++	return c < 8 ? 1 : c < 16 ? 2 : c < 20 ? 4 : 8;
++}
++
++#define likely(x) __builtin_expect(!!(x), 1)
++#define unlikely(x) __builtin_expect(!!(x), 0)
++#define noinline __attribute__((__noinline__))
++#define inlined inline __attribute__((__always_inline__))
++
++static inlined void lock(void)
++{
++	if (MT) LOCK(__malloc_lock);
++}
++static inlined void unlock(void)
++{
++	UNLOCK(__malloc_lock);
++}
++void __malloc_atfork(int who)
++{
++	if (who < 0) lock();
++	else if (who > 0) __malloc_lock[0] = 0;
++	else unlock();
++}
++
++/* What a program gets: no right to run it or to change the mapping. */
++static inline char *user(char *p)
++{
++	return __builtin_cheri_perms_and(p, READ_CAP_PERMS | WRITE_CAP_PERMS);
++}
++/* To the length of a capability. */
++static inline size_t round_up(size_t n)
++{
++	return __builtin_cheri_round_representable_length(n);
++}
++static inline struct span **map_at(uint32_t addr)
++{
++	return &ctx.map[addr >> PAGE_SHIFT];
++}
++
++/* Rings. */
++static void insert(struct span **ring, struct span *s)
++{
++	struct span *head = *ring;
++	if (head) {
++		s->next = head;
++		s->prev = head->prev;
++		head->prev->next = s;
++		head->prev = s;
++	} else {
++		*ring = s->next = s->prev = s;
++	}
++}
++static void drop(struct span **ring, struct span *s)
++{
++	if (s->next == s) {
++		*ring = 0;
++	} else {
++		s->prev->next = s->next;
++		s->next->prev = s->prev;
++		if (*ring == s) *ring = s->next;
++	}
++	s->next = s->prev = 0;
++}
++
++/* A struct span with room for the words of a class, or for one. */
++static struct span *new_span(int kind)
++{
++	struct span *s = ctx.spare[kind];
++	if (s) {
++		ctx.spare[kind] = s->next;
++		s->next = 0;
++		return s;
++	}
++	unsigned words = kind < CLASSES ? slab_pages(kind) * PAGE / size_of[kind] : 1;
++	size_t len = (sizeof *s + words * sizeof *s->word + 15) & -16;
++	if (len > ctx.meta_end - ctx.meta) {
++		if (!ctx.map) {
++			void *m = mmap(0, (1u << (32 - PAGE_SHIFT)) * sizeof *ctx.map,
++				PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON|MAP_NORESERVE, -1, 0);
++			if (m == MAP_FAILED) return 0;
++			ctx.map = m;
++		}
++		char *m = mmap(0, 16 * PAGE, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0);
++		if (m == MAP_FAILED) return 0;
++		ctx.meta = m;
++		ctx.meta_end = m + 16 * PAGE;
++	}
++	s = __builtin_cheri_bounds_set_exact(ctx.meta, len);
++	ctx.meta += len;
++	return s;
++}
++static void free_span(struct span *s, int kind)
++{
++	s->class = UNUSED;
++	s->next = ctx.spare[kind];
++	ctx.spare[kind] = s;
++}
++
++/* Runs of free pages. */
++static inline int run_list(uint32_t pages)
++{
++	return pages < 32 ? pages - 1 : 31;
++}
++static void list_run(struct span *r)
++{
++	int i = run_list(r->pages);
++	insert(&ctx.runs[i], r);
++	ctx.run_bits |= 1u << i;
++	*map_at(r->base) = *map_at(r->base + (r->pages - 1) * PAGE) = r;
++}
++static void unlist_run(struct span *r)
++{
++	int i = run_list(r->pages);
++	drop(&ctx.runs[i], r);
++	if (!ctx.runs[i]) ctx.run_bits &= ~(1u << i);
++}
++
++/* Give the memory back, but keep the addresses. */
++static noinline void purge(void)
++{
++	int e = errno;
++	for (int i = 0; i < 32; i++) {
++		struct span *r = ctx.runs[i];
++		if (r) do {
++			if (!r->zero && !madvise(r->arena->vm + (r->base - addr_of(r->arena->vm)),
++					r->pages * PAGE, MADV_DONTNEED)) {
++				r->zero = 1;
++				ctx.dirty -= r->pages;
++			}
++			r = r->next;
++		} while (r != ctx.runs[i]);
++	}
++	errno = e;
++}
++
++/* If the entry in the map is out of date, what it says will not fit. */
++static struct span *run_at(uint32_t page, struct arena *a)
++{
++	struct span *r = page - addr_of(a->vm) < a->pages * PAGE ? *map_at(page) : 0;
++	return r && r->class == FREE && r->arena == a && page - r->base < r->pages * PAGE ? r : 0;
++}
++
++/* `s`, if any, is a struct span with one word to use for this. */
++static void put_pages(struct span *s, struct arena *a, uint32_t base, uint32_t pages, int zero)
++{
++	struct span *before = run_at(base - PAGE, a), *after = run_at(base + pages * PAGE, a);
++	if (!zero) ctx.dirty += pages;
++	if (before) {
++		unlist_run(before);
++		if (before->zero != zero) ctx.dirty += zero ? pages : before->pages;
++		zero &= before->zero;
++		base = before->base;
++		pages += before->pages;
++		if (s) free_span(s, CLASSES);
++		s = before;
++	}
++	if (after) {
++		unlist_run(after);
++		if (after->zero != zero) ctx.dirty += zero ? pages : after->pages;
++		zero &= after->zero;
++		pages += after->pages;
++		if (s) free_span(after, CLASSES);
++		else s = after;
++	}
++	/* Without the memory for a struct span, the pages are lost. */
++	if (!s && !(s = new_span(CLASSES))) {
++		if (!zero) ctx.dirty -= pages;
++		return;
++	}
++	s->class = FREE;
++	s->base = base;
++	s->inv = 0;
++	s->size = 0;
++	s->word[0] = FREE_WORD(END);
++	s->arena = a;
++	s->pages = pages;
++	s->zero = zero;
++	list_run(s);
++	if (ctx.dirty > KEEP && ctx.dirty > ctx.busy / KEEP_SHARE) purge();
++}
++
++/* Pages from an arena, at a multiple of `align` pages. Puts them into `s`. */
++static int take_pages(struct span *s, uint32_t pages, uint32_t align)
++{
++	uint32_t base, mask = align * PAGE - 1;
++	struct span *r = 0, *q;
++	struct arena *a;
++	for (uint32_t bits = ctx.run_bits & (-1u << run_list(pages)); bits && !r; bits &= bits - 1) {
++		int i = a_ctz_32(bits);
++		q = ctx.runs[i];
++		if (i < 31 && align == 1) {
++			r = q;
++			break;
++		}
++		do {
++			uint32_t skip = (-q->base & mask) / PAGE;
++			if (skip < q->pages && q->pages - skip >= pages && (!r || q->pages < r->pages)) r = q;
++			q = q->next;
++		} while (q != ctx.runs[i]);
++	}
++	if (r) {
++		uint32_t start = r->base, all = r->pages, skip = (-start & mask) / PAGE;
++		uint32_t rest = all - skip - pages;
++		a = r->arena;
++		base = start + skip * PAGE;
++		unlist_run(r);
++		s->zero = r->zero;
++		if (!r->zero) ctx.dirty -= pages;
++		if (skip) {
++			r->pages = skip;
++			list_run(r);
++			if (rest) {
++				if (!r->zero) ctx.dirty -= rest;
++				put_pages(0, a, base + pages * PAGE, rest, r->zero);
++			}
++		} else if (rest) {
++			r->base = base + pages * PAGE;
++			r->pages = rest;
++			list_run(r);
++		} else {
++			free_span(r, CLASSES);
++		}
++	} else {
++		uint32_t skip = 0;
++		a = ctx.arenas;
++		if (a) skip = (-(addr_of(a->vm) + a->fresh * PAGE) & mask) / PAGE;
++		if (!a || a->fresh + skip + pages > a->pages) {
++			uint32_t len = (pages + align - 1) * PAGE;
++			if (len < ARENA) len = ARENA;
++			len = round_up(len);
++			/* It needs less than a struct span with one word. */
++			struct arena *b = (void *)new_span(CLASSES);
++			if (!b) return -1;
++			char *vm = mmap(0, len, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0);
++			if (vm == MAP_FAILED) {
++				free_span((void *)b, CLASSES);
++				return -1;
++			}
++			if (a && a->fresh < a->pages) {
++				uint32_t from = a->fresh;
++				a->fresh = a->pages;
++				put_pages(0, a, addr_of(a->vm) + from * PAGE, a->pages - from, 1);
++			}
++			memset(b, 0, sizeof(struct span));
++			b->vm = vm;
++			b->pages = len / PAGE;
++			b->fresh = 0;
++			b->next = a;
++			ctx.arenas = a = b;
++			skip = (-addr_of(vm) & mask) / PAGE;
++		}
++		base = addr_of(a->vm) + a->fresh * PAGE;
++		a->fresh += skip + pages;
++		if (skip) put_pages(0, a, base, skip, 1);
++		base += skip * PAGE;
++		s->zero = 1;
++	}
++	ctx.busy += pages;
++	s->arena = a;
++	s->base = base;
++	s->pages = pages;
++	s->mem = user(__builtin_cheri_bounds_set_exact(
++		a->vm + (base - addr_of(a->vm)), pages * PAGE));
++	return 0;
++}
++
++/* Put the slots of the next page into the empty queue of a slab. */
++static void ready_more(struct span *s)
++{
++	uint32_t i = s->ready, end = ((i * s->size | (PAGE - 1)) + 1) / s->size;
++	if (end <= i) end = i + 1;
++	if (end > s->slots) end = s->slots;
++	s->head = i;
++	s->tail = end - 1;
++	s->ready = end;
++	for (; i < end - 1; i++) s->word[i] = FREE_WORD(i + 1);
++	s->word[i] = FREE_WORD(END);
++}
++
++/* Get a slab with something in its queue to the front. */
++static struct span *refill(int c)
++{
++	struct span *s;
++	while ((s = ctx.active[c])) {
++		if (s->head >= 0) return s;
++		if (s->ready == s->slots) {
++			drop(&ctx.active[c], s);
++		} else if (s->next == s) {
++			ready_more(s);
++			return s;
++		} else {
++			/* New pages only if nothing else is left. At most one slab in the
++			 * ring has some, since that comes before a new slab. */
++			ctx.active[c] = s->next;
++		}
++	}
++	s = new_span(c);
++	if (!s) return 0;
++	uint32_t pages = slab_pages(c);
++	if (take_pages(s, pages, 1)) {
++		free_span(s, c);
++		return 0;
++	}
++	s->class = c;
++	s->size = size_of[c];
++	s->inv = -1u / s->size + 1;
++	s->slots = pages * PAGE / s->size;
++	s->used = s->ready = 0;
++	for (uint32_t i = 0; i < pages; i++) ctx.map[(s->base >> PAGE_SHIFT) + i] = s;
++	ready_more(s);
++	insert(&ctx.active[c], s);
++	return s;
++}
++
++static inlined void *from_slab(struct span *s, size_t n)
++{
++	uint32_t i = s->head;
++	uint32_t *w = &s->word[i];
++	s->head = *w;
++	s->used++;
++	void *p = __builtin_cheri_bounds_set_exact(s->mem + i * s->size, n);
++	*w = high_of(p);
++	return p;
++}
++
++static noinline void *small_slow(size_t n, int c)
++{
++	lock();
++	struct span *s = refill(c);
++	void *p = s ? from_slab(s, n) : 0;
++	unlock();
++	return p;
++}
++
++/* Whole pages. */
++static noinline void *big(size_t n, size_t align)
++{
++	if (n > PTRDIFF_MAX - 2 * PAGE || align > PTRDIFF_MAX - 2 * PAGE - n) {
++		errno = ENOMEM;
++		return 0;
++	}
++	n = round_up(n);
++	/* For the bounds. The kernel does that for a mapping by itself. */
++	size_t least = -__builtin_cheri_representable_alignment_mask(n);
++	size_t over = align > PAGE && align > least ? align - PAGE : 0;
++	if (align < least) align = least;
++	if (align < PAGE) align = PAGE;
++	uint32_t pages = (n + PAGE - 1) / PAGE + !n;
++	void *p = 0;
++	lock();
++	struct span *s = new_span(CLASSES);
++	if (!s) goto out;
++	s->inv = s->size = 0;
++	s->head = END;
++	s->used = s->slots = s->ready = 1;
++	s->next = s->prev = 0;
++	if (pages * PAGE <= LARGE_MIN && align <= LARGE_MIN) {
++		if (take_pages(s, pages, align / PAGE)) {
++			free_span(s, CLASSES);
++			goto out;
++		}
++		s->class = BLOCK;
++	} else {
++		size_t len = pages * PAGE + over;
++		char *vm = mmap(0, len, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANON, -1, 0);
++		if (vm == MAP_FAILED) {
++			free_span(s, CLASSES);
++			goto out;
++		}
++		s->class = LARGE;
++		s->vm = vm;
++		s->mem = user(vm + (-addr_of(vm) & (align - 1)));
++		s->base = addr_of(s->mem);
++		s->pages = len / PAGE;
++		s->zero = 1;
++	}
++	*map_at(s->base) = s;
++	p = __builtin_cheri_bounds_set_exact(s->mem, n);
++	s->word[0] = high_of(p);
++out:
++	unlock();
++	return p;
++}
++
++void *__libc_malloc_impl(size_t n)
++{
++	if (unlikely(n > SMALL_MAX)) return big(n, PAGE);
++	n = round_up(n);
++	int c = CLASS(n);
++	if (unlikely(MT)) return small_slow(n, c);
++	struct span *s = ctx.active[c];
++	if (unlikely(!s || s->head < 0)) return small_slow(n, c);
++	return from_slab(s, n);
++}
++
++void *aligned_alloc(size_t align, size_t n)
++{
++	if (align & (align - 1)) {
++		errno = EINVAL;
++		return 0;
++	}
++	if (__malloc_replaced && !__aligned_alloc_replaced) {
++		errno = ENOMEM;
++		return 0;
++	}
++	if (n > PTRDIFF_MAX) {
++		errno = ENOMEM;
++		return 0;
++	}
++	n = round_up(n);
++	if (n <= SMALL_MAX && align <= PAGE)
++		for (int c = CLASS(n); c < CLASSES; c++)
++			if (!align || !(size_of[c] & (align - 1))) return small_slow(n, c);
++	return big(n, align);
++}
++
++/* The span of a pointer that malloc() returned, and only of such. A bad one crashes in
++ * the comparison, or before it: at a page without a span, or past the end of word[]. */
++static inlined struct span *check(const void *p, uint32_t *slot)
++{
++	uint32_t a = addr_of(p);
++	struct span *s = *map_at(a);
++	uint32_t off = a - s->base, i = (uint64_t)off * s->inv >> 32;
++	if (unlikely(s->word[i] != high_of(p) || i * s->size != off
++	    || !__builtin_cheri_tag_get(p))) a_crash();
++	*slot = i;
++	return s;
++}
++
++static void release(struct span *s)
++{
++	int c = s->class;
++	if (c == LARGE) {
++		int e = errno;
++		char *vm = s->vm;
++		uint32_t len = s->pages * PAGE;
++		free_span(s, CLASSES);
++		munmap(vm, len);
++		errno = e;
++		return;
++	}
++	ctx.busy -= s->pages;
++	if (c < CLASSES) {
++		struct arena *a = s->arena;
++		uint32_t base = s->base, pages = s->pages;
++		drop(&ctx.active[c], s);
++		free_span(s, c);
++		put_pages(0, a, base, pages, 0);
++	} else {
++		put_pages(s, s->arena, s->base, s->pages, 0);
++	}
++}
++
++static inlined void give_back(void *p)
++{
++	uint32_t i;
++	struct span *s = check(p, &i);
++	uint32_t used = s->used - 1;
++	s->word[i] = FREE_WORD(END);
++	s->used = used;
++	if (s->head < 0) {
++		s->head = i;
++		/* It was full, or is a block. */
++		if (used && !s->next) insert(&ctx.active[s->class], s);
++	} else {
++		s->word[s->tail] = FREE_WORD(i);
++	}
++	s->tail = i;
++	/* The last slab of its size stays. */
++	if (!used && s->next != s) release(s);
++}
++
++static noinline void free_locked(void *p)
++{
++	lock();
++	give_back(p);
++	unlock();
++}
++
++void __libc_free(void *p)
++{
++	if (!p) return;
++	if (unlikely(MT)) return free_locked(p);
++	give_back(p);
++}
++
++void *__libc_realloc(void *p, size_t n)
++{
++	if (!p) return __libc_malloc_impl(n);
++	size_t req = n, old = __builtin_cheri_length_get(p);
++	if (n > PTRDIFF_MAX - 2 * PAGE) {
++		errno = ENOMEM;
++		return 0;
++	}
++	n = round_up(n);
++	lock();
++	uint32_t i;
++	struct span *s = check(p, &i);
++	uint32_t pages = (n + PAGE - 1) / PAGE;
++	int c = s->class, fits = 0;
++	if (c < CLASSES) {
++		/* The same slot will do, unless it is much too large. */
++		fits = n <= SMALL_MAX && (CLASS(n) == c || CLASS(n) + 1 == c);
++	} else if (c == BLOCK) {
++		fits = n > SMALL_MAX && pages == s->pages;
++	} else if (n > LARGE_MIN && s->base == addr_of(s->vm)) {
++		fits = pages == s->pages;
++		if (!fits && !(s->base & ~__builtin_cheri_representable_alignment_mask(pages * PAGE))) {
++			char *vm = mremap(s->vm, s->pages * PAGE, pages * PAGE, MREMAP_MAYMOVE);
++			if (vm != MAP_FAILED) {
++				s->vm = vm;
++				s->mem = user(vm);
++				s->base = addr_of(vm);
++				s->pages = pages;
++				*map_at(s->base) = s;
++				fits = 1;
++			}
++		}
++	}
++	if (fits) {
++		void *q = __builtin_cheri_bounds_set_exact(s->mem + i * s->size, n);
++		s->word[i] = high_of(q);
++		unlock();
++		return q;
++	}
++	unlock();
++	void *q = __libc_malloc_impl(req);
++	if (!q) return 0;
++	memcpy(q, p, req < old ? req : old);
++	__libc_free(p);
++	return q;
++}
++
++size_t malloc_usable_size(void *p)
++{
++	uint32_t i;
++	if (!p) return 0;
++	check(p, &i);
++	return __builtin_cheri_length_get(p);
++}
++
++/* For calloc(), just after malloc(). */
++int __malloc_allzerop(void *p)
++{
++	struct span *s = *map_at(addr_of(p));
++	return s->class >= CLASSES && s->zero;
++}
++
++void *__libc_malloc(size_t n)
++{
++	return __libc_malloc_impl(n);
++}
++weak_alias(__libc_malloc_impl, malloc);
 diff --git a/src/malloc/mallocng/meta.h b/src/malloc/mallocng/meta.h
 index 84022276cb6606a5b77055682fc6136971fc0a2f..0dee13ce9d99036f21fe0d110749876ecca235dc 100644
 --- a/src/malloc/mallocng/meta.h

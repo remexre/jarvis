@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 out=target/linux tests=(selftest)
 script=$(mktemp)
-if [ "${1:-}" = cheri ]; then out=target/cheri tests+=(abitest); echo abitest >"$script"; fi
+if [ "${1:-}" = cheri ]; then out=target/cheri tests+=(abitest malloctest); printf 'abitest\nmalloctest\n' >"$script"; fi
 cat linux/check.txt >>"$script"
 target/release/jarvis-run linux --dir "$out" --no-disks --counted --type "$script" >"$out/native.txt" &
 node web/run-linux.mjs --dir "$out" --no-disks --counted --type "$script" >"$out/wasm.txt" &
