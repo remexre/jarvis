@@ -72,9 +72,6 @@ pub struct CapFmt {
 }
 
 impl CapFmt {
-    /// Where the permissions of each AP field are, for jit.rs.
-    pub(crate) const AP: usize = std::mem::offset_of!(CapFmt, ap);
-
     pub fn new(ext: CapExt) -> Self {
         let mut ap = [INVALID; 32];
         let full = R | W | C | LM | LG | SL;
@@ -129,6 +126,11 @@ impl CapFmt {
     #[inline(always)]
     fn reserved_mask(&self) -> u32 {
         if self.ext.levels { RESERVED_MASK } else { RESERVED_MASK | META_G }
+    }
+
+    /// The permissions of an AP field.
+    pub(crate) fn perms_of(&self, ap: u32) -> u32 {
+        self.ap[ap as usize]
     }
 
     /// The integrity check: reserved fields, AP encoding and bounds.
@@ -363,30 +365,9 @@ impl CapFmt {
         Some(Reach { meta: c.meta, base, len, perms })
     }
 
-    /// The base of what a capability with its tag can reach, and in bit 32 on, the length.
-    /// That is 0 if it cannot be used, and may be one byte less than it is at the end of the
-    /// address space. This is `reach` for compiled code, which has the permissions itself.
-    #[inline(always)]
-    pub fn reach_packed(&self, addr: u32, meta: u32) -> u64 {
-        let (e, _, b) = fields(meta);
-        let odd = meta & (self.reserved_mask() | META_CT) | self.ap_perms(meta) & INVALID;
-        if odd == 0 && (meta & META_EF != 0 || (1..=MAX_E - 3).contains(&e)) {
-            let (t, e) = (fields(meta).1, e & 31);
-            let r = b.wrapping_sub(0x100);
-            let a = addr >> e;
-            let base = a.wrapping_sub(a.wrapping_sub(r) & 0x3ff).wrapping_add(0x100) << e;
-            let len = (t.wrapping_sub(r) & 0x3ff).wrapping_sub(0x100) << e;
-            if len as u64 + base as u64 <= 1 << 32 {
-                return base as u64 | (len as u64) << 32;
-            }
-        }
-        self.reach_packed_slow(addr, meta)
-    }
-    #[cold]
-    #[inline(never)]
-    fn reach_packed_slow(&self, addr: u32, meta: u32) -> u64 {
-        let r = self.reach(Cap { addr, meta, tag: true });
-        r.map_or(0, |r| r.base as u64 | r.len.min(u32::MAX as u64) << 32)
+    /// The base and the length of what a capability can reach, if it can be used.
+    pub fn reaches(&self, c: Cap) -> Option<(u32, u64)> {
+        self.reach(c).map(|r| (r.base, r.len))
     }
 
     /// Does a data access of `size` bytes at `addr` pass the capability check?
@@ -415,7 +396,7 @@ pub struct Reach {
 }
 
 impl Reach {
-    /// Where its fields are, for jit.rs.
+    /// Where its fields are, for compiled code.
     pub const META: usize = std::mem::offset_of!(Reach, meta);
     pub const BASE: usize = std::mem::offset_of!(Reach, base);
     pub const LEN: usize = std::mem::offset_of!(Reach, len);
@@ -632,9 +613,19 @@ mod tests {
                 _ => {}
             }
             let c = Cap { addr, meta: root.meta & !BOUNDS_MASK | bounds, tag: true };
-            assert_eq!(f.reach_packed(c.addr, c.meta), f.reach_packed_slow(c.addr, c.meta), "{c:x?}");
             let Some(r) = f.reach(c) else { continue };
             some += 1;
+            // The same metadata may be for other bounds elsewhere.
+            let far = Cap { addr: addr ^ (x as u32 & 1 << (x >> 5 & 31)), ..c };
+            if r.is_for(far) {
+                assert_eq!(f.reach(far).map(|s| (s.base, s.len)), Some((r.base, r.len)), "{far:x?}");
+            }
+            // Anywhere from the base to the end, the end included, decodes the same.
+            for by in [x as u32 as u64 % (r.len + 1), r.len] {
+                let at = r.base.wrapping_add(by as u32);
+                let same = f.reach(Cap { addr: at, ..c });
+                assert_eq!(same.map(|s| (s.base, s.len)), Some((r.base, r.len)), "{c:x?} {at:x}");
+            }
             let (base, top) = decode_bounds(c.addr, c.meta);
             let len = if base == 0 && top >= 1 << 32 { 1 << 32 } else { top.min(1 << 32) - base as u64 };
             assert_eq!((r.base, r.len), (base, len), "{c:x?}");

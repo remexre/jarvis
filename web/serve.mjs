@@ -22,7 +22,7 @@ const here = (f) => new URL(f, import.meta.url);
 const files = new Map([["/", [here("index.html"), "text/html"]]]);
 for (const f of await readdir(here(".")))
   if (/\.(mjs|html)$/.test(f)) files.set(`/${f}`, [here(f), f.endsWith("html") ? "text/html" : "text/javascript"]);
-for (const f of ["fw_dynamic.bin", "Image", "rootfs.cpio"]) files.set(`/images/${f}`, [`${o.dir}/${f}`, "application/octet-stream"]);
+for (const f of ["fw_dynamic.bin", "Image", "rootfs.cpio", "profile"]) files.set(`/images/${f}`, [`${o.dir}/${f}`, "application/octet-stream"]);
 files.set("/images/jarvis_wasm.wasm", [here("../target/wasm32-unknown-unknown/release/jarvis_wasm.wasm"), "application/wasm"]);
 
 const TERMINAL_TYPES = { js: "text/javascript", css: "text/css", wasm: "application/wasm", woff2: "font/woff2" };

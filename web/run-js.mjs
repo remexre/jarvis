@@ -29,9 +29,10 @@ const { values: o } = parseArgs({
   },
 });
 const wasm = new URL("../target/wasm32-unknown-unknown/release/jarvis_wasm.wasm", import.meta.url);
-const [module, firmware, kernel, initrd] = await Promise.all([
+const [module, firmware, kernel, initrd, profile] = await Promise.all([
   readFile(wasm).then((b) => WebAssembly.compile(b)),
   ...["fw_dynamic.bin", "Image", "rootfs.cpio"].map((f) => readFile(`${o.dir}/${f}`)),
+  readFile(`${o.dir}/profile`).catch(() => undefined),
 ]);
 const lines = o.type === undefined ? undefined : (await readFile(o.type, "utf8")).split("\n").filter(Boolean);
 const raw = !lines && process.stdin.isTTY;
@@ -41,7 +42,7 @@ let started = 0;
 const size = () => ({ cols: process.stdout.columns ?? 80, rows: process.stdout.rows ?? 24 });
 const machine = new Machine({
   wasm: module,
-  images: { firmware, kernel, initrd },
+  images: { firmware, kernel, initrd, profile },
   disks: fileDisks(o.disk, o["no-disks"] ? undefined : o.dir),
   mounts: [...directMounts(o.mount), ...(o.home ? [storeMount(o.home)] : [])],
   args: o.append,

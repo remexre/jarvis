@@ -96,16 +96,19 @@ impl Tlb {
             *k = *k & 0xffff_ffff | (self.flushes as u64) << 32;
         }
     }
-    /// Forgets what the page table entry for `va` allowed.
-    pub fn flush_page(&mut self, va: u32) {
+    /// Forgets what the page table entry for `va` allowed. Returns whether that was everything:
+    /// it may have been a superpage.
+    pub fn flush_page(&mut self, va: u32) -> bool {
         if self.large[(va >> 27) as usize] & 1 << (va >> 22 & 31) != 0 {
-            return self.flush();
+            self.flush();
+            return true;
         }
         for e in self.e.iter_mut() {
             e[(va >> 12) as usize % TLB_SIZE] = NONE;
         }
+        false
     }
-    // For jit.rs, which does what `find` does: the size of the table for one kind of access,
+    // For compiled code, which does what `find` does: the size of the table for one kind of access,
     // where the fields of an entry are, and where the key for data is in here.
     pub const LEN: usize = TLB_SIZE;
     pub const STRIDE: usize = std::mem::size_of::<Entry>();

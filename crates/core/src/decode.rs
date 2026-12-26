@@ -5,6 +5,9 @@
 //! with cached instructions drops them before the next instruction, whether or not there is
 //! a FENCE.I.
 
+use crate::jit::Units;
+use crate::profile::{Profile, Recorder, Warm};
+
 /// What to do. The common instructions have one each, with their operands in the
 /// [`Op`]. The others keep the instruction word in `imm`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Debug)]
@@ -117,7 +120,7 @@ impl Op {
     pub fn compressed(self) -> Op {
         Op { rs2: self.rs2 | 0x80, ..self }
     }
-    /// In one number, for jit.rs.
+    /// In one number, for compiled code.
     pub fn pack(self) -> u64 {
         let [kind, a, b, c] = [self.kind as u8, self.rd, self.rs1, self.rs2];
         u32::from_le_bytes([kind, a, b, c]) as u64 | (self.imm as u64) << 32
@@ -263,19 +266,28 @@ pub fn decode(insn: u32, int_mode: bool, cheri: bool) -> Op {
 
 /// Halfwords in a page: where a block can start.
 const HEADS: usize = 2048;
-/// Pages with decoded instructions, 8 KiB each. A large program has a few thousand.
-const SLOTS: usize = 4096;
+/// Pages with decoded instructions, 8 KiB each. A compiler run goes through more than 5,000.
+const SLOTS: usize = 1 << 13;
 /// All pages that RAM can have, at 0x8000_0000.
 const PAGES: usize = 1 << 19;
 /// When there are more instructions than this in blocks, all are forgotten. 32 MiB.
 const MAX_OPS: usize = 1 << 22;
 /// A block has no more instructions than this.
 pub(crate) const MAX_BLOCK: usize = 64;
-const JUMPS: usize = 1 << 12;
+pub(crate) const JUMPS: usize = 1 << 15;
+/// Code of the profile is compiled after so many times fewer steps than other code, and its
+/// functions after they have been called once for so many of the steps that others take.
+const SOONER: u32 = 20;
+const CALLS: u32 = 5000;
+
+/// How much of `cold` has to be gone for a block to be warm.
+fn warm_after(cold: u32) -> u32 {
+    (cold / 16).max(1)
+}
 
 /// Instructions that run one after the other: only the last can be a jump. All are on one
 /// page.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Block {
     /// Where its instructions are in `ops`.
     pub at: u32,
@@ -290,25 +302,38 @@ pub(crate) struct Block {
     pub indirect: bool,
     /// How often it still has to run before it gets compiled.
     pub cold: u32,
-    /// Its compiled function, or 0, and how many steps there must be left to call it.
+    pub code: Compiled,
+}
+
+/// How to enter compiled code at a block.
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(C)]
+pub(crate) struct Compiled {
+    /// The number of the function, or 0 if there is none.
     pub func: u32,
+    /// Which of its ways in to take.
+    pub entry: u32,
+    /// How far it is from the start of the page that the function starts on.
+    pub by: u32,
+    /// How many steps there must be left.
     pub steps: u32,
 }
 
 /// Where a jump went, and the block there.
 #[derive(Clone, Copy)]
-struct Jump {
-    pc: u32,
+#[repr(C)]
+pub(crate) struct Jump {
+    pub pc: u32,
     /// The metadata of PCC, which with `pc` says what its bounds are.
-    meta: u32,
+    pub meta: u32,
     /// See [`CodeCache::jump`].
-    key: u32,
-    block: u32,
-    /// Its `func` and `steps`, if that function may be called from there.
-    func: u32,
-    steps: u32,
+    pub key: u32,
+    pub block: u32,
+    /// What the block has.
+    pub code: Compiled,
 }
-const NO_JUMP: Jump = Jump { pc: 1, meta: 0, key: 0, block: 0, func: 0, steps: 0 };
+const NO_JUMP: Jump =
+    Jump { pc: 1, meta: 0, key: 0, block: 0, code: Compiled { func: 0, entry: 0, by: 0, steps: 0 } };
 
 /// Decoded instructions, by physical page and the pointer mode that they were decoded for.
 ///
@@ -319,38 +344,30 @@ pub(crate) struct CodeCache {
     slots: Box<[u16]>,
     /// Which page and mode a slot has, or 0.
     keys: Vec<u32>,
+    /// How often each slot has been taken.
+    turns: Vec<u32>,
+    /// Which page of the profile it is, if any.
+    known: Vec<Option<u32>>,
     /// The block that starts at each halfword of the pages in the slots, or 0.
     heads: Vec<u32>,
     /// The first one is not used.
     pub blocks: Vec<Block>,
     pub ops: Vec<Op>,
+    /// Slots whose page has been forgotten.
+    free: Vec<usize>,
     /// The slot to take over next, once there are SLOTS.
     next: usize,
     jumps: Box<[Jump; JUMPS]>,
     /// Goes up when a block or a translation that `jumps` may rest on is forgotten.
     pub age: u32,
+    /// Pages of code whose translation something rests on since the last change of `age`: the
+    /// bits of their numbers, so there may be others.
+    seen: [u64; 64],
     /// How many steps a block takes before it is compiled. 0 is never.
     after: u32,
-    /// How often each slot has been taken.
-    turns: Vec<u32>,
-    /// The compiled functions, and the one to replace next. The first is not used.
-    funcs: Vec<Func>,
-    next_func: usize,
-}
-
-/// A page that a compiled function has code from, besides that of its block.
-#[derive(Clone, Copy)]
-pub(crate) struct Page {
-    /// How far it is from that.
-    pub by: u32,
-    pub slot: usize,
-    /// The `turns` of the slot at that time.
-    turn: u32,
-}
-#[derive(Clone, Default)]
-struct Func {
-    block: u32,
-    pages: Vec<Page>,
+    profile: Profile,
+    pub units: Units,
+    pub recorder: Option<Box<Recorder>>,
 }
 
 impl CodeCache {
@@ -358,16 +375,20 @@ impl CodeCache {
         let mut c = CodeCache {
             slots: vec![0; PAGES].into(),
             keys: vec![],
+            turns: vec![],
+            known: vec![],
             heads: vec![],
             blocks: vec![],
             ops: vec![],
+            free: vec![],
             next: 0,
             jumps: vec![NO_JUMP; JUMPS].try_into().ok().unwrap(),
             age: 0,
+            seen: [0; 64],
             after: 0,
-            turns: vec![],
-            funcs: vec![],
-            next_func: 0,
+            profile: Profile::default(),
+            units: Units::default(),
+            recorder: None,
         };
         c.flush();
         c
@@ -378,21 +399,39 @@ impl CodeCache {
     pub fn flush(&mut self) {
         self.slots.fill(0);
         self.keys.clear();
+        self.turns.clear();
+        self.known.clear();
         self.heads.clear();
         self.ops.clear();
         self.blocks.clear();
-        self.blocks.push(Block { at: 0, n: 0, len: 0, link: [0; 2], indirect: false, cold: 0, func: 0, steps: 0 });
-        self.funcs.fill(Func::default());
-        self.turns.clear();
+        self.blocks.push(Block::default());
+        self.units.flush();
+        self.free.clear();
         self.next = 0;
+        if let Some(r) = &mut self.recorder {
+            r.flush();
+        }
         self.forget_jumps();
     }
     /// To be called when the page tables may have changed.
     pub fn forget_jumps(&mut self) {
+        self.seen = [0; 64];
         // Leaves room for the low bits of a key.
         self.age = (self.age + 1) & 0x3ff_ffff;
         if self.age == 0 {
             self.jumps.fill(NO_JUMP);
+            self.units.forget_stamps();
+        }
+    }
+    /// Notes that something rests on the translation of a page with code.
+    #[inline(always)]
+    pub fn see(&mut self, va: u32) {
+        self.seen[(va >> 18) as usize % 64] |= 1 << (va >> 12 & 63);
+    }
+    /// The same for the page table entry of one address.
+    pub fn forget_page(&mut self, va: u32) {
+        if self.seen[(va >> 18) as usize % 64] >> (va >> 12 & 63) & 1 != 0 {
+            self.forget_jumps();
         }
     }
     /// Forgets the instructions of the page at a physical address.
@@ -401,12 +440,13 @@ impl CodeCache {
         if s != 0 {
             self.keys[s as usize - 1] = 0;
             self.turns[s as usize - 1] += 1;
+            self.free.push(s as usize - 1);
             self.forget_jumps();
         }
     }
     /// The slot of the page at `pa`, and whether the page has just been given it. `mode`
-    /// is less than 4. The page has to be RAM.
-    pub fn slot(&mut self, pa: u32, mode: u32) -> (usize, bool) {
+    /// is less than 4. The page has to be RAM, and `bytes` is what is there.
+    pub fn slot(&mut self, pa: u32, mode: u32, bytes: &[u8]) -> (usize, bool) {
         let key = pa & !0xfff | mode << 1 | 1;
         // Two modes of a page are never wanted at the same time.
         let s = self.slots[Self::page(pa)] as usize;
@@ -416,9 +456,12 @@ impl CodeCache {
         let slot = if s != 0 {
             self.forget_jumps();
             s - 1
+        } else if let Some(s) = self.free.pop() {
+            s
         } else if self.keys.len() < SLOTS {
             self.keys.push(0);
             self.turns.push(0);
+            self.known.push(None);
             self.heads.resize(self.keys.len() * HEADS, 0);
             self.keys.len() - 1
         } else {
@@ -434,6 +477,10 @@ impl CodeCache {
         self.keys[slot] = key;
         self.turns[slot] += 1;
         self.heads[slot * HEADS..][..HEADS].fill(0);
+        self.known[slot] = if self.profile.is_empty() { None } else { self.profile.find(bytes) };
+        if let Some(r) = &mut self.recorder {
+            r.page(slot, bytes);
+        }
         (slot, true)
     }
     /// The slot of a page if it has one for this mode.
@@ -441,51 +488,36 @@ impl CodeCache {
         let s = (self.slots[Self::page(pa)] as usize).checked_sub(1)?;
         (self.keys[s] == pa & !0xfff | mode << 1 | 1).then_some(s)
     }
+    /// Whether the page in it was decoded in integer pointer mode, and with CHERI instructions.
+    pub fn mode(&self, slot: usize) -> (bool, bool) {
+        (self.keys[slot] & 4 != 0, self.keys[slot] & 2 != 0)
+    }
+    /// This changes when the slot gets another page, or the page other bytes.
+    pub fn turn(&self, slot: usize) -> u32 {
+        self.turns[slot]
+    }
     /// The block that starts at `pc` on the page in a slot, or 0.
     pub fn head(&self, slot: usize, pc: u32) -> u32 {
         self.heads[slot * HEADS + ((pc & 0xfff) >> 1) as usize]
     }
-    /// Makes room for some compiled functions, and has blocks ask for them after they took
-    /// some number of steps, or never if that is 0.
-    pub fn compile_after(&mut self, steps: u32, funcs: u32) {
-        self.flush();
+    /// Has blocks ask to be compiled after they took some number of steps, or never if that is
+    /// 0. A profile may know better.
+    pub fn compile_after(&mut self, steps: u32, profile: Profile) {
         self.after = steps;
-        self.funcs = vec![Func::default(); funcs as usize + 1];
+        self.profile = profile;
+        self.flush();
     }
     /// What a new block of `n` instructions has as `cold`.
     fn cold(&self, n: usize) -> u32 {
         if self.after == 0 { 0 } else { (self.after / n.max(1) as u32).max(1) }
     }
-    /// The number for the next compiled function. Whatever had it does not any more.
-    pub fn next_func(&mut self) -> u32 {
-        self.next_func = self.next_func % (self.funcs.len() - 1) + 1;
-        let old = self.funcs[self.next_func].block;
-        if old != 0 {
-            self.drop_func(old);
-        }
-        self.next_func as u32
+    /// What the profile says about the block at an address on the page in a slot.
+    pub fn profiled(&self, slot: usize, pc: u32) -> Option<Warm> {
+        self.profile.block(self.known[slot]?, pc)
     }
-    /// Takes the function of a block away.
-    pub fn drop_func(&mut self, block: u32) {
-        let cold = self.cold(self.blocks[block as usize].n as usize);
-        let b = &mut self.blocks[block as usize];
-        self.funcs[b.func as usize] = Func::default();
-        (b.func, b.cold) = (0, cold);
-        self.forget_jumps();
-    }
-    /// Gives a block its function. `pages` are the others that it has code from.
-    pub fn compiled(&mut self, block: u32, func: u32, steps: u32, pages: &[(u32, usize)]) {
-        let page = |&(by, slot): &(u32, usize)| Page { by, slot, turn: self.turns[slot] };
-        self.funcs[func as usize] = Func { block, pages: pages.iter().map(page).collect() };
-        let b = &mut self.blocks[block as usize];
-        (b.func, b.steps) = (func, steps);
-    }
-    pub fn func_page(&self, block: u32, i: usize) -> Option<Page> {
-        self.funcs[self.blocks[block as usize].func as usize].pages.get(i).copied()
-    }
-    /// Whether the page still has what was compiled.
-    pub fn is_same(&self, p: Page) -> bool {
-        self.turns[p.slot] == p.turn
+    /// Where it says that the jump there goes, relative to that.
+    pub fn jumps_from(&self, slot: usize, pc: u32) -> &[i32] {
+        self.known[slot].map_or(&[], |k| self.profile.jump(k, pc))
     }
     /// Whether the block that starts there has run often enough to be compiled along with
     /// one that is to be.
@@ -493,7 +525,7 @@ impl CodeCache {
         let head = self.head(slot, pc);
         let b = &self.blocks[head as usize];
         let cold = self.cold(b.n as usize);
-        head != 0 && (b.func != 0 || cold.wrapping_sub(b.cold) >= (cold / 16).max(1))
+        head != 0 && (b.code.func != 0 || cold.wrapping_sub(b.cold) >= warm_after(cold))
     }
     /// Whether to `flush` before the next `add`.
     pub fn full(&self) -> bool {
@@ -504,35 +536,58 @@ impl CodeCache {
     pub fn add(&mut self, slot: usize, pc: u32, at: usize, len: u32) -> u32 {
         let n = self.ops.len() - at;
         let indirect = n > 0 && self.ops[at + n - 1].kind == Kind::Jalr;
-        let b = Block { at: at as u32, n: n as u16, len: len as u16, link: [0; 2], indirect, cold: self.cold(n), func: 0, steps: 0 };
+        let cold = match self.profiled(slot, pc) {
+            _ if self.after == 0 => 0,
+            Some(Warm { hot: true, function: true }) => self.after / CALLS + 1,
+            Some(Warm { hot: true, .. }) => (self.cold(n) / SOONER).max(1),
+            _ => self.cold(n),
+        };
+        let b = Block { at: at as u32, n: n as u16, len: len as u16, indirect, cold, ..Block::default() };
         self.blocks.push(b);
         let id = self.blocks.len() as u32 - 1;
         self.heads[slot * HEADS + ((pc & 0xfff) >> 1) as usize] = id;
+        if let Some(r) = &mut self.recorder {
+            r.block(slot, pc, n);
+        }
         id
     }
     /// The block at `pc`, if a jump has been there lately. `key` is the present
     /// [`CodeCache::age`], and below it everything but `pc` and `meta` that decides what is
     /// fetched from there.
     #[inline(always)]
-    pub fn jump(&self, pc: u32, meta: u32, key: u32) -> Option<u32> {
+    pub fn jump(&self, pc: u32, meta: u32, key: u32) -> Option<&Jump> {
         let j = &self.jumps[(pc >> 1) as usize % JUMPS];
-        (j.pc == pc && j.meta == meta && j.key == key).then_some(j.block)
-    }
-    /// The function of the block that `jump` would give, if it is compiled and there are
-    /// enough steps left for it.
-    #[inline(always)]
-    pub fn jump_func(&self, pc: u32, meta: u32, key: u32, left: u32) -> Option<u32> {
-        let j = &self.jumps[(pc >> 1) as usize % JUMPS];
-        let good = j.pc == pc && j.meta == meta && j.key == key && j.func != 0 && left >= j.steps;
-        good.then_some(j.func)
+        (j.pc == pc && j.meta == meta && j.key == key).then_some(j)
     }
     pub fn jumped(&mut self, pc: u32, meta: u32, key: u32, block: u32) {
-        self.jumps[(pc >> 1) as usize % JUMPS] = Jump { pc, meta, key, block, ..NO_JUMP };
+        self.see(pc);
+        let code = self.blocks[block as usize].code;
+        self.jumps[(pc >> 1) as usize % JUMPS] = Jump { pc, meta, key, block, code };
     }
-    /// The same for a block whose function may be called.
-    pub fn jumped_to_func(&mut self, pc: u32, meta: u32, key: u32, block: u32) {
-        let Block { func, steps, .. } = self.blocks[block as usize];
-        self.jumps[(pc >> 1) as usize % JUMPS] = Jump { pc, meta, key, block, func, steps };
+    /// Gives a block compiled code, or with the default, takes it away. This is to be followed
+    /// by `renew_jumps`.
+    pub fn compiled(&mut self, block: u32, code: Compiled) {
+        let cold = self.cold(self.blocks[block as usize].n as usize);
+        let b = &mut self.blocks[block as usize];
+        (b.code, b.cold) = (code, cold);
+    }
+    /// The block that starts there is part of a compiled function, so there is no hurry to
+    /// compile it. It stays warm.
+    pub fn is_in_function(&mut self, slot: usize, pc: u32) {
+        let id = self.head(slot, pc) as usize;
+        let cold = self.cold(self.blocks[id].n as usize);
+        if self.blocks[id].code.func == 0 {
+            self.blocks[id].cold = (cold - warm_after(cold).min(cold)).max(1);
+        }
+    }
+    pub fn renew_jumps(&mut self) {
+        for j in self.jumps.iter_mut().filter(|j| (j.block as usize) < self.blocks.len()) {
+            j.code = self.blocks[j.block as usize].code;
+        }
+    }
+    /// Where `jumps` is.
+    pub fn jumps_at(&self) -> *const Jump {
+        self.jumps.as_ptr()
     }
 }
 

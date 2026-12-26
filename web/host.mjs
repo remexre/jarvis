@@ -24,7 +24,7 @@ export class Machine {
   /**
    * @param {object} o
    * @param {WebAssembly.Module} o.wasm
-   * @param {{firmware, kernel, initrd}} o.images bytes
+   * @param {{firmware, kernel, initrd, profile?}} o.images bytes: see docs/embedding.md
    * @param {{name, size, read}[]} [o.disks] read-only disks: see web/disk.mjs
    * @param {{tag, request}[]} [o.mounts] file systems: see web/mount.mjs
    * @param {{cols: number, rows: number}} [o.size] of the console

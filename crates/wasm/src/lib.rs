@@ -8,6 +8,8 @@
 
 use jarvis_core::boot::{self, Linux};
 use jarvis_core::jsport::{Event, WINDOW};
+use jarvis_core::jit::Pace;
+use jarvis_core::profile::Profile;
 use jarvis_core::{elf, Board, Config, Cpu};
 
 mod jit;
@@ -105,11 +107,19 @@ pub unsafe extern "C" fn jarvis_destroy(h: *mut Machine) {
 }
 
 /// Compile code that has taken `after` steps to WebAssembly, unless the host does not allow
-/// that. There is room for `funcs` functions. Another call replaces the numbers. Only one
-/// machine can have this at a time. Returns whether it is on.
+/// that. There is room for `funcs` functions. `profile` has code that gets compiled sooner,
+/// see crates/core/src/profile.rs, or is anything else. Another call replaces all this. Only
+/// one machine can have this at a time. Returns whether it is on.
 #[no_mangle]
-pub unsafe extern "C" fn jarvis_jit(h: *mut Machine, after: u32, funcs: u32) -> bool {
-    jit::start(&mut m(h).cpu, after, funcs)
+pub unsafe extern "C" fn jarvis_jit(
+    h: *mut Machine,
+    after: u32,
+    funcs: u32,
+    profile: *const u8,
+    profile_len: usize,
+) -> bool {
+    let profile = Profile::read(std::slice::from_raw_parts(profile, profile_len));
+    jit::start(&mut m(h).cpu, Pace::new(after), funcs, profile.unwrap_or_default())
 }
 
 /// Load an ELF32 image and point the reset pc at it. Returns 0, or -1.
@@ -137,7 +147,7 @@ pub unsafe extern "C" fn jarvis_run(h: *mut Machine, steps: u32) -> u32 {
     let mut done = 0;
     // Short slices, so that a power-off takes effect promptly.
     while done < steps && jarvis_exit_code(m) < 0 {
-        let n = (steps - done).min(20_000);
+        let n = (steps - done).min(100_000);
         let ran = m.cpu.run_on::<jit::Compiled>(n);
         done += ran;
         if ran < n {

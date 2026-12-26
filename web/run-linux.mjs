@@ -28,14 +28,15 @@ const { values: o } = parseArgs({
   },
 });
 const wasm = new URL("../target/wasm32-unknown-unknown/release/jarvis_wasm.wasm", import.meta.url);
-const [module, firmware, kernel, initrd] = await Promise.all([
+const [module, firmware, kernel, initrd, profile] = await Promise.all([
   readFile(wasm).then((b) => WebAssembly.compile(b)),
   ...["fw_dynamic.bin", "Image", "rootfs.cpio"].map((f) => readFile(`${o.dir}/${f}`)),
+  readFile(`${o.dir}/profile`).catch(() => undefined),
 ]);
 const now = o.counted ? "" : ` now=${Date.now() / 1000}`; // for linux/init
 const args = `${BOOTARGS}${now} ${o.append}`.trim();
 const disks = fileDisks(o.disk, o["no-disks"] ? undefined : o.dir);
-const j = await Jarvis.createLinux(module, { firmware, kernel, initrd, args, ramMiB: Number(o.ram), disks, ...(o.counted && { seed: new Uint8Array(32) }) });
+const j = await Jarvis.createLinux(module, { firmware, kernel, initrd, profile, args, ramMiB: Number(o.ram), disks, ...(o.counted && { seed: new Uint8Array(32) }) });
 
 // Lines to type, each once the output ends in a shell prompt.
 const lines = o.type === undefined ? undefined : (await readFile(o.type, "utf8")).split("\n");

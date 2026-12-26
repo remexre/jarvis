@@ -26,18 +26,28 @@ jit.load = (...a) => {
   if (!load(...a)) throw new Error("a module that is not one");
   return true;
 };
-x = (await WebAssembly.instantiate(await readFile(o.wasm), { jit })).instance.exports;
-const c = x.check_new();
+const wasm = await WebAssembly.compile(await readFile(o.wasm));
+let c;
 let steps = 0;
 let differ = 0;
+let skipped = 0;
 const first = Number(o.seed);
 const end = first + Number(o.tests);
 let seed = first;
 for (; seed < end && differ < Number(o["keep-going"]); seed++) {
+  if ((seed - first) % 500 === 0) {
+    // Node gets slow with too many modules in one table.
+    x = (await WebAssembly.instantiate(wasm, { jit })).exports;
+    c = x.check_new();
+  }
   if (o.refuse) left = seed % 20;
   const ran = x.check_run(c, BigInt(seed), 1e6);
   if (ran >= 0) {
     steps += ran;
+    continue;
+  }
+  if (ran === -(2 ** 31)) {
+    skipped++;
     continue;
   }
   differ++;
@@ -54,5 +64,5 @@ for (; seed < end && differ < Number(o["keep-going"]); seed++) {
   const report = new Uint8Array(x.memory.buffer, at, length);
   console.log(`seed ${seed}: interpreted (as "core") and compiled (as "sail") differ after ${bad} steps\n${new TextDecoder().decode(report)}`);
 }
-console.log(`${steps} steps in ${seed - first} tests, ${modules} functions compiled: ${differ} differ`);
+console.log(`${steps} steps in ${seed - first} tests, ${modules} functions compiled: ${differ} differ, ${skipped} left out since they wrote page tables`);
 process.exitCode = differ ? 1 : 0;

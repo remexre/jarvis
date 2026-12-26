@@ -8,9 +8,10 @@
 export function jitImports(exports) {
   let e;
   return {
-    start: (entries, one, reachOf) => {
+    start: (entries, list, count) => {
       const { memory: m, __indirect_function_table: t } = exports();
-      e = { m, 0: t.get(one), 1: t.get(reachOf) };
+      e = { m, t };
+      new Uint32Array(m.buffer, list >>> 0, count).forEach((f, i) => (e[String.fromCharCode(65 + i)] = t.get(f)));
       try {
         // A policy against compiling here shows with any module.
         new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]));
@@ -19,11 +20,11 @@ export function jitImports(exports) {
         return -1;
       }
     },
-    load: (at, length, entry) => {
-      const { memory, __indirect_function_table: t } = exports();
+    load: (at, length) => {
       try {
-        const module = new WebAssembly.Module(new Uint8Array(memory.buffer, at >>> 0, length));
-        t.set(entry, new WebAssembly.Instance(module, { e }).exports.f);
+        const module = new WebAssembly.Module(new Uint8Array(e.m.buffer, at >>> 0, length));
+        // This puts its functions into the table.
+        new WebAssembly.Instance(module, { e });
         return true;
       } catch (error) {
         console.warn("jarvis: no more compiled code:", error);
@@ -38,7 +39,7 @@ export class Jarvis {
    * After how many steps code gets compiled, for new machines, and how many functions of it
    * there can be. 0 is never. In Node, the variable JIT sets the first.
    */
-  static jit = { after: Number(globalThis.process?.env?.JIT ?? 50_000), funcs: 4000 };
+  static jit = { after: Number(globalThis.process?.env?.JIT ?? 50_000), funcs: 32_000 };
 
   #x;
   #h;
@@ -59,12 +60,14 @@ export class Jarvis {
    * `disks`, a list of { name, size }, disks whose requests nextDiskRequest() returns.
    * `mounts` is a list of tags, for file systems and nextMessage(), and `console` =
    * { cols, rows } a virtio console of that size, hvc0 to Linux. `seed`, 32 bytes, is
-   * where the guest's random numbers start.
+   * where the guest's random numbers start. `profile` says which code to compile sooner
+   * than that turns out to be worth it (docs/speed.md).
    * @param {BufferSource | WebAssembly.Module} wasm
    */
   static async createLinux(wasm, {
     firmware, kernel, initrd = new Uint8Array(), args = "", ramMiB = 256, js = false,
     seed = crypto.getRandomValues(new Uint8Array(32)), disks = [], mounts = [], console = { cols: 0, rows: 0 },
+    profile,
   }) {
     const j = await Jarvis.create(wasm, { ramMiB: 1 });
     const x = j.#x;
@@ -81,12 +84,13 @@ export class Jarvis {
       ramMiB, ...refs.slice(0, 4).flat(), js, refs[4][0], ...refs.slice(5).flat(), console.cols, console.rows);
     for (const r of refs) x.jarvis_free(...r);
     if (j.#h === 0) throw new Error("the kernel is not a RISC-V Image, or RAM is too small");
-    j.#startJit();
+    j.#startJit(profile);
     return j;
   }
 
-  #startJit() {
-    this.#x.jarvis_jit(this.#h, Jarvis.jit.after, Jarvis.jit.funcs);
+  #startJit(profile = new Uint8Array()) {
+    const { after, funcs } = Jarvis.jit;
+    this.#with(profile, (p, n) => this.#x.jarvis_jit(this.#h, after, funcs, p, n));
   }
 
   // Linear memory moves when it grows, so views are made fresh each time.

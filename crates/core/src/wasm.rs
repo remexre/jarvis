@@ -1,4 +1,4 @@
-//! Writes WebAssembly modules, as much of them as jit.rs needs.
+//! Writes WebAssembly modules, as much of them as jit/ needs.
 
 /// Appends an unsigned LEB128.
 fn uint(out: &mut Vec<u8>, mut v: u32) {
@@ -28,6 +28,7 @@ pub const I64: u8 = 0x7e;
 #[repr(u8)]
 #[allow(dead_code)]
 pub enum I {
+    Unreachable = 0,
     Return = 0x0f,
     Drop = 0x1a,
     Select,
@@ -98,6 +99,8 @@ pub struct Code {
     pub out: Vec<u8>,
     /// How many blocks are open.
     pub depth: u32,
+    /// Branches and whether they are likely taken, by where they are in `out`.
+    hints: Vec<(u32, bool)>,
 }
 
 impl Code {
@@ -136,6 +139,19 @@ impl Code {
         self.out.push(0x0d);
         uint(&mut self.out, self.depth - to);
     }
+    /// The next instruction is a `br_if` or an `if`, and most likely it does so or not.
+    /// Engines that know nothing about this ignore it.
+    pub fn hint(&mut self, likely: bool) {
+        self.hints.push((self.out.len() as u32, likely));
+    }
+    /// Pops a number and goes to that one of `to`.
+    pub fn br_table(&mut self, to: &[u32], other: u32) {
+        self.out.push(0x0e);
+        uint(&mut self.out, to.len() as u32);
+        for &t in to.iter().chain([&other]) {
+            uint(&mut self.out, self.depth - t);
+        }
+    }
     pub fn get(&mut self, local: u32) {
         self.out.push(0x20);
         uint(&mut self.out, local);
@@ -165,6 +181,12 @@ impl Code {
         self.out.push(0x10);
         uint(&mut self.out, func);
     }
+    /// Calls a function of a type in the table, whose index is on the stack.
+    pub fn call_indirect(&mut self, ty: u32) {
+        self.out.push(0x11);
+        uint(&mut self.out, ty);
+        self.out.push(0);
+    }
 }
 
 fn section(out: &mut Vec<u8>, id: u8, body: &[u8]) {
@@ -176,15 +198,32 @@ fn section(out: &mut Vec<u8>, id: u8, body: &[u8]) {
 /// Parameters and results.
 pub type Type<'a> = (&'a [u8], &'a [u8]);
 
-/// A module with one function, the export `f`. It imports a memory, `e.m`, and a function
-/// for each entry of `imports`, `e.0` and so on. `locals` is how many of which type, besides
-/// the parameters.
-pub fn module(imports: &[Type], ty: Type, locals: &[(u32, u8)], code: &[u8]) -> Vec<u8> {
+pub struct Func {
+    /// Which one of the module's own types it has.
+    pub ty: u8,
+    /// How many of which type, besides the parameters.
+    pub locals: Vec<(u32, u8)>,
+    pub code: Code,
+}
+
+fn put_locals(out: &mut Vec<u8>, locals: &[(u32, u8)]) {
+    uint(out, locals.len() as u32);
+    for &(n, ty) in locals {
+        uint(out, n);
+        out.push(ty);
+    }
+}
+
+/// A module with functions of some types, the first of which it puts in the table `e.t`, at the
+/// indices in `at`. Besides that it imports a memory, `e.m`, and a function for each entry of
+/// `imports`: `e.A`, `e.B` and so on. Those come first when functions are numbered, as they do
+/// with types.
+pub fn module(imports: &[Type], types: &[Type], at: &[u32], funcs: &[Func]) -> Vec<u8> {
     let mut out = b"\0asm\x01\0\0\0".to_vec();
     let n = imports.len() as u8;
-    assert!(n < 10);
-    let mut b = vec![n + 1];
-    for (params, results) in imports.iter().chain([&ty]) {
+    assert!(n <= 26);
+    let mut b = vec![n + types.len() as u8];
+    for (params, results) in imports.iter().chain(types) {
         b.push(0x60);
         for side in [params, results] {
             uint(&mut b, side.len() as u32);
@@ -192,25 +231,53 @@ pub fn module(imports: &[Type], ty: Type, locals: &[(u32, u8)], code: &[u8]) -> 
         }
     }
     section(&mut out, 1, &b);
-    let mut b = vec![n + 1];
-    b.extend(b"\x01e\x01m\x02\0\0");
+    let mut b = vec![n + 2];
+    b.extend(b"\x01e\x01m\x02\0\0\x01e\x01t\x01\x70\0\0");
     for i in 0..n {
-        b.extend([1, b'e', 1, b'0' + i, 0, i]);
+        b.extend([1, b'e', 1, b'A' + i, 0, i]);
     }
     section(&mut out, 2, &b);
-    section(&mut out, 3, &[1, n]);
-    section(&mut out, 7, &[1, 1, b'f', 0, n]);
-    let mut body = vec![];
-    uint(&mut body, locals.len() as u32);
-    for &(n, ty) in locals {
-        uint(&mut body, n);
-        body.push(ty);
+    let count = funcs.len() as u32;
+    let mut b = vec![];
+    uint(&mut b, count);
+    b.extend(funcs.iter().map(|f| n + f.ty));
+    section(&mut out, 3, &b);
+    let mut b = vec![];
+    uint(&mut b, at.len() as u32);
+    for (i, &at) in at.iter().enumerate() {
+        b.extend([0, 0x41]);
+        int(&mut b, at as i64);
+        b.extend([0x0b, 1]);
+        uint(&mut b, n as u32 + i as u32);
     }
-    body.extend(code);
-    body.push(0x0b);
-    let mut b = vec![1];
-    uint(&mut b, body.len() as u32);
-    b.extend(body);
+    section(&mut out, 9, &b);
+    // Hints are where they are from the start of the locals on.
+    let name = b"metadata.code.branch_hint";
+    let mut b = vec![name.len() as u8];
+    b.extend(name);
+    uint(&mut b, funcs.iter().filter(|f| !f.code.hints.is_empty()).count() as u32);
+    let mut head = vec![];
+    for (i, f) in funcs.iter().enumerate().filter(|(_, f)| !f.code.hints.is_empty()) {
+        head.clear();
+        put_locals(&mut head, &f.locals);
+        uint(&mut b, n as u32 + i as u32);
+        uint(&mut b, f.code.hints.len() as u32);
+        for &(at, likely) in &f.code.hints {
+            uint(&mut b, head.len() as u32 + at);
+            b.extend([1, likely as u8]);
+        }
+    }
+    section(&mut out, 0, &b);
+    let mut b = vec![];
+    uint(&mut b, count);
+    for f in funcs {
+        head.clear();
+        put_locals(&mut head, &f.locals);
+        uint(&mut b, (head.len() + f.code.out.len() + 1) as u32);
+        b.extend(&head);
+        b.extend(&f.code.out);
+        b.push(0x0b);
+    }
     section(&mut out, 10, &b);
     out
 }

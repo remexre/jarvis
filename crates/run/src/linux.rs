@@ -5,6 +5,9 @@
 //!                  same input then match exactly, natively and in wasm.
 //!   --type FILE    type the lines of FILE, one at each shell prompt, in place
 //!                  of the terminal
+//!   --profile FILE
+//!                  write what ran most while each line of --type did to FILE, for the
+//!                  wasm hart to compile early (docs/speed.md)
 //!   --append ARGS  more kernel arguments
 //!   --dir DIR      where the images are (target/linux)
 //!   --disk FILE    a disk image, to go with those in DIR/disks
@@ -18,6 +21,7 @@ use crate::{flush_console, ticks, SLICE};
 use jarvis_9p::{Mount, Server};
 use jarvis_core::boot::{self, Linux};
 use jarvis_core::disk::SECTOR;
+use jarvis_core::jit::Host;
 use jarvis_core::{Board, Config, Cpu};
 use std::collections::VecDeque;
 use std::fs::File;
@@ -34,22 +38,46 @@ const BOOTARGS: &str = "console=ttyS0 earlycon=sbi panic=-1";
 const COUNTED_SLICE: u32 = 80_000;
 const CTRL_RBRACKET: u8 = 0x1d;
 
+/// How much of the steps of a line a profile accounts for, and how much is in what it takes for
+/// hot.
+const SHARE: f64 = 0.97;
+const HOT: f64 = 0.7;
+
+/// A host that has the hart note what it runs.
+struct Recording;
+impl Host for Recording {
+    const COMPILES: bool = false;
+    const RECORDS: bool = true;
+    fn table() -> u32 {
+        unreachable!()
+    }
+    fn enter(_: *mut (), _: u32, _: u32, _: u32, _: u32) -> u32 {
+        unreachable!()
+    }
+    fn load(_: &[u8]) -> bool {
+        false
+    }
+}
+
 /// Lines to type, each once the output ends in a shell prompt.
 struct Script {
     lines: VecDeque<String>,
     tail: Vec<u8>,
 }
 impl Script {
-    fn see(&mut self, out: &[u8], cpu: &mut Cpu<Board>) {
+    /// Returns whether there was a prompt.
+    fn see(&mut self, out: &[u8], cpu: &mut Cpu<Board>) -> bool {
         self.tail.extend(out);
         self.tail.drain(..self.tail.len().saturating_sub(16));
-        if boot::at_prompt(&self.tail) {
+        let prompt = boot::at_prompt(&self.tail);
+        if prompt {
             if let Some(l) = self.lines.pop_front() {
                 self.tail.clear();
                 cpu.bus.type_in(format!("{l}\r").as_bytes());
                 cpu.update_irqs();
             }
         }
+        prompt
     }
 }
 
@@ -90,6 +118,7 @@ fn stdin_thread() -> Receiver<Vec<u8>> {
 
 pub fn main(mut args: impl Iterator<Item = String>) -> i32 {
     let (mut ram, mut max, mut counted, mut script) = (256, u64::MAX, false, None);
+    let mut profile = None;
     let (mut append, mut dir) = (String::new(), "target/linux".to_string());
     let (mut disks, mut own_disks) = (vec![], true);
     let mut mounts: Vec<Mount> = vec![];
@@ -100,6 +129,7 @@ pub fn main(mut args: impl Iterator<Item = String>) -> i32 {
             "--max-steps" => max = val().parse().expect("--max-steps N"),
             "--counted" => counted = true,
             "--type" => script = Some(val()),
+            "--profile" => profile = Some(val()),
             "--append" => append = val(),
             "--dir" => dir = val(),
             "--disk" => disks.push(PathBuf::from(val())),
@@ -176,6 +206,10 @@ pub fn main(mut args: impl Iterator<Item = String>) -> i32 {
         std::process::exit(2);
     });
 
+    if profile.is_some() {
+        cpu.record();
+    }
+
     let input = if script.is_none() { Some(stdin_thread()) } else { None };
     let raw = if input.is_some() { RawTerminal::new() } else { None };
     let start = Instant::now();
@@ -185,7 +219,12 @@ pub fn main(mut args: impl Iterator<Item = String>) -> i32 {
         let t = Instant::now();
         let mut served = false;
         let slice = if counted { COUNTED_SLICE } else { SLICE };
-        let ran = if counted { cpu.run_counted(slice) } else { cpu.run(slice) };
+        let ran = match (counted, profile.is_some()) {
+            (true, true) => cpu.run_counted_on::<Recording>(slice),
+            (true, false) => cpu.run_counted(slice),
+            (false, true) => cpu.run_on::<Recording>(slice),
+            (false, false) => cpu.run(slice),
+        };
         steps += ran as u64;
         busy += t.elapsed();
         while let Some((n, r)) = cpu.bus.disk_request() {
@@ -206,13 +245,18 @@ pub fn main(mut args: impl Iterator<Item = String>) -> i32 {
         }
         let out = flush_console(&mut cpu);
         if let Some(c) = cpu.bus.exit {
+            if profile.is_some() {
+                cpu.record().keep(SHARE, HOT);
+            }
             break if c == 0 { "powered off".into() } else { format!("stopped with code {c}") };
         }
         if steps >= max {
             break format!("still running at pc {:#x}", cpu.pcc.addr);
         }
         if let Some(s) = &mut script {
-            s.see(&out, &mut cpu);
+            if s.see(&out, &mut cpu) && profile.is_some() {
+                cpu.record().keep(SHARE, HOT);
+            }
         }
         if !counted {
             cpu.bus.clint.mtime = ticks(start.elapsed());
@@ -252,6 +296,12 @@ pub fn main(mut args: impl Iterator<Item = String>) -> i32 {
         }
     };
     drop(raw);
+    if let Some(p) = profile {
+        if let Err(e) = std::fs::write(&p, cpu.record().profile().write()) {
+            eprintln!("{p}: {e}");
+            return 1;
+        }
+    }
     println!(
         "\njarvis: {why} after {steps} steps in {:.2}s, {:.0} million/s while running; RAM hash {:016x}",
         start.elapsed().as_secs_f64(),

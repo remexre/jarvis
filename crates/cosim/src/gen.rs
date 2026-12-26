@@ -588,6 +588,7 @@ pub fn fill_loops(cpu: &mut Cpu<TestBus>, r: &mut Rng, cfg: Config) {
         function(&mut cpu.bus.ram, r, &starts, i, code_end);
     }
     let bounded = r.pct(50);
+    let wide = r.pct(50);
     let code = |r: &mut Rng, off: Option<u32>| {
         let mut c = f.root();
         c.meta = f.with_mode(c.meta, false);
@@ -600,27 +601,18 @@ pub fn fill_loops(cpu: &mut Cpu<TestBus>, r: &mut Rng, cfg: Config) {
     };
     // Most pointers that memory is accessed through have to be good.
     for i in 8..16 {
-        let mut c = f.root();
-        c.addr = RAM_BASE + (CODE_PAGES << 12) + (r.below((PT_PAGE - CODE_PAGES) << 12) & !7);
-        if r.pct(4) {
-            // To code that is likely to run.
-            c.addr = (RAM_BASE + r.pick(&starts) + r.below(96)) & !7;
-        }
-        if r.pct(50) {
-            c = f.set_bounds(c, 8 << r.below(9), false);
-        }
-        match r.below(20) {
-            0..=2 => c = f.ypermc(c, perm_mask(r)),
-            3 | 4 => c = f.ypermc(c, perm::LM),
-            5 => c = f.ypermc(c, perm::C),
-            6 => c = Cap::int(r.below(20)),
-            _ => {}
-        }
+        let c = pointer(r, &f, &starts, wide);
         cpu.x[i] = c;
         cpu.bus.ram.store_cap(table as usize + 8 * (i - 8), c.bits(), c.tag);
     }
     if r.pct(80) {
-        cpu.x[2] = Cap { addr: RAM_BASE + (CODE_PAGES << 12) + 8 * r.below(256), ..f.root() };
+        let sp = (CODE_PAGES << 12) + 8 * r.below(256);
+        cpu.x[2] = Cap { addr: RAM_BASE + sp, ..f.root() };
+        // More of them on the stack, so that one place sees many.
+        for i in 0..POINTERS {
+            let c = pointer(r, &f, &starts, wide);
+            cpu.bus.ram.store_cap((sp + STACK + 8 * i) as usize, c.bits(), c.tag);
+        }
     }
     for i in 16..24 {
         cpu.x[i] = Cap::int(r.pick(&[0, 1, !0, !0, 1 << 31, 1 << 31, i32::MAX as u32, 0x1234_5678]));
@@ -676,6 +668,73 @@ pub fn fill_loops(cpu: &mut Cpu<TestBus>, r: &mut Rng, cfg: Config) {
     cpu.sync();
 }
 
+/// Where `fill_loops` puts pointers above the stack pointer, and how many.
+const STACK: u32 = 1024;
+const POINTERS: u32 = 16;
+
+/// A pointer to data that is mostly good, and if it is not to be `wide`, has bounds.
+fn pointer(r: &mut Rng, f: &CapFmt, starts: &[u32], wide: bool) -> Cap {
+    let data = RAM_BASE + (CODE_PAGES << 12);
+    let mut c = f.root();
+    c.addr = data + (r.below((PT_PAGE - CODE_PAGES) << 12) & !7);
+    if r.pct(8) {
+        // The end of a page.
+        c.addr = (c.addr | 0xfff) - 7 - 8 * r.below(4);
+    }
+    if r.pct(4) {
+        // To code that is likely to run.
+        c.addr = (RAM_BASE + r.pick(starts) + r.below(96)) & !7;
+    }
+    match r.below(if wide { 10 } else { 6 }) {
+        0..=3 => {
+            c = f.set_bounds(c, (8 << r.below(9)) - r.pick(&[0, 0, 0, 2, 4, 5]), false);
+            if r.pct(50) {
+                // Not at the start, for what steps through it.
+                let len = f.reaches(c).map_or(0, |b| b.1 as u32);
+                c.addr += r.below(len) & !7;
+            }
+            if r.pct(20) {
+                c = f.yaddrw(c, c.addr - 8 * r.below(33), false);
+            }
+        }
+        // These all have the same metadata.
+        4 | 5 => {
+            c.addr = data + 0x800 * r.below(8) + 0x80;
+            c = f.set_bounds(c, 0x300, false);
+            c.addr += 8 * r.below(64);
+        }
+        _ => {}
+    }
+    match r.below(20) {
+        0..=2 => c = f.ypermc(c, perm_mask(r)),
+        3 | 4 => c = f.ypermc(c, perm::LM),
+        5 => c = f.ypermc(c, perm::C),
+        6 => c = Cap::int(r.below(20)),
+        7 => c = c.sealed_entry(),
+        _ => {}
+    }
+    c
+}
+
+/// Copies the first page of code to the others, with another number in the instruction at 0x100,
+/// and turns on paging. This is for crates/jitcheck.
+#[allow(dead_code)]
+pub fn copy_pages(cpu: &mut Cpu<TestBus>) {
+    let ram = &mut cpu.bus.ram;
+    for page in 0..16 {
+        let v = ((RAM_BASE >> 12) + page) << 10 | 0xcf;
+        ram.store(((PT_PAGE + 1) as usize) << 12 | (page as usize) << 2, 4, v);
+        for at in (0..0x1000).step_by(4).filter(|_| (1..CODE_PAGES).contains(&page)) {
+            let w = ram.load(at, 4) + if at == 0x100 { page << 20 } else { 0 };
+            ram.store((page as usize) << 12 | at, 4, w);
+        }
+    }
+    ram.store((PT_PAGE as usize) << 12 | 0x200 << 2, 4, ((RAM_BASE >> 12) + PT_PAGE + 1) << 10 | 1);
+    cpu.prv = Priv::S;
+    cpu.csr.menvcfg |= 1 << 9;
+    cpu.csr.satp = 1 << 31 | ((RAM_BASE >> 12) + PT_PAGE);
+}
+
 /// Has two pages of code trade places, as far as the page table is concerned. This is for
 /// crates/jitcheck.
 #[allow(dead_code)]
@@ -709,6 +768,37 @@ fn function(ram: &mut jarvis_core::Ram, r: &mut Rng, starts: &[u32], me: usize, 
     for _ in 0..blocks_left {
         for _ in 0..r.below(items) {
             match r.below(if items == 3 { 10 } else { 20 }) {
+                // Another pointer.
+                0..=2 if r.pct(70) => {
+                    let (by, rd) = (STACK + 8 * r.below(POINTERS), 8 + r.below(8));
+                    put(&mut at, by << 20 | 2 << 15 | 1 << 12 | rd << 7 | 0x7b, 4);
+                }
+                // Two accesses through one register, and something in between.
+                0..=2 if r.pct(40) => {
+                    let (p, q) = (8 + r.below(8), 8 + r.below(8));
+                    let by = r.pick(&[8, 8, 264, 1024, 2040]);
+                    let imm = |by: u32, rs1: u32, f3: u32, rd: u32, op: u32| (by & 0xfff) << 20 | rs1 << 15 | f3 << 12 | rd << 7 | op;
+                    let change = match r.below(8) {
+                        0..=2 => imm(STACK + 8 * r.below(POINTERS), 2, 1, p, 0x7b),
+                        3 => imm(r.u32(), 0, 0, p, 0x13),
+                        // There and back.
+                        4 | 5 => imm(by, p, 4, p, 0x7b),
+                        6 => 3 << 25 | q << 15 | p << 7 | 0x7b,
+                        _ => imm(1, 5, 0, 5, 0x13),
+                    };
+                    let access = |r: &mut Rng, back: bool| {
+                        let by = if back && r.pct(50) { by.wrapping_neg() } else { r.pick(&[0, 0, 4, 8, !2047]) };
+                        let x = 5 + r.below(3);
+                        match r.below(5) {
+                            0 | 1 => imm(by, p, 2, x, 0x03),
+                            2 => imm(by, p, 1, x, 0x7b),
+                            f => (by >> 5 & 0x7f) << 25 | x << 20 | p << 15 | 2 << 12 | (by & 31) << 7 | if f == 3 { 0x23 } else { 0x7b },
+                        }
+                    };
+                    for w in [access(r, false), change, access(r, true)] {
+                        put(&mut at, w, 4);
+                    }
+                }
                 // Steps through memory.
                 0..=2 => {
                     let (rd, by) = (8 + r.below(8), r.pick(&[1u32, 4, 8, 16, !0, !7]) & 0xfff);
@@ -733,7 +823,7 @@ fn function(ram: &mut jarvis_core::Ram, r: &mut Rng, starts: &[u32], me: usize, 
                     }
                 }
                 5 => {
-                    let to = if r.pct(3) { r.u32() & !1 } else { r.pick(starts).wrapping_sub(at) };
+                    let to = if r.pct(6) { r.u32() & !1 } else { r.pick(starts).wrapping_sub(at) };
                     if r.pct(50) {
                         put(&mut at, jal(1, to), 4);
                     } else {
@@ -748,7 +838,7 @@ fn function(ram: &mut jarvis_core::Ram, r: &mut Rng, starts: &[u32], me: usize, 
                     let rr = |f7: u32, rs2: u32, rs1: u32, rd: u32| f7 << 25 | rs2 << 20 | rs1 << 15 | rd << 7 | 0x7b;
                     let (p, q) = (8 + r.below(8), 8 + r.below(8));
                     let by = 8 * r.below(4);
-                    let list = match r.below(10) {
+                    let list = match r.below(11) {
                         // A function's link, to memory and back, or that of another one.
                         0 | 1 => vec![1 << 20 | 2 << 15 | 2 << 12 | 0x7b],
                         2 => vec![2 << 15 | 1 << 12 | 1 << 7 | 0x7b],
@@ -768,6 +858,12 @@ fn function(ram: &mut jarvis_core::Ram, r: &mut Rng, starts: &[u32], me: usize, 
                         ],
                         // The length of the stack pointer, after an access through it.
                         7 => vec![by << 20 | 2 << 15 | 2 << 12 | 6 << 7 | 0x03, rr(0b1111010, 3, 2, 5)],
+                        // An access where the bounds of a pointer that is a little below them
+                        // would be if they were 1 KiB lower.
+                        8 => {
+                            let at = (8 * r.below(40)).wrapping_sub(1024) & 0xfff;
+                            vec![at << 20 | p << 15 | 2 << 12 | 6 << 7 | 0x03]
+                        }
                         // Division of integers that are special to it.
                         _ => {
                             let (a, b) = (16 + r.below(8), 16 + r.below(8));

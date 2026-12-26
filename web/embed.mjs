@@ -13,8 +13,8 @@ export { command, events, feed, file, object, value } from "./page.mjs";
  *
  * @param {object} [o] whatever Machine takes, except `wasm`, and
  * @param {string | URL} [o.images] the directory with jarvis_wasm.wasm, fw_dynamic.bin,
- *   Image, rootfs.cpio and maybe disks/, relative to the page. Files other than disks
- *   may be packed with zstd
+ *   Image, rootfs.cpio and maybe disks/ and profile, relative to the page. Files other
+ *   than disks may be packed with zstd
  * @param {{write(bytes: Uint8Array), onData(f: (data: string | Uint8Array) => void),
  *   size?: {cols, rows}, onResize?(f: (size: {cols, rows}) => void)}} [o.terminal]
  *   the console: web/term.mjs's Terminal or anything else with these methods, of
@@ -29,16 +29,18 @@ export async function boot({ images = "images", terminal, onConsole, disks, ...r
     if (!r.ok) throw new Error(`${r.url}: ${r.status}`);
     return unpacked(r);
   };
-  const [wasm, firmware, kernel, initrd, found] = await Promise.all([
+  const [wasm, firmware, kernel, initrd, profile, found] = await Promise.all([
     bytes("jarvis_wasm.wasm").then((b) => WebAssembly.compile(b)),
     ...["fw_dynamic.bin", "Image", "rootfs.cpio"].map(bytes),
+    // Everything works without it, but programs on the disks start out slower.
+    bytes("profile").catch(() => undefined),
     disks ?? splitDisks(new URL("disks", base).href),
   ]);
   const machine = new Machine({
     ...(terminal?.size && { size: terminal.size }),
     ...rest,
     wasm,
-    images: { firmware, kernel, initrd },
+    images: { firmware, kernel, initrd, profile },
     disks: found,
     onConsole(data) {
       terminal?.write(data);

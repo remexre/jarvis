@@ -20,6 +20,7 @@ pub mod jsport;
 pub mod mmu;
 pub mod p9;
 pub mod plic;
+pub mod profile;
 pub mod rvc;
 pub mod uart;
 pub mod virtio;
