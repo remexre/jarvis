@@ -5,6 +5,7 @@ from read-only disks, whose contents are fetched as they are read:
 
 - **base**: bash, which is then the shell, GNU coreutils, findutils, diffutils, grep,
   sed, gawk, make, patch and less
+- also on **base**: doas and shadow, for [accounts](users.md)
 - **tools**: vim, tmux and git
 - **dev**: clang, lld and LLVM's `ar`, `nm`, `objdump` and so on, with the headers and
   static libraries of musl, libc++ and ncurses
@@ -25,7 +26,7 @@ cc -o hello hello.c && ./hello
 because programs used to rely on it, which halves the time for `<iostream>`; a program
 that misses one wants `-U_LIBCPP_REMOVE_TRANSITIVE_INCLUDES`. Use
 `make` as usual; `CC` is `cc`. There are no shared libraries. To keep your work, do it
-in `/home` in the page, which the browser keeps ([browser-files.md](browser-files.md)), or
+in your home in the page, which the browser keeps ([browser-files.md](browser-files.md)), or
 in a directory of the host ([host-files.md](host-files.md)).
 
 Vim is the full kind ("huge"), with its help, syntax files and English spelling, and `vi`
@@ -93,11 +94,11 @@ some of what they need from `base`, and how long the guest takes, once it has th
 
 ```sh
 scripts/build-cheri.sh            # the cross compiler, the kernel and the sysroot
-scripts/build-sets.sh             # all steps; or name some: base tools cxx gdb compiler dev disks
+scripts/build-sets.sh             # all steps; or name some: base accounts tools cxx gdb compiler dev disks
 scripts/check-sets.sh             # tests them natively; or: node, firefox
 ```
 
-With Nix: `guest-base`, `guest-tools`, `guest-gdb`, `guest-llvm`, `guest-dev`, `cheri-cxx` and `cheri-disks`, all in
+With Nix: `guest-base`, `guest-accounts`, `guest-tools`, `guest-gdb`, `guest-llvm`, `guest-dev`, `cheri-cxx` and `cheri-disks`, all in
 `cheri-images`.
 
 The guest's clang is as much work to build as the one that builds it.

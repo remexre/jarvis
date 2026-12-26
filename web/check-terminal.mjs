@@ -29,7 +29,7 @@ async function wait(what, get, check) {
 }
 const see = (what, check) => wait(what, rows, check);
 const same = (what, get, ...want) => wait(what, get, (got) => got.join() === want.join());
-const PROMPT = "~ #";
+const PROMPT = "user@jarvis ~ $";
 /** The rows from the last command that starts like this, once it has ended. */
 const after = (all, command) => {
   const at = all.findLastIndex((l) => l.startsWith(`${PROMPT} ${command}`));
@@ -52,7 +52,7 @@ try {
 
   await run(`echo helo wrld${KEY.Left.repeat(3)}o`);
   await see("typing, and editing with the arrows", says("echo helo world", "helo world"));
-  await same("only the letters of the font were fetched", pieces, "regular-latin");
+  await same("only the letters of the font were fetched, bold ones for the prompt", pieces, "bold-latin", "regular-latin");
   await run("printf '\\316\\273 \\342\\224\\200 \\344\\270\\255| \\033[1mbold\\033[m\\n'");
   await see("Greek, a line, a wide character and bold", says("printf", "λ ─ 中| bold"));
   // The line is drawn, not a character of the font, which has no Chinese either.
@@ -113,7 +113,7 @@ try {
   const small = await size();
   await see("programs hear of a new one", (all) => all.at(-2) === small);
   await run("vi /init");
-  await see("vi takes the whole of it", (all) => `${all.length}` === small.split(" ")[0] && /^"\/init" \d+L/.test(all.at(-1)));
+  await see("vi takes the whole of it", (all) => `${all.length}` === small.split(" ")[0] && /^"\/init" (\[readonly\] )?\d+L/.test(all.at(-1)));
   await shot("vi");
   await b.js("document.body.style.width = document.body.style.height = ''");
   await see("and again when that grows", (all) => `${all.length}` === large.split(" ")[0] && /1,1 +Top$/.test(all.at(-1)));
@@ -127,9 +127,9 @@ try {
   await see("tmux", (all) => all.at(-1)?.startsWith("[0] 0:bash*") && all[0] === PROMPT);
   await b.keys("b", "Control");
   await b.keys("%");
-  await see("splits its window", (all) => all.slice(0, -1).every((l) => l.includes("│")) && / │~ #$/.test(all[0]));
+  await see("splits its window", (all) => all.slice(0, -1).every((l) => l.includes("│")) && / │user@jarvis ~ \$$/.test(all[0]));
   await run("tmux set -g mouse on; vi -c 'syntax on' /init");
-  await see("vi in one half", (all) => all.some((l) => /│"\/init" \d+L/.test(l)));
+  await see("vi in one half", (all) => all.some((l) => /│"\/init" (\[readonly\] )?\d+L/.test(l)));
   await shot("tmux");
   await b.drag(await point(3, 9), await point(3, 9));
   await run("echo here");

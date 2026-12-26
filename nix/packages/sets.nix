@@ -83,6 +83,13 @@ rec {
     cp -r $OUT/sets/base $out/set
     cp -r $OUT/sets-build/ncurses/root $out/ncurses
   '';
+  # doas and shadow, which go on the same disk.
+  guest-accounts = step "accounts" ([ ../../linux/sets/accounts-sources.list ../../linux/sets/shadow.patch ] ++ gnu) {
+    nativeBuildInputs = [ bison ];
+  } (link-tarballs ../../linux/sets/accounts-sources.list) ''
+    mkdir $out
+    cp -r $OUT/sets/accounts $out/set
+  '';
   # vim, tmux and git.
   guest-tools = step "tools" ([
     ../../linux/sets/tools-sources.list
@@ -145,6 +152,7 @@ rec {
   } ''
     mkdir $OUT/sets
     ln -s ${guest-base}/set $OUT/sets/base
+    ln -s ${guest-accounts}/set $OUT/sets/accounts
     ln -s ${guest-tools}/set $OUT/sets/tools
     ln -s ${guest-dev}/set $OUT/sets/dev
     ln -s ${guest-gdb}/set $OUT/sets/gdb

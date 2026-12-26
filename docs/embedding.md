@@ -30,12 +30,12 @@ program and a [JavaScript process](js-processes.md) all use them the same way.
 ```
 
 ```sh
-~ # cat /page/title
+~ $ cat /page/title
 Hello
-~ # date > /page/title
-~ # highlight 'a[href^=http]'
+~ $ date > /page/title
+~ $ highlight 'a[href^=http]'
 12 found
-~ # while read x y; do echo "$x across"; done < /page/clicks
+~ $ while read x y; do echo "$x across"; done < /page/clicks
 ```
 
 `web/demo.html` is a page like that. After `scripts/build-cheri.sh`, run

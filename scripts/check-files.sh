@@ -16,13 +16,24 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 case $how in
   store) node web/check-store.mjs 100
-    printf 'SEEDS=%s filecheck /home\nexit\n' "${SEEDS:-10}" >"$tmp/1"
-    printf 'filecheck /home again\nexit\n' >"$tmp/2"
-    for i in 1 2; do
+    printf 'SEEDS=%s doas filecheck ~\nexit\n' "${SEEDS:-10}" >"$tmp/1"
+    printf 'doas filecheck ~ again\nexit\n' >"$tmp/2"
+    # What a /home from before there was a user looks like, and one where moving it was
+    # cut short. The next start moves everything to /home/user.
+    old='mkdir -p proj/.git; echo a b >"proj/a b"; ln -s proj/a\ b l; echo old >.gitconfig; echo mine >.bashrc; mkdir user; echo x >user/x'
+    printf '%s\n' "doas sh -c 'cd /home; rm -rf * .moved; $old'" exit >"$tmp/3"
+    look="cat .gitconfig .bashrc l user/x | xargs; ls -A /home ~ | xargs; find ~ ! -user user; echo end"
+    printf '%s\n' "$look" "doas sh -c 'cd /home; rm .moved; mv user .moving; mv .moving/proj .moving/l .'" exit >"$tmp/4"
+    printf '%s\n' "$look" exit >"$tmp/5"
+    for i in 1 2 3 4 5; do
       timeout "${TIMEOUT:-600}" node web/run-js.mjs --dir "$dir" --home "$tmp/home" --type "$tmp/$i" >"$tmp/out"
-      sed -n '/# .*filecheck/,$p' "$tmp/out" | tr -d '\r'
+      sed -n '/[$].* ~/,$p' "$tmp/out" | tr -d '\r'
       if grep -aE "unhandled signal|Oops|BUG:|WARNING:" "$tmp/out"; then echo "something crashed"; exit 1; fi
-      grep -q "filecheck: 0 failed" "$tmp/out"
+      case $i in
+        [12]) grep -q "filecheck: 0 failed" "$tmp/out" ;;
+        [45]) tr -d '\r' <"$tmp/out" | grep -A2 "old mine a b x$" | tail -n 2 | diff - <(
+          echo "/home: .moved user /home/user: .bash_profile .bashrc .gitconfig l proj user"; echo end) ;;
+      esac
     done
     exit ;;
   home | folder) node "web/check-$how.mjs" --dir "$dir"; exit ;;

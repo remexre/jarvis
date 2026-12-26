@@ -1,0 +1,5 @@
+# What useradd does if it is not told otherwise.
+HOME=/home
+SHELL=/usr/bin/bash
+SKEL=/etc/skel
+CREATE_MAIL_SPOOL=no

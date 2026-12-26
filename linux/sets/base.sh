@@ -14,7 +14,9 @@ base() {
   local curses=(CPPFLAGS="-I$work/ncurses/root/usr/include -I$work/ncurses/root/usr/include/ncursesw"
     LDFLAGS="-L$work/ncurses/root/usr/lib")
   # Its generators for the build machine are not C23, which new compilers take them for.
-  gnu bash CC_FOR_BUILD="cc -std=gnu17" --without-bash-malloc --with-curses "${curses[@]}" \
+  # The two files in /etc are where Gentoo has them: linux/etc/bash.
+  gnu bash CC_FOR_BUILD="cc -std=gnu17" --without-bash-malloc --with-curses \
+    CPPFLAGS="${curses[0]#*=} -DSYS_BASHRC='\"/etc/bash/bashrc\"' -DSYS_BASH_LOGOUT='\"/etc/bash/bash_logout\"'" "${curses[1]}" \
     bash_cv_termcap_lib=libncursesw bash_cv_func_sigsetjmp=present bash_cv_getcwd_malloc=yes \
     bash_cv_job_control_missing=present bash_cv_sys_named_pipes=present bash_cv_wcontinued_broken=no \
     ac_cv_func_strtoimax=yes bash_cv_func_strtoimax=no bash_cv_printf_a_format=yes bash_cv_unusable_rtsigs=no

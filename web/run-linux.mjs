@@ -8,6 +8,7 @@ import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { fileDisks } from "./file-disks.mjs";
 import { Jarvis } from "./jarvis.mjs";
+import { PROMPT } from "./prompt.mjs";
 
 // crates/run/src/linux.rs has the same two.
 const BOOTARGS = "console=ttyS0 earlycon=sbi panic=-1";
@@ -80,7 +81,7 @@ while (!why) {
   if (steps >= Number(o["max-steps"])) why = "still running";
   if (lines) {
     tail = (tail + Buffer.from(out).toString("latin1")).slice(-16);
-    if ((tail.endsWith("# ") || tail.endsWith("# \x1b[6n")) && lines.length) {
+    if (PROMPT.test(tail) && lines.length) {
       tail = "";
       j.writeConsole(new TextEncoder().encode(lines.shift() + "\r"));
     }

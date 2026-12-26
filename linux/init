@@ -1,21 +1,23 @@
 #!/bin/busybox sh
 # Runs as pid 1 from the initramfs, then hands the console to a shell.
-/bin/busybox mkdir -p /proc /sys /dev /etc /root /tmp /bin /sbin /run /usr/bin /usr/sbin
+/bin/busybox mkdir -p /proc /sys /dev /etc /home /root /tmp /bin /sbin /run /usr/bin /usr/sbin
 /bin/busybox --install -s /bin
 mount -t devtmpfs dev /dev
 mkdir -p /dev/pts /dev/shm
+chmod 1777 /dev/shm
 mount -t proc proc /proc
 ln -s /proc/self/fd /dev/fd
 ln -s fd/0 /dev/stdin
 ln -s fd/1 /dev/stdout
 ln -s fd/2 /dev/stderr
 mount -t sysfs sys /sys
-mount -t devpts pts /dev/pts
+mount -t devpts -o gid=5,mode=620 pts /dev/pts
 mount -t tmpfs tmp /tmp
-mount -t tmpfs run /run
+mount -t tmpfs -o mode=755 run /run
 hostname jarvis
-echo root:x:0:0:root:/root:/bin/sh >/etc/passwd
-echo root:x:0: >/etc/group
+chmod 755 /; chmod 700 /root
+# The files of linux/etc, if this rootfs has them.
+[ -e /etc/passwd ] || { echo root:x:0:0:root:/root:/bin/sh >/etc/passwd; echo root:x:0: >/etc/group; }
 
 # Every disk is a set of files for /usr. They are mounted on top of each other, and
 # on top of that is a layer in memory, so that /usr can be written to.
@@ -62,19 +64,50 @@ for t in /sys/bus/virtio/drivers/9pnet_virtio/virtio*/mount_tag; do
 done
 
 export LANG=C.UTF-8 HOME=/root PATH=/usr/bin:/usr/sbin:/bin:/sbin:/page/bin TERM=${TERM:-vt100}
-# A shell starts where files are kept, if that is there.
-if grep -q " /home 9p rw" /proc/mounts; then
-  export HOME=/home
-  sed -i s,:/root:,:/home:, /etc/passwd
+# Someone logs in as `user`, who becomes root with doas. Without the disk that has that,
+# there would be no way to, so it is root.
+who=root
+if [ -x /usr/bin/login ] && [ -x /usr/bin/doas ]; then
+  who=user
+  # So that gdb can call functions for others than root: docs/debugging.md
+  forge=/proc/sys/cheri/ptrace_forge_cap; [ ! -e $forge ] || echo 1 >$forge
+  # Before there was a user, /home itself was root's home, and what the browser keeps may
+  # be from then. All of it moves to /home/user, once. If the page is closed meanwhile, the
+  # next start goes on.
+  if grep -q "^/home:own /home " /proc/mounts; then
+    old=/home/.moving
+    if [ ! -e /home/.moved ]; then
+      for f in /home/* /home/.[!.]* /home/..?*; do
+        [ "$f" != $old ] && { [ -e "$f" ] || [ -L "$f" ]; } || continue
+        [ -d $old ] || { echo "Moving what is in /home to /home/user"; mkdir $old; }
+        mv "$f" $old/
+      done
+      echo "What was in /home before it had a directory for each user is in user/." >/home/.moved
+    fi
+    if [ -d $old ]; then
+      # A shell read .bashrc by itself then. It is a login shell now.
+      for f in /etc/skel/.*; do [ ! -f "$f" ] || [ -e "$old/${f##*/}" ] || cp "$f" $old/; done
+      chown -hR user:user $old && mv $old /home/user
+    fi
+  fi
+  if [ ! -d /home/user ]; then
+    rm -rf /home/.new
+    cp -r /etc/skel /home/.new && chown -R user:user /home/.new && mv /home/.new /home/user ||
+      sed -i s,:/home/user:,:/tmp:, /etc/passwd # a directory of the host that is read-only
+  fi
 fi
 cd
 echo "$(uname -srm), up $(cut -d' ' -f1 /proc/uptime)s"
 # The console that the kernel was told to use: ttyS0, or hvc0 in the page.
-# bash if a disk has it, and otherwise BusyBox's shell.
 # setsid gives the shell a controlling terminal, so ^C works. Leaving the shell
 # powers off. tmux writes to its standard input, as one may on a terminal, hence the <>.
 tty=$(cat /sys/class/tty/console/active)
-if [ -x /usr/bin/bash ]; then SHELL=/usr/bin/bash; else SHELL=/bin/sh; fi
-export SHELL PS1='\w \$ '
-setsid -c $SHELL -i <>"/dev/$tty" >&0 2>&1
+if [ $who = user ]; then
+  setsid -c login -p -f user <>"/dev/$tty" >&0 2>&1
+else
+  # bash if a disk has it, and otherwise BusyBox's shell.
+  if [ -x /usr/bin/bash ]; then SHELL=/usr/bin/bash; else SHELL=/bin/sh; fi
+  export SHELL PS1='\w \$ '
+  setsid -c $SHELL -i <>"/dev/$tty" >&0 2>&1
+fi
 poweroff -f

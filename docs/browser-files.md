@@ -4,7 +4,7 @@ The page can give the guest two kinds of files by itself, without a server that 
 [directories of the host](host-files.md):
 
 - **`/home` is kept in the browser**, in the private storage that it has for each site.
-  This is on by default in jarvis's own page. The shell starts there.
+  This is on by default in jarvis's own page. The shell starts there, in `/home/user`.
 - **`/media/NAME` is a folder of your computer** that you pick in the page, to read and
   write or only to read. Only browsers made from Chromium can do that, so in Firefox and
   Safari there is no button for it.
@@ -38,6 +38,9 @@ is not kept. Two guests cannot share a file system that both cache.
 most 10 GiB, `df /home` shows what is left, and programs get `ENOSPC` after that. Files
 can still be removed then.
 
+What was in `/home` before it had a directory for each user moves to `/home/user` at the first
+start since: [users.md](users.md#what-stays).
+
 `--mount DIR:/home` takes its place, and `?home=none` turns it off.
 
 ## /media
@@ -47,7 +50,7 @@ next time, and may want you to press "Allow again" then.
 
 What the browser's interface has no words for gets lost:
 
-- **Modes and owners.** Everything is root's and `rwxr-xr-x`. `chmod` succeeds and does
+- **Modes and owners.** Everything is `user`'s and `rwxr-xr-x`. `chmod` succeeds and does
   nothing. Chromium makes new files readable only for you.
 - **Links, pipes and devices** cannot be made: `EPERM`.
 - **Times** cannot be set. A file has the time when it last changed.

@@ -30,7 +30,7 @@ cat /page/writeonly 2>/dev/null; ok $? 1 "no reading without get()"
 echo x >/page/writeonly; ok "$(log)" "set x" "set() alone"
 (echo x >/page/nothing) 2>/dev/null; ok $? 1 "no new files"
 rm /page/text 2>/dev/null; ok $? 1 "no removing them"
-chmod 600 /page/text; ok "$(stat -c %a /page/text)" 600 "chmod"
+chmod 600 /page/text 2>/dev/null; doas chmod 600 /page/text; ok "$? $(stat -c %a /page/text) $(cat /page/text 2>&1 | grep -c denied)" "0 600 1" "chmod, by root"; doas chmod 666 /page/text
 
 # Bytes.
 head -c 300000 /dev/urandom >$t; cat $t >/page/exact; cat /page/exact | cmp - $t; ok $? 0 "300,000 bytes, there and back"

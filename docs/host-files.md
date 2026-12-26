@@ -22,9 +22,9 @@ from somewhere else has none. What a page can do by itself is in
 
 ## What the guest sees
 
-- **Owners.** Your files are root's in the guest, and everybody else's are
-  `nobody`'s (65534). A `chown` to root succeeds and changes nothing, and one to
-  anybody else is `EPERM`.
+- **Owners.** Your files are [`user`'s](users.md) in the guest, and everybody else's are
+  `nobody`'s (65534). What root makes there is `user`'s too: a `chown` to root or to `user`
+  succeeds and changes nothing, and one to anybody else is `EPERM`.
 - **Permissions** are the host's. The guest's root is you there: it cannot write a
   file that you cannot, whatever `ls` suggests. Your umask counts too.
 - **Modes** pass through, but for set-user-id and set-group-id on files, which are

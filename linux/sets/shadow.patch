@@ -1,0 +1,21 @@
+login, su and nologin go to /usr too, and login looks for passwd there. The shell to run a command
+with is the guest's, and not that of the machine that this is built on.
+--- a/configure
++++ b/configure
+@@ -3855,7 +3855,6 @@
+ 
+ 
+ test "$prefix" = "NONE" && prefix="/usr"
+-test "$prefix" = "/usr" && exec_prefix=""
+ 
+ 
+ 
+@@ -17709,7 +17708,7 @@
+ 
+ 
+ 
+-printf "%s\n" "#define SHELL \"$SHELL\"" >>confdefs.h
++printf "%s\n" "#define SHELL \"/bin/sh\"" >>confdefs.h
+ 
+ 
+ 

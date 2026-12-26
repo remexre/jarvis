@@ -1,17 +1,46 @@
 What a debugger may put into the registers and the memory of a program: any capability
-that a program could hold, if it runs as root, and otherwise what it could before, or
-less than what is there. docs/debugging.md says why. Also PTRACE_POKECAP, which was
-declared and did nothing.
+that a program could hold, if it runs as root or cheri.ptrace_forge_cap is 1, and otherwise
+what it could before, or less than what is there. docs/debugging.md says why. Also
+PTRACE_POKECAP, which was declared and did nothing.
 
 diff --git a/arch/riscv/kernel/ptrace.c b/arch/riscv/kernel/ptrace.c
-index 638c2b524..769f828a7 100644
+index 638c2b5..9db8392 100644
 --- a/arch/riscv/kernel/ptrace.c
 +++ b/arch/riscv/kernel/ptrace.c
-@@ -62,6 +62,34 @@ static int riscv_gpr_get(struct task_struct *target,
+@@ -18,6 +18,7 @@
+ #include <linux/elf.h>
+ #include <linux/regset.h>
+ #include <linux/sched.h>
++#include <linux/sysctl.h>
+ #include <linux/sched/task_stack.h>
+ #include <asm/usercfi.h>
+ 
+@@ -62,6 +63,55 @@ static int riscv_gpr_get(struct task_struct *target,
  	return ret;
  }
  
 +#ifdef CONFIG_CHERI_KERNEL
++/* cheri.ptrace_forge_cap: any debugger may do what takes CAP_SYS_PTRACE below. */
++static int ptrace_forge_cap;
++static const struct ctl_table ptrace_sysctls[] = {
++	{
++		.procname	= "ptrace_forge_cap",
++		.data		= &ptrace_forge_cap,
++		.maxlen		= sizeof(int),
++		.mode		= 0644,
++		.proc_handler	= proc_dointvec_minmax,
++		.extra1		= SYSCTL_ZERO,
++		.extra2		= SYSCTL_ONE,
++	},
++};
++
++static int __init ptrace_sysctl_init(void)
++{
++	register_sysctl("cheri", ptrace_sysctls);
++	return 0;
++}
++arch_initcall(ptrace_sysctl_init);
++
 +/*
 + * The capability that a register or a word of memory gets when a debugger
 + * writes @val there, which comes without its tag, in place of @old. The value
@@ -33,7 +62,7 @@ index 638c2b524..769f828a7 100644
 +		return old;
 +	ret = (uintcap_t)cheri_cap_build(old, val);
 +	if (!cheri_tag_get(ret) && child->mm &&
-+	    ptracer_capable(child, child->mm->user_ns))
++	    (ptrace_forge_cap || ptracer_capable(child, child->mm->user_ns)))
 +		ret = (uintcap_t)cheri_cap_build(cheri_user_root_cap, val);
 +	return ret;
 +}
@@ -42,7 +71,7 @@ index 638c2b524..769f828a7 100644
  static int riscv_gpr_set(struct task_struct *target,
  			 const struct user_regset *regset,
  			 unsigned int pos, unsigned int count,
-@@ -97,25 +125,7 @@ static int riscv_gpr_set(struct task_struct *target,
+@@ -97,25 +147,7 @@ static int riscv_gpr_set(struct task_struct *target,
  		elf_greg_t old = ptregs[i];
  		char tag = tags[i / 8] & (1U << (i % 8));
  
@@ -69,7 +98,7 @@ index 638c2b524..769f828a7 100644
  #endif
  		ptregs[i] = val;
  	}
-@@ -629,12 +639,37 @@ static int ptrace_peekcap(struct task_struct *child,
+@@ -629,12 +661,37 @@ static int ptrace_peekcap(struct task_struct *child,
  
  	return 0;
  }
@@ -107,7 +136,7 @@ index 638c2b524..769f828a7 100644
  #endif
  
  long arch_ptrace(struct task_struct *child, long request,
-@@ -647,6 +682,7 @@ long arch_ptrace(struct task_struct *child, long request,
+@@ -647,6 +704,7 @@ long arch_ptrace(struct task_struct *child, long request,
  		ret = ptrace_peekcap(child, __c_ua(addr), (void __user *)data);
  		break;
  	case PTRACE_POKECAP:

@@ -102,7 +102,10 @@ const S_IFSOCK: u32 = 0o140000;
 
 const AT_REMOVEDIR: u32 = 0x200;
 
-/// Who owns what belongs to somebody else, as far as the guest knows.
+/// Who owns what is the host user's, as far as the guest knows: `user` there, linux/etc/passwd.
+/// web/folder.mjs has the same.
+const USER: u32 = 1000;
+/// And what belongs to somebody else.
 const NOBODY: u32 = 65534;
 
 /// Something in the directory, held open by an `O_PATH` handle.
@@ -199,7 +202,7 @@ impl Mount {
 pub struct Server {
     root: Rc<Node>,
     read_only: bool,
-    /// Whose files are shown as root's: user and group.
+    /// Whose files are shown as USER's: user and group.
     me: (u32, u32),
     msize: u32,
     fids: HashMap<u32, Fid>,
@@ -485,7 +488,7 @@ impl Server {
 
     fn get_attr(&self, node: &Node, w: &mut Writer) -> Result<()> {
         let m = node.handle.metadata()?;
-        let owner = |id, me| if id == me { 0 } else { NOBODY };
+        let owner = |id, me| if id == me { USER } else { NOBODY };
         const BASIC: u64 = 0x7ff;
         w.u64(BASIC);
         self.qid(w, &m);
@@ -506,10 +509,11 @@ impl Server {
         let has = |bit: u32| valid & bit != 0;
         let fid = self.fid(n)?;
         let path = fid.node.path();
-        // The guest's root is the host's user, and there is nobody else to give to.
+        // Here is only one to give to. Root in the guest makes files too, and what it unpacks
+        // or copies it wants to have, so that is no error, and they are USER's as well.
         let owner = |bit, id, me| match (has(bit), id) {
             (false, _) => Ok(None),
-            (true, 0) => Ok(Some(me)),
+            (true, 0 | USER) => Ok(Some(me)),
             _ => Err(Error(EPERM)),
         };
         let (uid, gid) = (owner(2, uid, self.me.0)?, owner(4, gid, self.me.1)?);

@@ -18,6 +18,8 @@ browser or under Node, JavaScript programs run as processes.
   ABI, what we changed, and what is untested
 - [docs/userland.md](docs/userland.md): bash, vim, git and a compiler in the guest,
   on disks that are read as they are needed
+- [docs/users.md](docs/users.md): who you are there: `user`, with `doas` for root, and how to make
+  others
 - [docs/malloc.md](docs/malloc.md): the guest's `malloc()`: how it works, what it
   promises, and how fast it is
 - [docs/debugging.md](docs/debugging.md): gdb in the guest: how to use it, how it shows
@@ -48,6 +50,7 @@ browser or under Node, JavaScript programs run as processes.
 | `linux/cheri/` | patches, config and tests for the CHERI kernel |
 | `linux/js/` | the guest's half of JavaScript processes and of `/page`: drivers, `/bin/js`, `/bin/page`, examples and tests |
 | `linux/sets/` | the steps that build the guest's programs, their sources by hash, and a test |
+| `linux/etc/` | the guest's `/etc`, with Gentoo's bashrc |
 | `linux/gdb/` | what the kernel does for a debugger, its test, and the example to debug |
 | `linux/bench/` | what `scripts/bench.sh` times in the guest |
 | `linux/files/` | fixes to the kernel's 9p client, and tests, for directories of the host |
@@ -97,7 +100,7 @@ CHERI Linux (the first build takes about an hour, most of it LLVM):
 
 ```sh
 scripts/build-cheri.sh
-SETS="base tools gdb" scripts/build-sets.sh base tools cxx gdb disks  # bash, vim, git, gdb and others
+SETS="base tools gdb" scripts/build-sets.sh base accounts tools cxx gdb disks  # bash, vim, git, gdb and others
 target/release/jarvis-run linux --dir target/cheri
 scripts/check-linux.sh cheri
 scripts/check-sets.sh
@@ -191,6 +194,7 @@ packages.
 | `cheri-busybox`, `js-stub` | BusyBox; `/bin/js` | `linux/busybox.config`; `linux/js/js.c` |
 | `cheri-rootfs` | those, with the tests and examples, as an initramfs | `linux/{cheri,js}/` |
 | `cheri-images` | firmware, kernel and initramfs, for `--dir` | |
+| `guest-accounts` | doas and shadow for the guest | `linux/sets/{accounts,gnu}.sh`, `linux/sets/shadow.patch` |
 | `guest-gdb` | gdb for the guest | `linux/sets/gdb.{sh,patch}`, `cheri-cxx`, `guest-base` |
 | `linux-firmware`, `linux-kernel`, `linux-sysroot`, `linux-busybox`, `linux-rootfs`, `linux-images` | the same for the stock kernel, with nixpkgs' clang | |
 | `jarvis-run`, `jarvis-wasm`, `jarvis-cosim`, `jarvis-jitcheck` | the native runner, the wasm module, the comparison with Sail, that of compiled code | `crates/core` and their own crate; `crates/9p` for the first, `crates/cosim` and `crates/wasm` for the last |

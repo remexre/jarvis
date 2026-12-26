@@ -2,7 +2,7 @@
 # Checks a mount: runs in the guest, as filecheck.
 #   filecheck          the host's directories: an empty one on /mnt and one with a file
 #                      "hello" on /ro, with scripts/check-files.sh on the other side
-#   filecheck DIR      files that the browser keeps, or anything that is a whole Linux
+#   filecheck DIR      as root: files that the browser keeps, or anything that is a whole Linux
 #                      file system
 #   filecheck DIR again    what that has left, after a restart
 # SEEDS is how many random runs of each kind.
@@ -55,10 +55,13 @@ done
 cp /bin/busybox /bin/filetest .; ok "$(sha256sum <busybox)" "$(sha256sum </bin/busybox)" "a program, copied"
 ./filetest 1 10 t >/dev/null; ok $? 0 "and run from here"
 ln -s hello s; ln busybox h; ok "$(readlink s) $(stat -c %h busybox)" "hello 2" "links"
-chmod 640 t; ok "$(stat -c '%a %u %g' t)" "640 0 0" "modes, and we own what we make"
-chown 0:0 t; ok $? 0 "chown to root"
-if [ $host ]; then chown 1:1 t 2>/dev/null; ok $? 1 "but to nobody else"
+chmod 640 t; ok "$(stat -c '%a %u %g' t)" "640 $(id -u) $(id -g)" "modes, and we own what we make"
+if [ $host ]; then
+  doas chown 0:0 t; ok "$? $(stat -c %u t)" "0 1000" "chown to root changes nothing"
+  doas chown 1:1 t 2>/dev/null; ok $? 1 "and to somebody else fails"
+  doas cp t t2; ok "$(stat -c '%u %g' t2)" "1000 1000" "what root makes is ours too"; rm t2
 else
+  chown 0:0 t; ok $? 0 "chown to root"
   chown 12:345678 h; ok "$(stat -c '%u %g' busybox)" "12 345678" "or to anybody"
   mknod null c 1 3; echo x >null; ok "$? $(cat null)" "0 " "a device"
   cp /bin/busybox suid; chmod 4755 suid; ok "$(stat -c %a suid)" 4755 "set-user-id"
@@ -78,7 +81,7 @@ for c in 'echo x >/ro/hello' 'echo x >>/ro/new' 'rm /ro/hello' 'mkdir /ro/d' 'ch
   sh -c "$c" </dev/null 2>/dev/null && { echo "FAIL it let us: $c"; failed=$((failed + 1)); }
 done
 # The host is who refuses, and not only our own mount options.
-mount -o remount,rw /ro; sh -c 'echo x >/ro/hello' 2>/dev/null; ok "$? $(cat /ro/hello)" "1 hello from the host" "even when remounted"
+doas mount -o remount,rw /ro; sh -c 'echo x >/ro/hello' 2>/dev/null; ok "$? $(cat /ro/hello)" "1 hello from the host" "even when remounted"
 
 # Files that the host changes, while they are open here and after.
 printf 'one\n' >log; echo old >f; seq 1 3000 >big

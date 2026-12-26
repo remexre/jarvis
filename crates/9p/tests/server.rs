@@ -119,8 +119,8 @@ fn reads_and_writes_what_the_host_has() {
     c.set_attr(2, 1, 0o4711, 0, 0).unwrap();
     let m = fs::metadata(t.shared("sub/new")).unwrap();
     assert_eq!((m.len(), m.mode() & 0o7777), (1, 0o711));
-    // Owners: only root, who is us.
-    assert_eq!((c.set_attr(2, 2, 0, 0, 0).is_ok(), c.set_attr(2, 2, 0, 1000, 0)), (true, Err(EPERM)));
+    // Owners: only the guest's user, who is us, and root, who gets what it wants without a change.
+    assert_eq!([0, 1000, 1001].map(|id| c.set_attr(2, 2, 0, id, 0).err()), [None, None, Some(EPERM)]);
     // Exclusive, and not.
     c.walk(ROOT, 3, &[]).unwrap();
     assert_eq!(c.create(3, "file", 1 | 0o300, 0o644), Err(EEXIST));

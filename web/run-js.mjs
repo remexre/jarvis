@@ -13,6 +13,7 @@ import { fileDisks } from "./file-disks.mjs";
 import { directMounts } from "./file-server.mjs";
 import { Machine } from "./host.mjs";
 import { storeMount } from "./file-store.mjs";
+import { PROMPT } from "./prompt.mjs";
 
 const { values: o } = parseArgs({
   options: {
@@ -51,7 +52,7 @@ const machine = new Machine({
     process.stdout.write(data);
     if (!lines) return;
     tail = (tail + Buffer.from(data).toString("latin1")).slice(-16);
-    if (/# (\x1b\[6n)?$/.test(tail)) {
+    if (PROMPT.test(tail)) {
       tail = "";
       machine.type(new TextEncoder().encode(`${lines.shift() ?? "exit"}\r`));
     }

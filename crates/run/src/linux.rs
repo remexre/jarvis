@@ -43,9 +43,7 @@ impl Script {
     fn see(&mut self, out: &[u8], cpu: &mut Cpu<Board>) {
         self.tail.extend(out);
         self.tail.drain(..self.tail.len().saturating_sub(16));
-        // The shell may follow its prompt with a cursor query.
-        let prompt = [&b"# "[..], b"# \x1b[6n"].iter().any(|p| self.tail.ends_with(p));
-        if prompt {
+        if boot::at_prompt(&self.tail) {
             if let Some(l) = self.lines.pop_front() {
                 self.tail.clear();
                 cpu.bus.type_in(format!("{l}\r").as_bytes());

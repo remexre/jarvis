@@ -56,6 +56,14 @@ static int stop(int pid) {
 static int tag(struct regs *r, int i) { return r->tags >> i & 1; }
 static uint32_t lo(struct regs *r, int i) { return (uint32_t)r->r[i]; }
 
+// Whether any debugger may do what root may.
+static int anybody(void) {
+  FILE *f = fopen("/proc/sys/cheri/ptrace_forge_cap", "r");
+  int on = f && getc(f) == '1';
+  if (f) fclose(f);
+  return on;
+}
+
 // Another user may debug its own programs, but only narrow the capabilities they hold.
 static void unprivileged(void) {
   prctl(PR_SET_DUMPABLE, 1);  // changing the user turned that off
@@ -194,7 +202,7 @@ int main(void) {
   int s;
   waitpid(pid, &s, 0);
   ok(WIFEXITED(s) && WEXITSTATUS(s) == 52, "it goes on, with the new argument");
-  if (setuid(1000) == 0) unprivileged();
+  if (!anybody() && setuid(1000) == 0) unprivileged();
   printf("ptracetest: %d failed\n", failed);
   return failed != 0;
 }

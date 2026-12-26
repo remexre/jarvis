@@ -3,22 +3,6 @@
 
 . linux/sets/gnu.sh
 
-# in_tree NAME: runs build_NAME in a copy of the source, sets-build/NAME, once, for those
-# that don't build in another directory. It installs into root/ there.
-in_tree() {
-  local name=$1 want
-  unpack "$name"
-  want=$(cat "$sys/.ok" "$src/$name/.ok" 2>/dev/null; declare -f "build_$name")
-  if [ "$(cat "$work/$name/.ok" 2>/dev/null)" = "$want" ]; then return; fi
-  echo "   $name"
-  rm -rf "${work:?}/$name"
-  cp -r "$src/$name" "$work/$name"
-  rm "$work/$name/.ok"
-  : >"$work/$name.log"
-  "build_$name"
-  echo "$want" >"$work/$name/.ok"
-}
-
 build_zlib() {
   quiet zlib env -C "$work/zlib" CHOST="$triple" CC="$sys/cc" AR="$bin/llvm-ar" \
     RANLIB="$bin/llvm-ranlib" CFLAGS=-O2 ./configure --static --prefix=/usr

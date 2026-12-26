@@ -20,8 +20,11 @@ line() { grep -F -- "$2" <<<"$1" | tail -1; }
 
 usr1='handle SIGUSR1 nostop noprint pass'   # the example sends itself one
 
-ptracetest | grep -v '^ok' >/tmp/ptracetest
-ok "$(cat /tmp/ptracetest)" "ptracetest: 0 failed" "the kernel's part"
+forge=/proc/sys/cheri/ptrace_forge_cap
+ok "$(cat $forge) $(ptracetest | grep -v '^ok')" "1 ptracetest: 0 failed" "the kernel's part"
+doas sh -c "echo 0 >$forge"
+ok "$(doas ptracetest | grep -c 'another user') $(doas ptracetest | grep -v '^ok')" "4 ptracetest: 0 failed" "and with the switch off"
+doas sh -c "echo 1 >$forge"
 
 cd "$dir" || exit 1
 o=$(run ./list -- 'break sum' run bt 'print *n' 'print n->next->name' 'print sizeof(n)' 'info registers csp' \

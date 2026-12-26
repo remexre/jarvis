@@ -1,0 +1,28 @@
+# For the programs of shadow: login.defs(5).
+ENV_PATH	PATH=/usr/bin:/usr/sbin:/bin:/sbin:/page/bin
+ENV_SUPATH	PATH=/usr/bin:/usr/sbin:/bin:/sbin:/page/bin
+CREATE_HOME	yes
+USERGROUPS_ENAB	yes
+UMASK		022
+UID_MIN		1000
+UID_MAX		60000
+SYS_UID_MIN	101
+SYS_UID_MAX	999
+GID_MIN		1000
+GID_MAX		60000
+SYS_GID_MIN	101
+SYS_GID_MAX	999
+ENCRYPT_METHOD	SHA512
+PASS_MIN_DAYS	0
+PASS_MAX_DAYS	99999
+PASS_WARN_AGE	7
+# login gives the terminal to who logs in.
+TTYGROUP	tty
+TTYPERM		0620
+DEFAULT_HOME	yes
+CHFN_RESTRICT	frwh
+# There are no logs, no mail, and nobody is kept waiting for long.
+FAILLOG_ENAB	no
+LASTLOG_ENAB	no
+MAIL_CHECK_ENAB	no
+FAIL_DELAY	1

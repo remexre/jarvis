@@ -8,6 +8,7 @@
 // web/webdriver.mjs says what it needs.
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
+import { PROMPT } from "./prompt.mjs";
 import { Browser, KEY, endAll } from "./webdriver.mjs";
 
 const { values: o, positionals } = parseArgs({
@@ -54,7 +55,7 @@ try {
       await new Promise((r) => setTimeout(r, 500));
       if (lines[0][0] === "^") await type(lines.shift()[1].toLowerCase(), "Control");
       else await evaluate();
-    } else if (/# (\x1b\[6n)?$/.test(text) && (fresh || !ready)) {
+    } else if (PROMPT.test(text) && (fresh || !ready)) {
       ready ??= performance.now() - t0;
       while (lines[0]?.startsWith("js:")) await evaluate();
       if (o.shot && !lines.length) await b.screenshot(o.shot);

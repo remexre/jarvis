@@ -17,6 +17,9 @@ const WAITING = 1 << 28;
 /** The largest file that can be changed, since it has to be in memory. */
 const LARGEST = 2 ** 30;
 
+/** Whose everything is: `user` in the guest, as in crates/9p. */
+const USER = 1000;
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const toBrowser = (name) => {
@@ -132,7 +135,7 @@ export class Folders {
     return (node.file = await ask(node.handle.getFile()));
   }
   async stat(node) {
-    const s = { ino: node.ino, uid: 0, gid: 0, rdev: 0, atime: this.#start, mtime: this.#start, ctime: this.#start };
+    const s = { ino: node.ino, uid: USER, gid: USER, rdev: 0, atime: this.#start, mtime: this.#start, ctime: this.#start };
     if (node.top || node.kids) return { ...s, mode: S.DIR | 0o755, nlink: 2, size: 0 };
     let time = node.time;
     let size = node.data?.size;
@@ -311,7 +314,8 @@ export class Folders {
   }
   async set(node, { uid, gid, size }) {
     if (node.top || node.readOnly) throw new Errno("ROFS");
-    if (uid || gid) throw new Errno("PERM"); // as with directories of the host
+    // As with directories of the host. Root may think that what it makes is its own.
+    if ([uid, gid].some((id) => id && id !== USER)) throw new Errno("PERM");
     if (size === undefined) return; // modes and times go nowhere
     if (node.kids) throw new Errno("ISDIR");
     if (!node.data) await this.#load(node, size);

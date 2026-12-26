@@ -59,3 +59,19 @@ gnu() {
   quiet "$name" make -C "$work/$name" DESTDIR="$work/$name/root" MAKEINFO=true install
   echo "$want" >"$work/$name/.ok"
 }
+
+# in_tree NAME: runs build_NAME in a copy of the source, sets-build/NAME, once, for those
+# that don't build in another directory. It installs into root/ there.
+in_tree() {
+  local name=$1 want
+  unpack "$name"
+  want=$(cat "$sys/.ok" "$src/$name/.ok" 2>/dev/null; declare -f "build_$name")
+  if [ "$(cat "$work/$name/.ok" 2>/dev/null)" = "$want" ]; then return; fi
+  echo "   $name"
+  rm -rf "${work:?}/$name"
+  cp -r "$src/$name" "$work/$name"
+  rm "$work/$name/.ok"
+  : >"$work/$name.log"
+  "build_$name"
+  echo "$want" >"$work/$name/.ok"
+}

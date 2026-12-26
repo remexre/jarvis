@@ -31,6 +31,7 @@ let
     ../../linux/check.txt
     ../../web/file-disks.mjs
     ../../web/jarvis.mjs
+    ../../web/prompt.mjs
     ../../web/run-linux.mjs
   ];
   js = [ ../../scripts/check-js.sh ../../web ];

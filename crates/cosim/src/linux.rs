@@ -90,7 +90,7 @@ pub fn run(a: &Args) -> bool {
         }
         // Idle: move both clocks to the next timer.
         if idle {
-            if !tail.is_empty() && tail.ends_with(b"# ") {
+            if boot::at_prompt(&tail) {
                 if let Some(line) = script.pop() {
                     cpu.bus.type_in(format!("{line}\r").as_bytes());
                     tail.clear();

@@ -27,16 +27,16 @@ let error;
 try {
   await start();
   console.log(`     ${b.name}`);
-  ok(await sh("pwd"), "/home", "the shell starts in /home");
+  ok(await sh("pwd; id -un"), "/home/user\nuser", "the shell starts in /home/user");
   const t0 = performance.now();
-  const check = await sh(`SEEDS=${o.seeds} filecheck /home`, 600);
+  const check = await sh(`SEEDS=${o.seeds} doas filecheck ~`, 600);
   console.log(check.replace(/^/gm, "     "));
   ok(/filecheck: 0 failed$/.test(check), true, `a Linux file system, in ${((performance.now() - t0) / 1000).toFixed(1)}s`);
   await start();
-  ok(await sh("filecheck /home again", 60), await sh("echo 'ok   everything is as it was'; echo 'filecheck: 0 failed'"), "and after a reload");
+  ok(await sh("doas filecheck ~ again", 60), await sh("echo 'ok   everything is as it was'; echo 'filecheck: 0 failed'"), "and after a reload");
 
   // The archive, against what the guest says of the same files.
-  await sh("mkdir -p 'dir/\u00fcber' && echo hello >'dir/\u00fcber/file' && ln dir/*/file dir/hard && rm -f p null suid");
+  await sh("doas chown -R user:user ~; mkdir -p 'dir/\u00fcber' && echo hello >'dir/\u00fcber/file' && ln dir/*/file dir/hard && rm -f p null suid");
   const archive = await b.js(`return (async () => {
     const blob = await files.mounts[0].archive();
     return await new Promise((done) => { const r = new FileReader(); r.onload = () => done(r.result); r.readAsDataURL(blob); });
@@ -47,7 +47,7 @@ try {
     "find . -type f | grep -vx ./a.tar | sort | xargs sha256sum; find . -type l | sort | xargs -n 1 readlink";
   const env = { ...process.env, LC_ALL: "C" };
   execFileSync("tar", ["--no-same-owner", "-xpf", "a.tar"], { cwd: tmp, env });
-  const here = execFileSync("bash", ["-c", `(${list}) | sha256sum`], { cwd: tmp, env }).toString();
+  const here = execFileSync("bash", ["-c", `(${list}) | sha256sum`], { cwd: `${tmp}/user`, env }).toString();
   ok((await sh(`(${list}) | sha256sum`)).split("\n").at(-1), here.trim(), "all of it is in the archive");
   rmSync(tmp, { recursive: true });
 
@@ -56,12 +56,12 @@ try {
   const second = await b.tab();
   await start();
   ok(await status(), "running, but files in /home will not be kept: another tab has them open", "a second tab says that it keeps nothing");
-  ok(await sh("pwd"), "/root", "and does not");
+  ok(await sh("pwd; grep -c 9p.*home /proc/mounts"), "/home/user\n0", "and does not");
   await b.tab("close");
   await b.tab(first);
 
   // Closing the page while a program writes.
-  await sh("rm -rf /home/* && cat /proc/mounts | grep -c /home");
+  await sh("doas rm -rf ~/* && grep -c /home /proc/mounts");
   for (let i = 0; i < 3; i++) {
     await type(`rm -f log; i=0; while [ $i -lt 100000 ]; do i=$((i + 1)); echo "line $i" >>log; echo "said $i"; done`);
     await until("some lines", async () => /said \d\d\d/.test((await log()).slice(-20)));
@@ -89,7 +89,7 @@ try {
   if (o.shot) await b.screenshot(o.shot);
   await agree("Delete all");
   await prompt();
-  ok(await sh("ls -A | wc -l; touch x; ls"), "0\nx", "everything deleted, and a new start");
+  ok(await sh("ls -A | xargs; touch x; ls"), ".bash_profile .bashrc\nx", "everything deleted, and a new start");
 
   // Damaged files are not taken for none.
   await b.js("return files.mounts[0].close()");

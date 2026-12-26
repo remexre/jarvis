@@ -74,12 +74,17 @@ with a capability that is to have a tag (`linux/gdb/linux.patch`):
 1. If the register or the memory has the same one already, it stays.
 2. If it is within what is there, it is made from that.
 3. If it is within what a program can have at all, and the debugger could trace the
-   process with `CAP_SYS_PTRACE`, it is made from that. Root in the guest can.
+   process with `CAP_SYS_PTRACE`, it is made from that. Root in the guest can, and so can everybody
+   while `cheri.ptrace_forge_cap` is 1.
 4. Otherwise it is written without its tag.
 
-So root can make any capability that the process could have been given by the kernel, and
-nobody can make one to the kernel's memory. Linux for Arm's Morello has the same for root
-behind a switch, `cheri.ptrace_forge_cap`. `linux/gdb/ptracetest.c` checks all four.
+So such a debugger can make any capability that the process could have been given by the kernel,
+and nobody can make one to the kernel's memory. `linux/gdb/ptracetest.c` checks all four.
+
+The switch is off in the kernel, and `/init` turns it on when [`user`](users.md) logs in, or gdb
+could not call functions there. It does not change who may trace what: only one's own
+processes, and none that are set-user-id. `doas sysctl -w cheri.ptrace_forge_cap=0` turns it off.
+Linux for Arm's Morello has one of the same name.
 
 ## What it costs
 
@@ -119,7 +124,7 @@ and C++, compiles them with `cc -g` and debugs those, which takes two or three m
 From outside, natively and in wasm:
 
 ```sh
-SETS="base gdb" scripts/build-sets.sh base cxx gdb disks
+SETS="base gdb" scripts/build-sets.sh base accounts cxx gdb disks
 scripts/check-gdb.sh              # or: node, firefox
 ```
 

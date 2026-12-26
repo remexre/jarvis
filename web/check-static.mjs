@@ -43,8 +43,8 @@ async function use(url, { kept, status = "running" } = {}) {
   ok([got, await b.js("return crossOriginIsolated")], [status, true], `it boots, to a prompt after ${seconds}s`);
   ok(/bash/.test(await sh("echo $BASH_VERSION bash; sort --version | head -1")) && /GNU coreutils/.test(await log()), true, "programs come from the disks");
   ok(await sh("js -e 'console.log(sys.readAll(sys.open(\"/proc/version\")).length > 9, sys.getppid() > 0)'"), "true true", "JavaScript processes run");
-  if (kept) ok(await sh("cat /home/kept"), kept, "/home is as it was");
-  await sh("echo 'from the last visit' >/home/kept; sync");
+  if (kept) ok(await sh("cat ~/kept"), kept, "/home is as it was");
+  await sh("echo 'from the last visit' >~/kept; sync");
 }
 /** Whether every request found something and none was for a part of a file. */
 const clean = (s, what) => ok(s.requests.filter((r) => r.path !== "/favicon.ico" && (r.status !== 200 || r.range)).map((r) => r.path), [], what);

@@ -1,0 +1,8 @@
+# /etc/profile: for login shells, which are the first one, those of tmux and `su -`.
+export LANG="${LANG:-C.UTF-8}" PATH=/usr/bin:/usr/sbin:/bin:/sbin:/page/bin
+umask 022
+if [ -n "$BASH_VERSION" ]; then
+  # Bash itself reads this one for all others. As in Gentoo, whose files add to an array.
+  eval 'PROMPT_COMMAND=()'
+  . /etc/bash/bashrc
+fi

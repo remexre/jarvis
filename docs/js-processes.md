@@ -6,13 +6,13 @@ and signals, and the program's system calls are real ones, made in the guest ove
 the [CHERI ABI](cheri-linux.md#the-system-call-abi).
 
 ```sh
-~ # cat hi.js
+~ $ cat hi.js
 #!/bin/js
 const [r, w] = sys.pipe();
 const pid = sys.spawn("ls", ["ls", "/"], { fds: [0, w, 2] });
 sys.close(w);
 console.log(`pid ${sys.getpid()} got ${sys.readAll(r).length} bytes, status ${sys.wait(pid).code}`);
-~ # chmod +x hi.js; ./hi.js | cat
+~ $ chmod +x hi.js; ./hi.js | cat
 ```
 
 Everything marked **provisional** below is a first choice that nobody has had to

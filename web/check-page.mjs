@@ -1,4 +1,5 @@
 // What tests of the page have in common: web/check-home.mjs, web/check-folder.mjs.
+import { PROMPT } from "./prompt.mjs";
 
 /** `ok(got, want, what)` prints a line, and `count.failed` says how many were not. */
 export function results() {
@@ -23,7 +24,7 @@ export function guest(b) {
       if (Date.now() > end) throw new Error(`waited too long for ${what}. The page says: ${await status()}\n${await log()}`);
     }
   }
-  const prompt = (seconds) => until("a prompt", async () => /# (\x1b\[6n)?$/.test(await log()), seconds);
+  const prompt = (seconds) => until("a prompt", async () => PROMPT.test(await log()), seconds);
   async function start(path = "/?log") {
     await b.open(path);
     await until("the machine", async () => /^(running|Error|.*damaged)/.test(await status()));

@@ -160,7 +160,7 @@ fn main() {
         }
         tail.extend(out);
         tail.drain(..tail.len().saturating_sub(16));
-        if [&b"# "[..], b"# \x1b[6n"].iter().any(|p| tail.ends_with(p)) {
+        if boot::at_prompt(&tail) {
             tail.clear();
             if let Some((l, from, by)) = command.take() {
                 println!("\n[{:>13} instructions, {:>4.1}% user] {l}", steps - from,
