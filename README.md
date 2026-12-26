@@ -40,6 +40,7 @@ browser or under Node, JavaScript programs run as processes.
 | `crates/run` | runs ELF images and Linux natively |
 | `crates/wasm`, `web/` | the wasm build, a JavaScript wrapper, the page, the workers of JavaScript processes, and Node runners |
 | `crates/cosim` | lockstep comparison with the Sail model |
+| `crates/jitcheck` | comparison of compiled code with the interpreter, in wasm |
 | `guest/` | bare-metal test programs |
 | `linux/` | kernel and BusyBox configs, `/init`, and a self-test to run in the guest |
 | `linux/cheri/` | patches, config and tests for the CHERI kernel |
@@ -75,6 +76,10 @@ scripts/build-guest.sh            # needs clang and lld
 target/release/jarvis-run target/guest/*.elf
 target/release/jarvis-run --purecap target/guest/purecap-only/*.elf
 node web/run.mjs target/guest/*.elf
+
+# what the wasm build compiles, against its interpreter
+cargo build --release -p jarvis-jitcheck --target wasm32-unknown-unknown
+node scripts/check-jit.mjs
 ```
 
 Linux:
@@ -182,14 +187,15 @@ packages.
 | `cheri-images` | firmware, kernel and initramfs, for `--dir` | |
 | `guest-gdb` | gdb for the guest | `linux/sets/gdb.{sh,patch}`, `cheri-cxx`, `guest-base` |
 | `linux-firmware`, `linux-kernel`, `linux-sysroot`, `linux-busybox`, `linux-rootfs`, `linux-images` | the same for the stock kernel, with nixpkgs' clang | |
-| `jarvis-run`, `jarvis-wasm`, `jarvis-cosim` | the native runner, the wasm module, the comparison with Sail | `crates/core` and their own crate; `crates/9p` for the first |
+| `jarvis-run`, `jarvis-wasm`, `jarvis-cosim`, `jarvis-jitcheck` | the native runner, the wasm module, the comparison with Sail, that of compiled code | `crates/core` and their own crate; `crates/9p` for the first, `crates/cosim` and `crates/wasm` for the last |
 | `jarvis-terminal` | Ghostty and Iosevka, for the page | pinned sources and `scripts/{build-terminal.sh,split-font.py}` |
 | `jarvis-web` | the page and its server | `web/`, `jarvis-wasm`, `jarvis-terminal`, `jarvis-run`, `cheri-images` |
 | `jarvis-static` | the page as plain files, for any web server | the same, without the server and `jarvis-run` |
 | `guest-programs` | the bare-metal programs | `guest/` |
 | `sail-stock`, `sail-profile`, `sail-purecap` | the Sail models. Slow: ten minutes each, x86-64 only | `crates/cosim/sail/` |
 
-The checks are `rust` (`cargo test`), `guest`, `linux` and `cheri` (each kernel
+The checks are `rust` (`cargo test`), `guest`, `jit` (`scripts/check-jit.mjs`), `linux` and
+`cheri` (each kernel
 booted natively and in wasm, by `scripts/check-linux.sh`), `js` and `js-firefox`
 (`scripts/check-js.sh`), `page` and `page-firefox` (`scripts/check-page.sh`), `files` and
 `files-firefox`, `store`, `home-firefox` and `folder-chromium`

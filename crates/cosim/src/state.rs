@@ -177,3 +177,17 @@ pub fn names<B: Timed>(cpu: &mut Cpu<B>) -> Vec<String> {
     visit(cpu, &mut n);
     n.0
 }
+
+/// The differences between two such vectors.
+pub fn state_diff(ours: &[u32], theirs: &[u32], names: &[String]) -> Option<String> {
+    if ours == theirs {
+        return None;
+    }
+    let mut s = String::new();
+    for ((n, a), b) in names.iter().zip(ours).zip(theirs) {
+        if a != b {
+            s += &format!("    {n}: core {a:#010x}, sail {b:#010x}\n");
+        }
+    }
+    Some(s)
+}

@@ -105,6 +105,19 @@ impl Tlb {
             e[(va >> 12) as usize % TLB_SIZE] = NONE;
         }
     }
+    // For jit.rs, which does what `find` does: the size of the table for one kind of access,
+    // where the fields of an entry are, and where the key for data is in here.
+    pub const LEN: usize = TLB_SIZE;
+    pub const STRIDE: usize = std::mem::size_of::<Entry>();
+    pub const KEY: usize = std::mem::offset_of!(Entry, key);
+    pub const OFF: usize = std::mem::offset_of!(Entry, off);
+    pub const DATA_KEY: usize = std::mem::offset_of!(Tlb, data);
+    /// Where the entries for loads and for stores are.
+    pub fn tables(&self) -> (u32, u32) {
+        let at = |acc: Acc| self.e[acc as usize].as_ptr() as usize as u32;
+        (at(Acc::Load), at(Acc::Store))
+    }
+
     /// Has the next store to the page at an offset in RAM go the long way.
     pub fn protect(&mut self, off: usize) {
         for acc in [Acc::Store, Acc::Amo] {

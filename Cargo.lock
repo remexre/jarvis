@@ -18,6 +18,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "jarvis-jitcheck"
+version = "0.1.0"
+dependencies = [
+ "jarvis-core",
+]
+
+[[package]]
 name = "jarvis-run"
 version = "0.1.0"
 dependencies = [

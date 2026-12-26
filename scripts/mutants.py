@@ -5,7 +5,10 @@ A mutant with a fifth field only applies to those models. With "runs" there, it 
 in runs of more than one step, and `jarvis-cosim ... bursts` has to report it. With
 "tests", it takes a program that no random one is like, and `cargo test` has one.
 
-    scripts/mutants.py ORACLE.so [--part I/N] [cosim options]
+    scripts/mutants.py ORACLE.so [--part I/N] [--only WORDS] [cosim options]
+
+With "jit" in place of the oracle, it plants bugs in what compiles code, and expects
+scripts/check-jit.mjs to notice.
 """
 import pathlib, shutil, subprocess, sys
 
@@ -57,24 +60,64 @@ MUTANTS = [
     ("csr.rs", "v & ENVCFG_FIOM | ENVCFG_Y", "v & (ENVCFG_FIOM | ENVCFG_Y)", "envcfg.Y writable without Zyhybrid", "purecap"),
 ]
 
+JIT_MUTANTS = [
+    ("jit.rs", "k.dirty |= u.def;", "k.dirty |= u.def & !u.addr;", "a loop's counter is not stored"),
+    ("jit.rs", "missing = self.known.iter().fold(0, |m, k| m | k.dirty & !k.a);", "missing = 0;", "registers that one way writes are stored on the others"),
+    ("jit.rs", "for r in each(uses(op).one & h.now.dirty) {", "for r in each(uses(op).one & h.now.dirty & !bit(op.rs2())) {", "the interpreter gets an old rs2"),
+    ("jit.rs", "self.steps(h.n - h.k - 1);", "self.steps(h.n - h.k);", "a trap does not count its step"),
+    ("jit.rs", "self.c.i32(self.r.steps[x]);", "self.c.i32(0);", "loops do not look at the steps left"),
+    ("jit.rs", "k.near & !u.def", "k.near", "a register keeps the bounds of what was in it"),
+    ("jit.rs", "            self.set_int(rd, h);\n            if self.bases & bit(rd) != 0 {", "            self.set_int(rd, h);\n            if false {", "an integer keeps the bounds of what was in its register"),
+    ("jit.rs", "self.c.i64(size as u64);\n        self.c.op(I::I64Add);", "self.c.i64(1);\n        self.c.op(I::I64Add);", "only the first byte of an access is checked"),
+    ("jit.rs", "h.checked[r] & need == need", "h.checked[r] & need != 0", "one permission is enough after another"),
+    ("jit.rs", "h.checked[rs1] |= a.need & (perm::R | perm::W);", "h.checked[rs1] |= a.need;", "a slow load of a capability vouches for LM"),
+    ("jit.rs", "            self.c.i32(0x1000 - range);", "            self.c.i32(0x1000);", "a group of accesses goes on past its page"),
+    ("jit.rs", "self.c.i32(!0xfff | (size - 1));", "self.c.i32(!0xfff);", "misaligned accesses go the quick way"),
+    ("jit.rs", "a.0.wrapping_sub(at) & (a.1 - 1) != 0", "false", "a group may have misaligned accesses"),
+    ("jit.rs", "                by >> 3\n", "                0\n", "a group's tags are all the first one"),
+    ("jit.rs", "if a.size == 8 && rs2 != 0 { self.c.get(self.regs[rs2].t) } else { self.c.i32(0) }", "if rs2 != 0 && a.size == 8 { self.c.get(self.regs[rs2].t) } else { self.c.i32(1) }", "integer stores set tags"),
+    ("jit.rs", "self.c.i32(cap::META_EF | (len >> 8) * cap::META_LE);", "self.c.i32(cap::META_EF);", "bounds of 256 bytes and more are too short"),
+    ("jit.rs", "self.c.i64(0xffff_ffff);", "self.c.i64(0x1_0000_0000);", "the length of everything is 0"),
+    ("jit.rs", "for (i, (x, y)) in [(s.a, o.a), (s.m, o.m), (s.t, o.t)]", "for (i, (x, y)) in [(s.a, o.a), (s.m, o.m), (s.m, o.m)]", "YEQ ignores tags"),
+    ("jit.rs", "self.c.ops(&[I::I32Eqz, I::I32Or]);\n        self.c.start_if();", "self.c.ops(&[I::I32Eqz, I::I32Or]);\n        self.c.i32(1);\n        self.c.op(I::I32Or);\n        self.c.start_if();", "address arithmetic never loses a tag"),
+    ("jit.rs", "self.pc(back);\n                    self.c.op(I::I32Ne);", "self.c.get(s.a);\n                    self.c.op(I::I32Ne);", "returns go to where the call was from"),
+    ("jit.rs", "if f3 == 4 {", "if false {", "the smallest integer by -1 traps in WebAssembly"),
+    ("jit.rs", "self.c.op(if f3 == 1 { I::I64ExtendI32S } else { I::I64ExtendI32U });", "self.c.op(I::I64ExtendI32U);", "MULH takes the second operand as unsigned"),
+    ("decode.rs", "            self.turns[s as usize - 1] += 1;\n            self.forget_jumps();", "            self.turns[s as usize - 1] += 1;", "compiled code outlives a change to it"),
+    ("jit.rs", "&& self.translate(va, Acc::Fetch).is_ok_and(|pa| code.find_slot(pa, mode) == Some(p.slot))", "", "code from another page outlives its mapping"),
+    ("decode.rs", "        (b.func, b.cold) = (0, cold);\n        self.forget_jumps();", "        (b.func, b.cold) = (0, cold);", "jumps outlive the function that they went to"),
+    ("decode.rs", "block, ..NO_JUMP };", "block, func: self.blocks[block as usize].func, steps: 9 };", "a jump that the interpreter made vouches for a function"),
+    ("cpu.rs", "LEFT_BEFORE => before = true,", "LEFT_BEFORE => before = false,", "an instruction for the interpreter is compiled again"),
+    ("cpu.rs", "(self.pcc.addr, self.next_pc) = (pc, next);", "self.next_pc = next;", "leaving PCC from compiled code keeps the tag"),
+    ("cap.rs", "let odd = meta & (self.reserved_mask() | META_CT)", "let odd = meta & self.reserved_mask()", "sealed capabilities can be used"),
+]
+
 args = sys.argv[1:]
 part, parts = 0, 1
 if "--part" in args:
     i = args.index("--part")
     part, parts = map(int, args[i + 1].split("/"))
     del args[i : i + 2]
+if args[0] == "jit":
+    MUTANTS = JIT_MUTANTS
 lib, opts = str(pathlib.Path(args[0]).resolve()), args[1:]
 
 model = pathlib.Path(args[0]).stem
+jit = model == "jit"
+if "--only" in opts:
+    i = opts.index("--only")
+    MUTANTS = [m for m in MUTANTS if opts[i + 1] in m[3]]
+    del opts[i : i + 2]
 MUTANTS = [m for m in MUTANTS if len(m) == 4 or model in m[4].split() or m[4] in ("runs", "tests")]
 work = ROOT / "target" / f"mutants-{model}-{part}"
 work.mkdir(parents=True, exist_ok=True)
 survivors = 0
 for file, old, new, what, *when in (m for i, m in enumerate(MUTANTS) if i % parts == part):
-    for c in ("core", "cosim"):
+    crates = ["core", "cosim"] + ["wasm", "jitcheck"] * jit
+    for c in crates:
         shutil.copytree(ROOT / "crates" / c, work / "crates" / c, dirs_exist_ok=True)
     (work / "Cargo.toml").write_text(
-        '[workspace]\nresolver = "2"\nmembers = ["crates/core", "crates/cosim"]\n'
+        '[workspace]\nresolver = "2"\nmembers = [' + ", ".join(f'"crates/{c}"' for c in crates) + ']\n'
         '[workspace.package]\nversion = "0.0.0"\nedition = "2021"\npublish = false\n'
         "[profile.release]\ncodegen-units = 16\n"
     )
@@ -85,6 +128,18 @@ for file, old, new, what, *when in (m for i, m in enumerate(MUTANTS) if i % part
         survivors += 1
         continue
     path.write_text(text.replace(old, new))
+    if jit:
+        target = ["--target", "wasm32-unknown-unknown"]
+        subprocess.run(["cargo", "build", "--release", "-q", "-p", "jarvis-jitcheck", *target], cwd=work, check=True, stderr=subprocess.DEVNULL)
+        wasm = work / "target/wasm32-unknown-unknown/release/jarvis_jitcheck.wasm"
+        try:
+            r = subprocess.run(["node", ROOT / "scripts/check-jit.mjs", "--wasm", wasm, *opts], capture_output=True, text=True, timeout=300)
+            how = r.stdout.split(":")[0] if "seed " in r.stdout else r.returncode and "stopped"
+        except subprocess.TimeoutExpired:
+            how = "hangs"
+        survivors += not how
+        print(f"{'caught' if how else 'SURVIVED'}  {file}: {what}  {how or ''}", flush=True)
+        continue
     subprocess.run(["cargo", "build", "--release", "-q"], cwd=work, check=True, stderr=subprocess.DEVNULL)
     cosim = work / "target/release/jarvis-cosim"
     if when == ["tests"]:

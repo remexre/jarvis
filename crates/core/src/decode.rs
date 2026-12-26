@@ -71,6 +71,17 @@ pub enum Kind {
     Rvy,
 }
 
+/// All of them, in order.
+const KINDS: [Kind; 51] = {
+    use Kind::*;
+    [
+        System, Illegal, Nop, Li, AuipcY, AuipcX, J, Jal, Jalr, Beq, Bne, Blt, Bge,
+        Bltu, Bgeu, Lb, Lh, Lw, Lbu, Lhu, Ly, Sb, Sh, Sw, Sy, Addi, Slli, Slti, Sltiu,
+        Xori, Srli, Srai, Ori, Andi, Add, Sub, Sll, Slt, Sltu, Xor, Srl, Sra, Or, And,
+        MulDiv, YMv, YAddi, YAdd, Amo, AmoY, Rvy,
+    ]
+};
+
 #[derive(Clone, Copy, Debug)]
 pub struct Op {
     pub kind: Kind,
@@ -105,6 +116,21 @@ impl Op {
     }
     pub fn compressed(self) -> Op {
         Op { rs2: self.rs2 | 0x80, ..self }
+    }
+    /// In one number, for jit.rs.
+    pub fn pack(self) -> u64 {
+        let [kind, a, b, c] = [self.kind as u8, self.rd, self.rs1, self.rs2];
+        u32::from_le_bytes([kind, a, b, c]) as u64 | (self.imm as u64) << 32
+    }
+    pub fn unpack(v: u64) -> Op {
+        let [kind, rd, rs1, rs2] = (v as u32).to_le_bytes();
+        let kind = KINDS.get(kind as usize).copied().unwrap_or(Kind::Illegal);
+        Op { kind, rd, rs1, rs2, imm: (v >> 32) as u32 }
+    }
+    /// Whether it may jump or not.
+    pub fn branches(self) -> bool {
+        use Kind::*;
+        matches!(self.kind, Beq | Bne | Blt | Bge | Bltu | Bgeu)
     }
     /// Whether a block ends here.
     pub fn ends(self) -> bool {
@@ -262,6 +288,11 @@ pub(crate) struct Block {
     pub link: [u32; 2],
     /// Whether it ends in a jump to an address in a register.
     pub indirect: bool,
+    /// How often it still has to run before it gets compiled.
+    pub cold: u32,
+    /// Its compiled function, or 0, and how many steps there must be left to call it.
+    pub func: u32,
+    pub steps: u32,
 }
 
 /// Where a jump went, and the block there.
@@ -273,7 +304,11 @@ struct Jump {
     /// See [`CodeCache::jump`].
     key: u32,
     block: u32,
+    /// Its `func` and `steps`, if that function may be called from there.
+    func: u32,
+    steps: u32,
 }
+const NO_JUMP: Jump = Jump { pc: 1, meta: 0, key: 0, block: 0, func: 0, steps: 0 };
 
 /// Decoded instructions, by physical page and the pointer mode that they were decoded for.
 ///
@@ -294,11 +329,32 @@ pub(crate) struct CodeCache {
     jumps: Box<[Jump; JUMPS]>,
     /// Goes up when a block or a translation that `jumps` may rest on is forgotten.
     pub age: u32,
+    /// How many steps a block takes before it is compiled. 0 is never.
+    after: u32,
+    /// How often each slot has been taken.
+    turns: Vec<u32>,
+    /// The compiled functions, and the one to replace next. The first is not used.
+    funcs: Vec<Func>,
+    next_func: usize,
+}
+
+/// A page that a compiled function has code from, besides that of its block.
+#[derive(Clone, Copy)]
+pub(crate) struct Page {
+    /// How far it is from that.
+    pub by: u32,
+    pub slot: usize,
+    /// The `turns` of the slot at that time.
+    turn: u32,
+}
+#[derive(Clone, Default)]
+struct Func {
+    block: u32,
+    pages: Vec<Page>,
 }
 
 impl CodeCache {
     pub fn new() -> Self {
-        let jump = Jump { pc: 1, meta: 0, key: 0, block: 0 };
         let mut c = CodeCache {
             slots: vec![0; PAGES].into(),
             keys: vec![],
@@ -306,8 +362,12 @@ impl CodeCache {
             blocks: vec![],
             ops: vec![],
             next: 0,
-            jumps: vec![jump; JUMPS].try_into().ok().unwrap(),
+            jumps: vec![NO_JUMP; JUMPS].try_into().ok().unwrap(),
             age: 0,
+            after: 0,
+            turns: vec![],
+            funcs: vec![],
+            next_func: 0,
         };
         c.flush();
         c
@@ -321,7 +381,9 @@ impl CodeCache {
         self.heads.clear();
         self.ops.clear();
         self.blocks.clear();
-        self.blocks.push(Block { at: 0, n: 0, len: 0, link: [0; 2], indirect: false });
+        self.blocks.push(Block { at: 0, n: 0, len: 0, link: [0; 2], indirect: false, cold: 0, func: 0, steps: 0 });
+        self.funcs.fill(Func::default());
+        self.turns.clear();
         self.next = 0;
         self.forget_jumps();
     }
@@ -330,7 +392,7 @@ impl CodeCache {
         // Leaves room for the low bits of a key.
         self.age = (self.age + 1) & 0x3ff_ffff;
         if self.age == 0 {
-            self.jumps.fill(Jump { pc: 1, meta: 0, key: 0, block: 0 });
+            self.jumps.fill(NO_JUMP);
         }
     }
     /// Forgets the instructions of the page at a physical address.
@@ -338,6 +400,7 @@ impl CodeCache {
         let s = std::mem::take(&mut self.slots[Self::page(page)]);
         if s != 0 {
             self.keys[s as usize - 1] = 0;
+            self.turns[s as usize - 1] += 1;
             self.forget_jumps();
         }
     }
@@ -355,6 +418,7 @@ impl CodeCache {
             s - 1
         } else if self.keys.len() < SLOTS {
             self.keys.push(0);
+            self.turns.push(0);
             self.heads.resize(self.keys.len() * HEADS, 0);
             self.keys.len() - 1
         } else {
@@ -368,12 +432,68 @@ impl CodeCache {
         };
         self.slots[Self::page(pa)] = slot as u16 + 1;
         self.keys[slot] = key;
+        self.turns[slot] += 1;
         self.heads[slot * HEADS..][..HEADS].fill(0);
         (slot, true)
+    }
+    /// The slot of a page if it has one for this mode.
+    pub fn find_slot(&self, pa: u32, mode: u32) -> Option<usize> {
+        let s = (self.slots[Self::page(pa)] as usize).checked_sub(1)?;
+        (self.keys[s] == pa & !0xfff | mode << 1 | 1).then_some(s)
     }
     /// The block that starts at `pc` on the page in a slot, or 0.
     pub fn head(&self, slot: usize, pc: u32) -> u32 {
         self.heads[slot * HEADS + ((pc & 0xfff) >> 1) as usize]
+    }
+    /// Makes room for some compiled functions, and has blocks ask for them after they took
+    /// some number of steps, or never if that is 0.
+    pub fn compile_after(&mut self, steps: u32, funcs: u32) {
+        self.flush();
+        self.after = steps;
+        self.funcs = vec![Func::default(); funcs as usize + 1];
+    }
+    /// What a new block of `n` instructions has as `cold`.
+    fn cold(&self, n: usize) -> u32 {
+        if self.after == 0 { 0 } else { (self.after / n.max(1) as u32).max(1) }
+    }
+    /// The number for the next compiled function. Whatever had it does not any more.
+    pub fn next_func(&mut self) -> u32 {
+        self.next_func = self.next_func % (self.funcs.len() - 1) + 1;
+        let old = self.funcs[self.next_func].block;
+        if old != 0 {
+            self.drop_func(old);
+        }
+        self.next_func as u32
+    }
+    /// Takes the function of a block away.
+    pub fn drop_func(&mut self, block: u32) {
+        let cold = self.cold(self.blocks[block as usize].n as usize);
+        let b = &mut self.blocks[block as usize];
+        self.funcs[b.func as usize] = Func::default();
+        (b.func, b.cold) = (0, cold);
+        self.forget_jumps();
+    }
+    /// Gives a block its function. `pages` are the others that it has code from.
+    pub fn compiled(&mut self, block: u32, func: u32, steps: u32, pages: &[(u32, usize)]) {
+        let page = |&(by, slot): &(u32, usize)| Page { by, slot, turn: self.turns[slot] };
+        self.funcs[func as usize] = Func { block, pages: pages.iter().map(page).collect() };
+        let b = &mut self.blocks[block as usize];
+        (b.func, b.steps) = (func, steps);
+    }
+    pub fn func_page(&self, block: u32, i: usize) -> Option<Page> {
+        self.funcs[self.blocks[block as usize].func as usize].pages.get(i).copied()
+    }
+    /// Whether the page still has what was compiled.
+    pub fn is_same(&self, p: Page) -> bool {
+        self.turns[p.slot] == p.turn
+    }
+    /// Whether the block that starts there has run often enough to be compiled along with
+    /// one that is to be.
+    pub fn is_warm(&self, slot: usize, pc: u32) -> bool {
+        let head = self.head(slot, pc);
+        let b = &self.blocks[head as usize];
+        let cold = self.cold(b.n as usize);
+        head != 0 && (b.func != 0 || cold.wrapping_sub(b.cold) >= (cold / 16).max(1))
     }
     /// Whether to `flush` before the next `add`.
     pub fn full(&self) -> bool {
@@ -384,7 +504,7 @@ impl CodeCache {
     pub fn add(&mut self, slot: usize, pc: u32, at: usize, len: u32) -> u32 {
         let n = self.ops.len() - at;
         let indirect = n > 0 && self.ops[at + n - 1].kind == Kind::Jalr;
-        let b = Block { at: at as u32, n: n as u16, len: len as u16, link: [0; 2], indirect };
+        let b = Block { at: at as u32, n: n as u16, len: len as u16, link: [0; 2], indirect, cold: self.cold(n), func: 0, steps: 0 };
         self.blocks.push(b);
         let id = self.blocks.len() as u32 - 1;
         self.heads[slot * HEADS + ((pc & 0xfff) >> 1) as usize] = id;
@@ -398,7 +518,35 @@ impl CodeCache {
         let j = &self.jumps[(pc >> 1) as usize % JUMPS];
         (j.pc == pc && j.meta == meta && j.key == key).then_some(j.block)
     }
+    /// The function of the block that `jump` would give, if it is compiled and there are
+    /// enough steps left for it.
+    #[inline(always)]
+    pub fn jump_func(&self, pc: u32, meta: u32, key: u32, left: u32) -> Option<u32> {
+        let j = &self.jumps[(pc >> 1) as usize % JUMPS];
+        let good = j.pc == pc && j.meta == meta && j.key == key && j.func != 0 && left >= j.steps;
+        good.then_some(j.func)
+    }
     pub fn jumped(&mut self, pc: u32, meta: u32, key: u32, block: u32) {
-        self.jumps[(pc >> 1) as usize % JUMPS] = Jump { pc, meta, key, block };
+        self.jumps[(pc >> 1) as usize % JUMPS] = Jump { pc, meta, key, block, ..NO_JUMP };
+    }
+    /// The same for a block whose function may be called.
+    pub fn jumped_to_func(&mut self, pc: u32, meta: u32, key: u32, block: u32) {
+        let Block { func, steps, .. } = self.blocks[block as usize];
+        self.jumps[(pc >> 1) as usize % JUMPS] = Jump { pc, meta, key, block, func, steps };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kinds_are_in_order() {
+        for (i, k) in KINDS.into_iter().enumerate() {
+            assert_eq!(k as usize, i);
+        }
+        assert_eq!(*KINDS.last().unwrap(), Kind::Rvy);
+        let op = decode(0xfe05_0ee3, false, true).compressed();
+        assert_eq!(format!("{:?}", Op::unpack(op.pack())), format!("{op:?}"));
     }
 }

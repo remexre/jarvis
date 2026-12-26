@@ -1,7 +1,7 @@
 # The tests, as packages that build if they pass. Each has the transcript in it.
 {
   lib, runCommand, nodejs, chromium, chromedriver, dejavu_fonts, makeFontsConf, firefox-unwrapped, geckodriver, rust,
-  jarvis-run, jarvis-static, jarvis-terminal, jarvis-wasm, jarvis-cosim, sail-stock, guest-programs, linux-images, cheri-images,
+  jarvis-run, jarvis-static, jarvis-terminal, jarvis-wasm, jarvis-jitcheck, jarvis-cosim, sail-stock, guest-programs, linux-images, cheri-images,
 }:
 
 let
@@ -42,7 +42,7 @@ in
   # cargo test, for all of the workspace.
   rust = rust {
     name = "check-rust";
-    crates = [ "9p" "core" "cosim" "run" "wasm" ];
+    crates = [ "9p" "core" "cosim" "jitcheck" "run" "wasm" ];
     files = [
       ../../crates/9p/tests
       ../../crates/core/tests
@@ -59,6 +59,14 @@ in
       target/release/jarvis-run ${guest-programs}/*.elf
       target/release/jarvis-run --purecap ${guest-programs}/purecap-only/*.elf
       node web/run.mjs ${guest-programs}/*.elf
+    } | tee $out/log
+  '';
+
+  # Compiled code against the interpreter, on random programs.
+  jit = check "jit" { files = [ ../../scripts/check-jit.mjs ../../web/jarvis.mjs ]; native = false; } ''
+    {
+      node scripts/check-jit.mjs --tests 20000 --wasm ${jarvis-jitcheck}/*.wasm
+      node scripts/check-jit.mjs --tests 1000 --refuse --wasm ${jarvis-jitcheck}/*.wasm
     } | tee $out/log
   '';
 

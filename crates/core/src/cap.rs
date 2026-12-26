@@ -5,7 +5,9 @@
 //! form (32-bit address, 32-bit metadata) plus the out-of-band tag, so every
 //! bit pattern, including malformed ones, round-trips.
 
+/// Its first 8 bytes are what it is in memory.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[repr(C)]
 pub struct Cap {
     pub addr: u32,
     pub meta: u32,
@@ -18,16 +20,16 @@ pub const MW: u32 = 10;
 pub const MAX_E: i32 = 24;
 
 const SDP_SHIFT: u32 = 30;
-const AP_SHIFT: u32 = 25;
+pub(crate) const AP_SHIFT: u32 = 25;
 const AP_MASK: u32 = 0x1f << AP_SHIFT;
 /// Zylg global flag. Reserved (must be zero) without Zylg.
 pub const META_G: u32 = 1 << 24;
 const RESERVED_MASK: u32 = 0x7 << 21;
 /// Capability type (sealed entry).
 pub const META_CT: u32 = 1 << 20;
-const META_EF: u32 = 1 << 19;
-const META_LE: u32 = 1 << 18;
-const BOUNDS_MASK: u32 = (1 << 20) - 1;
+pub(crate) const META_EF: u32 = 1 << 19;
+pub(crate) const META_LE: u32 = 1 << 18;
+pub(crate) const BOUNDS_MASK: u32 = (1 << 20) - 1;
 
 /// Permission bits, at the positions YPERMR/YPERMC use.
 pub mod perm {
@@ -70,6 +72,9 @@ pub struct CapFmt {
 }
 
 impl CapFmt {
+    /// Where the permissions of each AP field are, for jit.rs.
+    pub(crate) const AP: usize = std::mem::offset_of!(CapFmt, ap);
+
     pub fn new(ext: CapExt) -> Self {
         let mut ap = [INVALID; 32];
         let full = R | W | C | LM | LG | SL;
@@ -358,6 +363,32 @@ impl CapFmt {
         Some(Reach { meta: c.meta, base, len, perms })
     }
 
+    /// The base of what a capability with its tag can reach, and in bit 32 on, the length.
+    /// That is 0 if it cannot be used, and may be one byte less than it is at the end of the
+    /// address space. This is `reach` for compiled code, which has the permissions itself.
+    #[inline(always)]
+    pub fn reach_packed(&self, addr: u32, meta: u32) -> u64 {
+        let (e, _, b) = fields(meta);
+        let odd = meta & (self.reserved_mask() | META_CT) | self.ap_perms(meta) & INVALID;
+        if odd == 0 && (meta & META_EF != 0 || (1..=MAX_E - 3).contains(&e)) {
+            let (t, e) = (fields(meta).1, e & 31);
+            let r = b.wrapping_sub(0x100);
+            let a = addr >> e;
+            let base = a.wrapping_sub(a.wrapping_sub(r) & 0x3ff).wrapping_add(0x100) << e;
+            let len = (t.wrapping_sub(r) & 0x3ff).wrapping_sub(0x100) << e;
+            if len as u64 + base as u64 <= 1 << 32 {
+                return base as u64 | (len as u64) << 32;
+            }
+        }
+        self.reach_packed_slow(addr, meta)
+    }
+    #[cold]
+    #[inline(never)]
+    fn reach_packed_slow(&self, addr: u32, meta: u32) -> u64 {
+        let r = self.reach(Cap { addr, meta, tag: true });
+        r.map_or(0, |r| r.base as u64 | r.len.min(u32::MAX as u64) << 32)
+    }
+
     /// Does a data access of `size` bytes at `addr` pass the capability check?
     #[inline(always)]
     pub fn authorizes(&self, c: Cap, addr: u32, size: u32, need: u32) -> bool {
@@ -384,6 +415,12 @@ pub struct Reach {
 }
 
 impl Reach {
+    /// Where its fields are, for jit.rs.
+    pub const META: usize = std::mem::offset_of!(Reach, meta);
+    pub const BASE: usize = std::mem::offset_of!(Reach, base);
+    pub const LEN: usize = std::mem::offset_of!(Reach, len);
+    pub const PERMS: usize = std::mem::offset_of!(Reach, perms);
+
     /// Is for no capability.
     pub const NONE: Reach = Reach { meta: META_CT, base: 0, len: 0, perms: 0 };
 
@@ -595,6 +632,7 @@ mod tests {
                 _ => {}
             }
             let c = Cap { addr, meta: root.meta & !BOUNDS_MASK | bounds, tag: true };
+            assert_eq!(f.reach_packed(c.addr, c.meta), f.reach_packed_slow(c.addr, c.meta), "{c:x?}");
             let Some(r) = f.reach(c) else { continue };
             some += 1;
             let (base, top) = decode_bounds(c.addr, c.meta);

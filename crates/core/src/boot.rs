@@ -5,6 +5,7 @@ use crate::cap::Cap;
 use crate::console::Console;
 use crate::cpu::{Config, Cpu};
 use crate::disk::Disk;
+use crate::jit::{Host, Interpreter};
 use crate::fdt;
 use crate::p9::P9;
 
@@ -99,10 +100,14 @@ impl Cpu<Board> {
     /// printed something or has no timer set, or when a device has something
     /// for the host.
     pub fn run_counted(&mut self, n: u32) -> u32 {
+        self.run_counted_on::<Interpreter>(n)
+    }
+    /// The same with a host for compiled code: see [`Cpu::run_on`].
+    pub fn run_counted_on<H: Host>(&mut self, n: u32) -> u32 {
         const SLICE: u32 = 800;
         let mut done = 0;
         while done < n && self.bus.exit.is_none() {
-            let ran = self.run(SLICE);
+            let ran = self.run_on::<H>(SLICE);
             done += ran;
             self.bus.clint.mtime += (SLICE / 8) as u64;
             if self.bus.wants_host() {

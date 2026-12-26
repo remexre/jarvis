@@ -1,15 +1,55 @@
 // Wraps the exports of crates/wasm. Works in browsers, workers and Node.
 
+/**
+ * What crates/wasm/src/jit.rs imports, to run code that it compiles while the guest runs.
+ * `exports` gives that module's exports. All of it is synchronous: this has to be in a
+ * worker, or in Node.
+ */
+export function jitImports(exports) {
+  let e;
+  return {
+    start: (entries, one, reachOf) => {
+      const { memory: m, __indirect_function_table: t } = exports();
+      e = { m, 0: t.get(one), 1: t.get(reachOf) };
+      try {
+        // A policy against compiling here shows with any module.
+        new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]));
+        return t.grow(entries);
+      } catch {
+        return -1;
+      }
+    },
+    load: (at, length, entry) => {
+      const { memory, __indirect_function_table: t } = exports();
+      try {
+        const module = new WebAssembly.Module(new Uint8Array(memory.buffer, at >>> 0, length));
+        t.set(entry, new WebAssembly.Instance(module, { e }).exports.f);
+        return true;
+      } catch (error) {
+        console.warn("jarvis: no more compiled code:", error);
+        return false;
+      }
+    },
+  };
+}
+
 export class Jarvis {
+  /**
+   * After how many steps code gets compiled, for new machines, and how many functions of it
+   * there can be. 0 is never. In Node, the variable JIT sets the first.
+   */
+  static jit = { after: Number(globalThis.process?.env?.JIT ?? 50_000), funcs: 4000 };
+
   #x;
   #h;
 
   /** @param {BufferSource | WebAssembly.Module} wasm */
   static async create(wasm, { ramMiB = 64 } = {}) {
-    const r = await WebAssembly.instantiate(wasm, {});
     const j = new Jarvis();
+    const r = await WebAssembly.instantiate(wasm, { jit: jitImports(() => j.#x) });
     j.#x = (r.instance ?? r).exports;
     j.#h = j.#x.jarvis_create(ramMiB);
+    j.#startJit();
     return j;
   }
 
@@ -41,7 +81,12 @@ export class Jarvis {
       ramMiB, ...refs.slice(0, 4).flat(), js, refs[4][0], ...refs.slice(5).flat(), console.cols, console.rows);
     for (const r of refs) x.jarvis_free(...r);
     if (j.#h === 0) throw new Error("the kernel is not a RISC-V Image, or RAM is too small");
+    j.#startJit();
     return j;
+  }
+
+  #startJit() {
+    this.#x.jarvis_jit(this.#h, Jarvis.jit.after, Jarvis.jit.funcs);
   }
 
   // Linear memory moves when it grows, so views are made fresh each time.

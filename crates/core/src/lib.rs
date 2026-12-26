@@ -15,6 +15,7 @@ pub mod disk;
 pub mod elf;
 mod exec;
 pub mod fdt;
+pub mod jit;
 pub mod jsport;
 pub mod mmu;
 pub mod p9;
@@ -22,6 +23,7 @@ pub mod plic;
 pub mod rvc;
 pub mod uart;
 pub mod virtio;
+mod wasm;
 
 pub use bus::{Board, Bus, Clint, Ram};
 pub use cap::{Cap, CapExt, CapFmt};

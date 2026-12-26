@@ -1,0 +1,13 @@
+[package]
+name = "jarvis-jitcheck"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Compares compiled code with the interpreter on random programs"
+
+[lib]
+crate-type = ["cdylib"]
+
+# Anywhere else there is nothing in it.
+[target.'cfg(target_family = "wasm")'.dependencies]
+jarvis-core = { path = "../core" }

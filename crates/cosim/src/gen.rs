@@ -569,3 +569,243 @@ pub fn fill(cpu: &mut Cpu<TestBus>, r: &mut Rng, cfg: Config) {
     cpu.reservation = r.pct(30).then(|| (RAM_BASE + r.below(RAM_SIZE)) & !7);
     cpu.sync();
 }
+
+/// The same, with a program of functions that call each other and loop, in capability mode,
+/// and in which few things trap. It is for `run`, not for single steps against Sail.
+pub fn fill_loops(cpu: &mut Cpu<TestBus>, r: &mut Rng, cfg: Config) {
+    fill(cpu, r, cfg);
+    let f = cpu.fmt.clone();
+    // Good pointers for x8 to x15, and what handles traps, are at the end of the code.
+    let code_end = (CODE_PAGES << 12) - 0x200;
+    let (handlers, table) = (code_end, code_end + 0x100);
+    // Where functions start: some of them near the end of a page.
+    let mut starts = vec![];
+    for i in 0..2 + r.below(6) {
+        let page = (i % CODE_PAGES) << 12;
+        starts.push(page + if r.pct(30) { 0xf00 + (r.below(0xe0) & !1) } else { r.below(0xe00) & !1 });
+    }
+    for i in 0..starts.len() {
+        function(&mut cpu.bus.ram, r, &starts, i, code_end);
+    }
+    let bounded = r.pct(50);
+    let code = |r: &mut Rng, off: Option<u32>| {
+        let mut c = f.root();
+        c.meta = f.with_mode(c.meta, false);
+        c.addr = RAM_BASE;
+        if off.is_none() && bounded {
+            c = f.set_bounds(c, CODE_PAGES << 12, true);
+        }
+        c.addr += off.unwrap_or_else(|| r.pick(&starts));
+        c
+    };
+    // Most pointers that memory is accessed through have to be good.
+    for i in 8..16 {
+        let mut c = f.root();
+        c.addr = RAM_BASE + (CODE_PAGES << 12) + (r.below((PT_PAGE - CODE_PAGES) << 12) & !7);
+        if r.pct(4) {
+            // To code that is likely to run.
+            c.addr = (RAM_BASE + r.pick(&starts) + r.below(96)) & !7;
+        }
+        if r.pct(50) {
+            c = f.set_bounds(c, 8 << r.below(9), false);
+        }
+        match r.below(20) {
+            0..=2 => c = f.ypermc(c, perm_mask(r)),
+            3 | 4 => c = f.ypermc(c, perm::LM),
+            5 => c = f.ypermc(c, perm::C),
+            6 => c = Cap::int(r.below(20)),
+            _ => {}
+        }
+        cpu.x[i] = c;
+        cpu.bus.ram.store_cap(table as usize + 8 * (i - 8), c.bits(), c.tag);
+    }
+    if r.pct(80) {
+        cpu.x[2] = Cap { addr: RAM_BASE + (CODE_PAGES << 12) + 8 * r.below(256), ..f.root() };
+    }
+    for i in 16..24 {
+        cpu.x[i] = Cap::int(r.pick(&[0, 1, !0, !0, 1 << 31, 1 << 31, i32::MAX as u32, 0x1234_5678]));
+    }
+    let start = code(r, None);
+    cpu.bus.ram.store_cap(table as usize + 64, start.bits(), start.tag);
+    // A handler restores those pointers and goes on after the instruction that trapped, or
+    // from `start` if that was not on a page with code.
+    let (link, data) = (31, 30);
+    for (i, (scratch, epc, cause, ret)) in
+        [(0x340, 0x341, 0x342, 0x3020_0073), (0x140, 0x141, 0x142, 0x1020_0073)].into_iter().enumerate()
+    {
+        let csr = |csr: u32, op: u32, rs1: u32, rd: u32| csr << 20 | rs1 << 15 | op << 12 | rd << 7 | 0x73;
+        let ly = |rd: u32, off: u32| off << 20 | link << 15 | 1 << 12 | rd << 7 | 0x7b;
+        let li = |rd: u32, v: u32| v << 20 | rd << 7 | 0x13;
+        // BNE, over the instruction after it
+        let other = |a: u32, b: u32| b << 20 | a << 15 | 1 << 12 | 8 << 7 | 0x63;
+        let mut w = vec![csr(scratch, 2, 0, link)];
+        w.extend((8..16).map(|rd| ly(rd, 8 * (rd - 8))));
+        w.extend([ly(29, 64), csr(epc, 2, 0, link), 4 << 20 | link << 15 | 4 << 12 | link << 7 | 0x7b]);
+        w.push(csr(cause, 2, 0, data));
+        for cause in [1, 12, 32] {
+            // YMV link, x29
+            w.extend([li(28, cause), other(data, 28), 0b0000011 << 25 | 29 << 15 | link << 7 | 0x7b]);
+        }
+        w.extend([csr(epc, 1, link, 0), ret]);
+        for (j, w) in w.into_iter().enumerate() {
+            cpu.bus.ram.store(handlers as usize + 0x80 * i + 4 * j, 4, w);
+        }
+    }
+    let c = &mut cpu.csr;
+    (c.mtvec, c.stvec) = (code(r, Some(handlers)), code(r, Some(handlers + 0x80)));
+    c.mscratch = Cap { addr: RAM_BASE + table, ..f.root() };
+    c.sscratch = c.mscratch;
+    c.ddc = f.root();
+    c.menvcfg |= 1 << 9;
+    c.senvcfg |= 1 << 9;
+    c.mcountinhibit = 0;
+    c.mstatus &= !(1 << 17);
+    if r.pct(90) {
+        c.mie = 0;
+    }
+    if cpu.prv == Priv::U {
+        c.medeleg = 0;
+    }
+    // Code has to be on pages that it can run on.
+    for i in 0..CODE_PAGES {
+        let user = (cpu.prv == Priv::U) as u32;
+        let v = ((RAM_BASE >> 12) + i) << 10 | 0xcf | user << 4;
+        cpu.bus.ram.store(((PT_PAGE + 1) as usize) << 12 | (i as usize) << 2, 4, v);
+    }
+    cpu.pcc = code(r, None);
+    cpu.sync();
+}
+
+/// Has two pages of code trade places, as far as the page table is concerned. This is for
+/// crates/jitcheck.
+#[allow(dead_code)]
+pub fn remap(cpu: &mut Cpu<TestBus>, r: &mut Rng) {
+    let at = |i: u32| ((PT_PAGE + 1) << 12 | i << 2) as usize;
+    let (i, j) = (at(r.below(CODE_PAGES)), at(r.below(CODE_PAGES)));
+    let ram = &mut cpu.bus.ram;
+    let (a, b) = (ram.load(i, 4), ram.load(j, 4));
+    ram.store(i, 4, b);
+    ram.store(j, 4, a);
+    cpu.flush_tlb();
+}
+
+/// Writes a function of a few blocks to an offset in the code.
+fn function(ram: &mut jarvis_core::Ram, r: &mut Rng, starts: &[u32], me: usize, end: u32) {
+    let mut at = starts[me];
+    let mut blocks = vec![at];
+    // Many small blocks, or a few larger ones.
+    let (blocks_left, items) = if r.pct(40) { (4 + r.below(16), 3) } else { (1 + r.below(6), 9) };
+    let mut put = |at: &mut u32, w: u32, n: u32| {
+        if *at + n <= end {
+            for i in 0..n / 2 {
+                ram.store((*at + 2 * i) as usize, 2, w >> (16 * i) & 0xffff);
+            }
+            *at += n;
+        }
+    };
+    let jal = |rd: u32, by: u32| {
+        (by >> 20 & 1) << 31 | (by >> 1 & 0x3ff) << 21 | (by >> 11 & 1) << 20 | (by >> 12 & 0xff) << 12 | rd << 7 | 0x6f
+    };
+    for _ in 0..blocks_left {
+        for _ in 0..r.below(items) {
+            match r.below(if items == 3 { 10 } else { 20 }) {
+                // Steps through memory.
+                0..=2 => {
+                    let (rd, by) = (8 + r.below(8), r.pick(&[1u32, 4, 8, 16, !0, !7]) & 0xfff);
+                    put(&mut at, by << 20 | rd << 15 | 4 << 12 | rd << 7 | 0x7b, 4);
+                }
+                // Several accesses near each other.
+                3 | 4 => {
+                    let (base, by, store) = (8 + r.below(8), r.below(64) * 8, r.pct(50));
+                    for i in 0..2 + r.below(5) {
+                        let (size, reg) = (r.pick(&[0, 1, 2, 2, 3, 3, 3]), 5 + r.below(3));
+                        let by = by + if r.pct(95) { i * 8 } else { r.below(40) };
+                        let (op, f3) = match size {
+                            3 => (0x7b, if store { 2 } else { 1 }),
+                            _ => (if store { 0x23 } else { 0x03 }, size),
+                        };
+                        let w = if store {
+                            (by >> 5 & 0x7f) << 25 | reg << 20 | (by & 31) << 7
+                        } else {
+                            (by & 0xfff) << 20 | reg << 7
+                        };
+                        put(&mut at, w | base << 15 | f3 << 12 | op, 4);
+                    }
+                }
+                5 => {
+                    let to = if r.pct(3) { r.u32() & !1 } else { r.pick(starts).wrapping_sub(at) };
+                    if r.pct(50) {
+                        put(&mut at, jal(1, to), 4);
+                    } else {
+                        let ra = r.pick(&[1, 1, 1, 6]);
+                        put(&mut at, (to.wrapping_add(0x800) & !0xfff) | ra << 7 | 0x17, 4);
+                        put(&mut at, (to & 0xfff) << 20 | ra << 15 | ra << 7 | 0x67, 4);
+                    }
+                    // Something else may jump to where it returns.
+                    blocks.push(at);
+                }
+                6 | 7 => {
+                    let rr = |f7: u32, rs2: u32, rs1: u32, rd: u32| f7 << 25 | rs2 << 20 | rs1 << 15 | rd << 7 | 0x7b;
+                    let (p, q) = (8 + r.below(8), 8 + r.below(8));
+                    let by = 8 * r.below(4);
+                    let list = match r.below(10) {
+                        // A function's link, to memory and back, or that of another one.
+                        0 | 1 => vec![1 << 20 | 2 << 15 | 2 << 12 | 0x7b],
+                        2 => vec![2 << 15 | 1 << 12 | 1 << 7 | 0x7b],
+                        // The same capability without its tag, and YEQ.
+                        3 => vec![rr(0b1111010, 7, p, 5), rr(1, 5, p, 6), rr(0b0000110, 6, p, 7)],
+                        // An integer that would be a good address.
+                        4 => vec![
+                            (RAM_BASE + ((CODE_PAGES + r.below(4)) << 12)) | 5 << 7 | 0x37,
+                            by << 20 | 5 << 15 | 4 << 12 | p << 7 | 0x7b,
+                            r.pick(&[p, q]) << 15 | 2 << 12 | 6 << 7 | 0x03,
+                        ],
+                        // Two capabilities, with something between them.
+                        5 | 6 => vec![
+                            by << 20 | p << 15 | 1 << 12 | 5 << 7 | 0x7b,
+                            16 << 20 | q << 15 | 0x23,
+                            8 * r.below(4) << 20 | p << 15 | 1 << 12 | 6 << 7 | 0x7b,
+                        ],
+                        // The length of the stack pointer, after an access through it.
+                        7 => vec![by << 20 | 2 << 15 | 2 << 12 | 6 << 7 | 0x03, rr(0b1111010, 3, 2, 5)],
+                        // Division of integers that are special to it.
+                        _ => {
+                            let (a, b) = (16 + r.below(8), 16 + r.below(8));
+                            vec![1 << 25 | b << 20 | a << 15 | (4 + r.below(4)) << 12 | 7 << 7 | 0x33]
+                        }
+                    };
+                    for w in list {
+                        put(&mut at, w, 4);
+                    }
+                }
+                _ => loop {
+                    let (w, n) = insn(r, Style::Tame);
+                    // Jumps have their place below, and few things should change the state.
+                    let jumps = n == 4 && matches!(w & 0x7f, 0x63 | 0x67 | 0x6f) || n == 2 && w >> 13 & 7 >= 4 && w & 3 != 0;
+                    if !jumps && (w & 0x7f != 0x73 || r.pct(3)) {
+                        put(&mut at, w, n);
+                        break;
+                    }
+                },
+            }
+        }
+        // To a block before this one, or a little ahead.
+        let to = if r.pct(60) { r.pick(&blocks) } else { at + 4 + 4 * r.below(12) };
+        let by = to.wrapping_sub(at);
+        let (rs1, rs2) = (reg(r), reg(r));
+        if r.pct(80) {
+            let w = (by >> 12 & 1) << 31 | (by >> 5 & 0x3f) << 25 | rs2 << 20 | rs1 << 15
+                | r.pick(&[0, 1, 4, 5, 6, 7]) << 12 | (by >> 1 & 15) << 8 | (by >> 11 & 1) << 7 | 0x63;
+            put(&mut at, w, 4);
+        } else if r.pct(50) {
+            put(&mut at, jal(0, by), 4);
+        }
+        blocks.push(at);
+    }
+    // RET, short or long, or not quite.
+    match r.below(20) {
+        0..=12 => put(&mut at, 0x8082, 2),
+        13..=18 => put(&mut at, 0x0000_8067, 4),
+        _ => put(&mut at, r.below(16) << 20 | 0x0000_8067, 4),
+    }
+}

@@ -4,10 +4,13 @@
 //! Every function takes the handle that `jarvis_create` returned. Pointers are
 //! offsets into this module's linear memory.
 #![allow(clippy::missing_safety_doc)]
+#![cfg(target_family = "wasm")]
 
 use jarvis_core::boot::{self, Linux};
 use jarvis_core::jsport::{Event, WINDOW};
 use jarvis_core::{elf, Board, Config, Cpu};
+
+mod jit;
 
 pub struct Machine {
     cpu: Cpu<Board>,
@@ -101,6 +104,14 @@ pub unsafe extern "C" fn jarvis_destroy(h: *mut Machine) {
     drop(Box::from_raw(h));
 }
 
+/// Compile code that has taken `after` steps to WebAssembly, unless the host does not allow
+/// that. There is room for `funcs` functions. Another call replaces the numbers. Only one
+/// machine can have this at a time. Returns whether it is on.
+#[no_mangle]
+pub unsafe extern "C" fn jarvis_jit(h: *mut Machine, after: u32, funcs: u32) -> bool {
+    jit::start(&mut m(h).cpu, after, funcs)
+}
+
 /// Load an ELF32 image and point the reset pc at it. Returns 0, or -1.
 #[no_mangle]
 pub unsafe extern "C" fn jarvis_load_elf(h: *mut Machine, ptr: *const u8, len: usize) -> i32 {
@@ -127,7 +138,7 @@ pub unsafe extern "C" fn jarvis_run(h: *mut Machine, steps: u32) -> u32 {
     // Short slices, so that a power-off takes effect promptly.
     while done < steps && jarvis_exit_code(m) < 0 {
         let n = (steps - done).min(20_000);
-        let ran = m.cpu.run(n);
+        let ran = m.cpu.run_on::<jit::Compiled>(n);
         done += ran;
         if ran < n {
             break;
@@ -139,7 +150,7 @@ pub unsafe extern "C" fn jarvis_run(h: *mut Machine, steps: u32) -> u32 {
 /// Run with a clock that counts steps: see `Cpu::run_counted`.
 #[no_mangle]
 pub unsafe extern "C" fn jarvis_run_counted(h: *mut Machine, steps: u32) -> u32 {
-    m(h).cpu.run_counted(steps)
+    m(h).cpu.run_counted_on::<jit::Compiled>(steps)
 }
 
 /// Ticks until the next enabled timer interrupt, at most `u32::MAX`. While the

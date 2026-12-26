@@ -180,6 +180,15 @@ let
       installPhase = "install -Dm644 target/wasm32-unknown-unknown/release/jarvis_wasm.wasm -t $out";
       dontFixup = true;
     };
+    # The random programs of the `jit` check.
+    jarvis-jitcheck = rust {
+      name = "jarvis-jitcheck";
+      crates = [ "core" "jitcheck" ];
+      files = [ ../../crates/cosim/src ../../crates/wasm/src/jit.rs ];
+      cargoFlags = "-p jarvis-jitcheck --target wasm32-unknown-unknown";
+      installPhase = "install -Dm644 target/wasm32-unknown-unknown/release/jarvis_jitcheck.wasm -t $out";
+      dontFixup = true;
+    };
     # Ghostty and Iosevka, for the page.
     jarvis-terminal = callPackage ./terminal.nix { inherit sources; };
     jarvis-web = callPackage ./web.nix {
@@ -216,7 +225,7 @@ let
     inherit rust;
     inherit (linux) linux-images;
     inherit (cheri) cheri-images;
-    inherit (jarvis) jarvis-run jarvis-static jarvis-terminal jarvis-wasm jarvis-cosim guest-programs;
+    inherit (jarvis) jarvis-run jarvis-static jarvis-terminal jarvis-wasm jarvis-jitcheck jarvis-cosim guest-programs;
     sail-stock = sail.sail-stock or null;
   });
 in

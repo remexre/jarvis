@@ -4,6 +4,7 @@ use crate::bus::Bus;
 use crate::cap::{self, perm, Cap, CapExt, CapFmt, Reach};
 use crate::csr::Csrs;
 use crate::decode::{decode, CodeCache, Kind, Op, MAX_BLOCK};
+use crate::jit::{Host, Interpreter, LEFT, LEFT_BEFORE};
 use crate::mmu::{Acc, Tlb};
 use crate::rvc;
 
@@ -84,6 +85,8 @@ enum End {
     Alone(Option<Op>),
     /// The last instruction has to be settled.
     Within(Result<(), Trap>),
+    /// Before a block that is to be compiled.
+    Hot,
 }
 
 pub struct Cpu<B: Bus> {
@@ -111,6 +114,8 @@ pub struct Cpu<B: Bus> {
     // --- derived from pcc / prv / csr, refreshed when those change ---
     pub(crate) pcc_ok: bool,
     pub(crate) pcc_bounds: (u32, u64),
+    /// The same bounds and the permissions, if it is one that can be used.
+    pub(crate) pcc_reach: Reach,
     pub(crate) asr: bool,
     /// Integer pointer mode in effect for the current instruction.
     pub(crate) int_mode: bool,
@@ -156,6 +161,7 @@ impl<B: Bus> Cpu<B> {
             ext_irq: 0,
             pcc_ok: false,
             pcc_bounds: (0, 0),
+            pcc_reach: Reach::NONE,
             asr: false,
             int_mode: false,
             cheri_on: false,
@@ -184,7 +190,10 @@ impl<B: Bus> Cpu<B> {
         self.code().flush();
         self.refresh();
     }
-    fn code(&mut self) -> &mut CodeCache {
+    pub(crate) fn code_ref(&self) -> &CodeCache {
+        self.code.as_ref().expect("no block is running")
+    }
+    pub(crate) fn code(&mut self) -> &mut CodeCache {
         self.code.as_mut().expect("no block is running")
     }
 
@@ -215,6 +224,7 @@ impl<B: Bus> Cpu<B> {
         } else {
             cap::decode_bounds(self.pcc.addr, self.pcc.meta)
         };
+        self.pcc_reach = if self.pcc_ok { self.fmt.reach(self.pcc) } else { None }.unwrap_or(Reach::NONE);
     }
 
     /// Work out which interrupt, if any, is taken before the next instruction.
@@ -298,21 +308,22 @@ impl<B: Bus> Cpu<B> {
 
     /// Execute one instruction, or take one trap or interrupt.
     pub fn step(&mut self) {
-        self.burst(1);
+        while self.burst::<Interpreter>(1) == 0 {}
     }
 
-    /// Takes from 1 to `max` steps, stopping early where something out of the
-    /// ordinary happens. Returns how many.
-    fn burst(&mut self, max: u32) -> u32 {
+    /// Takes up to `max` steps, stopping early where something out of the
+    /// ordinary happens. Returns how many. If it was none, the next call takes some.
+    fn burst<H: Host>(&mut self, max: u32) -> u32 {
         if self.irq.is_some() || self.csr.mcountinhibit != 0 {
             return self.slow_step(None);
         }
         let mut code = self.code.take().expect("no block is running");
         // The mode stays the same as long as nothing is unusual.
         let (ran, end) = if self.int_mode {
-            self.run_blocks::<true>(&mut code, max)
+            // Nobody has compiled any of this.
+            self.run_blocks::<true, Interpreter>(&mut code, max)
         } else {
-            self.run_blocks::<false>(&mut code, max)
+            self.run_blocks::<false, H>(&mut code, max)
         };
         self.code = Some(code);
         match end {
@@ -330,17 +341,70 @@ impl<B: Bus> Cpu<B> {
                 self.settle(r, true);
                 ran
             }
+            End::Hot => {
+                self.count(ran);
+                self.compile::<H>();
+                ran
+            }
         }
     }
 
     /// Runs whole blocks, and part of one if it is longer than what is left of `max`.
     /// Returns how many steps it took, the last of which may still have to be settled.
     #[inline(never)]
-    fn run_blocks<const INT: bool>(&mut self, code: &mut CodeCache, max: u32) -> (u32, End) {
+    fn run_blocks<const INT: bool, H: Host>(&mut self, code: &mut CodeCache, max: u32) -> (u32, End) {
         let mut left = max;
         let Some(mut id) = self.find_block(code) else { return (0, End::Alone(None)) };
         let mut key = self.jump_key(code);
+        // Whether compiled code has just left something to the interpreter.
+        let mut before = false;
         loop {
+            if H::COMPILES {
+                let b = &mut code.blocks[id as usize];
+                if b.func != 0 && !before && left >= b.steps {
+                    let mut func = b.func;
+                    if !self.may_enter(code, id, key, left) {
+                        key = self.jump_key(code);
+                        before = true;
+                        continue;
+                    }
+                    let next = loop {
+                        let pc = self.pcc.addr;
+                        let r = H::enter(func, left);
+                        left = r as u32;
+                        let next = self.pcc.addr;
+                        match r >> 32 {
+                            LEFT => {}
+                            LEFT_BEFORE => before = true,
+                            _ => return (max - left, End::Within(self.outcome())),
+                        }
+                        if (pc ^ next) >> 12 != 0 && !cap::in_bounds(self.pcc_bounds, next, 1) {
+                            (self.pcc.addr, self.next_pc) = (pc, next);
+                            return (max - left, End::Within(Ok(())));
+                        }
+                        match code.jump_func(next, self.pcc.meta, key, left) {
+                            Some(f) if !before => func = f,
+                            _ => break next,
+                        }
+                    };
+                    if let Some(to) = code.jump(next, self.pcc.meta, key) {
+                        id = to;
+                        continue;
+                    }
+                    match self.find_block(code) {
+                        Some(to) => id = to,
+                        None => return (max - left, End::Between),
+                    }
+                    key = self.jump_key(code);
+                    code.jumped(next, self.pcc.meta, key, id);
+                    continue;
+                }
+                before = false;
+                b.cold = b.cold.wrapping_sub(1);
+                if b.cold == 0 {
+                    return (max - left, End::Hot);
+                }
+            }
             let b = &code.blocks[id as usize];
             let n = (b.n as u32).min(left);
             let pc = self.pcc.addr;
@@ -500,10 +564,14 @@ impl<B: Bus> Cpu<B> {
     /// Run up to `n` steps, stopping early on WFI with nothing pending, or
     /// when a device wants the host, as at power-off. Returns the number of steps taken.
     pub fn run(&mut self, n: u32) -> u32 {
+        self.run_on::<Interpreter>(n)
+    }
+    /// The same with a host for compiled code: see `compile_after`.
+    pub fn run_on<H: Host>(&mut self, n: u32) -> u32 {
         self.wfi = false;
         let mut ran = 0;
         while ran < n {
-            ran += self.burst(n - ran);
+            ran += self.burst::<H>(n - ran);
             if self.wfi {
                 self.wfi = false;
                 if self.mip() & self.csr.mie == 0 || self.bus.wants_host() {
@@ -521,7 +589,7 @@ impl<B: Bus> Cpu<B> {
     }
 
     /// The block at pc, if the page is in RAM and all of it is inside the bounds.
-    fn find_block(&mut self, code: &mut CodeCache) -> Option<u32> {
+    pub(crate) fn find_block(&mut self, code: &mut CodeCache) -> Option<u32> {
         let pc = self.pcc.addr;
         if !self.pcc_ok || !cap::in_bounds(self.pcc_bounds, pc & !0xfff, 0x1000) {
             return None;
@@ -582,7 +650,7 @@ impl<B: Bus> Cpu<B> {
         code.add(slot, at as u32, first, len)
     }
 
-    fn decode16(&self, lo: u32) -> Op {
+    pub(crate) fn decode16(&self, lo: u32) -> Op {
         let insn = self.rvc_table.expand(lo as u16, !self.int_mode);
         decode(insn, self.int_mode, self.cheri_on).compressed()
     }

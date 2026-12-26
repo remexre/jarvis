@@ -23,7 +23,7 @@ mod state;
 
 use jarvis_core::{CapExt, Config, Cpu, Ram};
 use oracle::Oracle;
-use state::{TestBus, RAM_BASE};
+use state::{state_diff, TestBus, RAM_BASE};
 use std::collections::BTreeMap;
 
 struct Args {
@@ -103,19 +103,6 @@ fn memory_diff(sail: &mut Oracle, ram: &Ram) -> Option<String> {
     (0..tags.len()).find(|&i| tags[i] != ram.tags[i]).map(|i| {
         format!("    tag at {:#x}: sail {}, core differs\n", RAM_BASE as usize + 8 * i, tags[i])
     })
-}
-
-fn state_diff(ours: &[u32], theirs: &[u32], names: &[String]) -> Option<String> {
-    if ours == theirs {
-        return None;
-    }
-    let mut s = String::new();
-    for ((n, a), b) in names.iter().zip(ours).zip(theirs) {
-        if a != b {
-            s += &format!("    {n}: core {a:#010x}, sail {b:#010x}\n");
-        }
-    }
-    Some(s)
 }
 
 enum Outcome {
@@ -298,7 +285,11 @@ fn bursts(a: &Args) -> bool {
         for (which, cpu) in cpus.iter_mut().enumerate() {
             let mut r = gen::Rng::new(seed);
             let tlb = r.pct(80);
-            gen::fill(cpu, &mut r, Config { tlb, ..cfg });
+            if r.pct(40) {
+                gen::fill_loops(cpu, &mut r, Config { tlb, ..cfg });
+            } else {
+                gen::fill(cpu, &mut r, Config { tlb, ..cfg });
+            }
             let start = cpu.csr.minstret;
             let mut left = if a.steps == 0 { 1 + r.below(400) } else { a.steps as u32 };
             steps += left as u64;

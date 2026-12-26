@@ -6,7 +6,11 @@
 { name, crates, files ? [ ], cargoFlags ? "-p ${name}", ... }@args:
 
 let
-  crate = c: [ (../../crates + "/${c}/Cargo.toml") (../../crates + "/${c}/src") ];
+  crate = c: [
+    (../../crates + "/${c}/Cargo.toml")
+    (../../crates + "/${c}/src")
+    (lib.fileset.maybeMissing (../../crates + "/${c}/build.rs"))
+  ];
 in
 stdenv.mkDerivation ({
   src = lib.fileset.toSource {

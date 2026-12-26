@@ -10,7 +10,8 @@
 //! a step is the same step in each.
 
 use crate::state;
-use crate::{config, known, memory_diff, push_memory, state_diff, Args, Oracle};
+use crate::state::state_diff;
+use crate::{config, known, memory_diff, push_memory, Args, Oracle};
 use jarvis_core::boot::{self, Linux};
 use jarvis_core::{Config, Priv};
 use std::collections::BTreeMap;

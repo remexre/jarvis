@@ -1,7 +1,7 @@
 //! Instruction execution.
 
 use crate::bus::Bus;
-use crate::cap::{self, perm, Cap};
+use crate::cap::{self, perm, Cap, Reach};
 use crate::cpu::{cause, Cpu, Priv, Trap};
 use crate::csr::{CsrOp, TSR, TVM, TW};
 use crate::decode::{Kind, Op};
@@ -151,6 +151,28 @@ impl<B: Bus> Cpu<B> {
             Kind::System | Kind::Illegal => return false,
         }
         true
+    }
+
+    /// Does an instruction for compiled code, which has tried the quick way. Returns what
+    /// `exec` does. If this is an access or address arithmetic, `reach` is right about the
+    /// capability that was in rs1, or is for none.
+    pub(crate) fn exec_one(&mut self, op: &Op) -> bool {
+        use Kind::*;
+        let (rs1, c) = (op.rs1(), self.x[op.rs1()]);
+        let on = match op.kind {
+            Lb | Lh | Lw | Lbu | Lhu | Ly => self.slow_load(op),
+            Sb | Sh | Sw | Sy => self.slow_store(op),
+            YAddi | YAdd => {
+                let by = if op.kind == YAddi { op.imm } else { self.x[op.rs2()].addr };
+                self.x[op.rd()] = self.moved(rs1, by);
+                true
+            }
+            _ => return self.exec_other(op),
+        };
+        if !self.reach[rs1].is_for(c) {
+            self.reach[rs1] = Reach::NONE;
+        }
+        on
     }
 
     /// The kinds that still have the instruction word. `next_pc` has to be set for
