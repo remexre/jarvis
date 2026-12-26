@@ -153,8 +153,14 @@ let
         selftest = cheri-program ../../linux/selftest.c;
       };
     };
-    cheri-images = images "cheri-images" cheri-kernel cheri-firmware cheri-rootfs {
+    cheri-images = cheri-with { profile = "${cheri-profile}/profile"; };
+    cheri-with = more: images "cheri-images" cheri-kernel cheri-firmware cheri-rootfs ({
       disks = sets.cheri-disks;
+    } // more);
+    # Of what runs in those: see scripts/build-profile.sh.
+    cheri-profile = callPackage ./profile.nix {
+      inherit (jarvis) jarvis-run;
+      images = cheri-with { };
     };
     # Programs that run in the guest from disks: see scripts/build-sets.sh.
     sets = callPackage ./sets.nix {
@@ -223,7 +229,7 @@ let
       purecap = profile ++ [ ../../crates/cosim/sail/no-zyhybrid.patch ];
     });
 
-  packages = linux // removeAttrs cheri [ "cheri-program" "sets" ] //
+  packages = linux // removeAttrs cheri [ "cheri-program" "cheri-with" "sets" ] //
     lib.filterAttrs (_: lib.isDerivation) cheri.sets // jarvis // sail;
   checks = lib.filterAttrs (_: lib.isDerivation) (callPackage ./checks.nix {
     inherit rust;

@@ -47,6 +47,9 @@ const params = { [constants.ZSTD_c_compressionLevel]: 19, [constants.ZSTD_c_wind
 const pack = (from, to) => writeFileSync(`${out}/${to}`, zstdCompressSync(readFileSync(from), { params }));
 pack(o.wasm, "images/jarvis_wasm.wasm");
 for (const f of ["fw_dynamic.bin", "Image", "rootfs.cpio"]) pack(`${o.dir}/${f}`, `images/${f}`);
+// Not every host says 404 for what is not there.
+if (existsSync(`${o.dir}/profile`)) pack(`${o.dir}/profile`, "images/profile");
+else writeFileSync(`${out}/images/profile`, "");
 mkdirSync(`${out}/images/disks`);
 const disks = `${o.dir}/disks`;
 const pieces = existsSync(`${disks}/index.json`) ? readdirSync(disks).filter((f) => /\.gz$|^index\.json$/.test(f)) : [];

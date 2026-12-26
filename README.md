@@ -102,6 +102,7 @@ CHERI Linux (the first build takes about an hour, most of it LLVM):
 scripts/build-cheri.sh
 SETS="base tools man gdb" scripts/build-sets.sh base accounts tools man util-linux iproute2 curl sqlite file cxx gdb disks  # bash, vim, git, gdb and others
 target/release/jarvis-run linux --dir target/cheri
+scripts/build-profile.sh           # what pages compile first, by running linux/profile.txt
 scripts/check-linux.sh cheri
 scripts/check-sets.sh
 scripts/check-gdb.sh
@@ -193,7 +194,8 @@ packages.
 | `cheri-sysroot` | purecap musl, headers and builtins, and a `cc` for guest programs | `linux/cheri/{musl,linux}.patch` |
 | `cheri-busybox`, `js-stub` | BusyBox; `/bin/js` | `linux/busybox.config`; `linux/js/js.c` |
 | `cheri-rootfs` | those, with the tests and examples, as an initramfs | `linux/{cheri,js}/` |
-| `cheri-images` | firmware, kernel and initramfs, for `--dir` | |
+| `cheri-profile` | which code on the disks to compile first (docs/speed.md). Two minutes, again after any change to those or to the hart | `linux/profile.txt`, `jarvis-run` |
+| `cheri-images` | firmware, kernel, initramfs, disks and profile, for `--dir` | |
 | `guest-accounts` | doas and shadow for the guest | `linux/sets/{accounts,gnu}.sh`, `linux/sets/shadow.patch` |
 | `guest-gdb` | gdb for the guest | `linux/sets/gdb.{sh,patch}`, `cheri-cxx`, `guest-base` |
 | `linux-firmware`, `linux-kernel`, `linux-sysroot`, `linux-busybox`, `linux-rootfs`, `linux-images` | the same for the stock kernel, with nixpkgs' clang | |
