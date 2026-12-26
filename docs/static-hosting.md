@@ -83,6 +83,10 @@ importScripts("jarvis/isolate-worker.js");
   types, and no server gets those wrong. Modules are called `.js` in this directory and not
   `.mjs`: nginx 1.30 and darkhttpd do not know those, and browsers then refuse to run them.
   No other type matters.
+- **Nothing for the compiled code.** The hart compiles hot code of the guest in the browser
+  ([speed.md](speed.md)), and that asks the server for nothing. A `Content-Security-Policy`
+  has to allow `'wasm-unsafe-eval'`, as it does for any wasm. If the browser refuses to
+  compile more while the guest runs, the hart interprets the rest, only slower.
 - Nothing asks for parts of files, or relies on a 404. A server may also pass off the pieces
   of the disks, which are `.gz` files, as compressed answers.
 - **Compression** by the host is not needed. The kernel, the firmware, the root filesystem and

@@ -5,7 +5,7 @@ A mutant with a fifth field only applies to those models. With "runs" there, it 
 in runs of more than one step, and `jarvis-cosim ... bursts` has to report it. With
 "tests", it takes a program that no random one is like, and `cargo test` has one.
 
-    scripts/mutants.py ORACLE.so [--part I/N] [--only WORDS] [cosim options]
+    scripts/mutants.py ORACLE.so [--part I/N, from 0/N] [--only WORDS] [cosim options]
 
 With "jit" in place of the oracle, it plants bugs in what compiles code, and expects
 scripts/check-jit.mjs to notice.
@@ -34,7 +34,8 @@ MUTANTS = [
     ("mmu.rs", "if !(writes && ram.watched(off)) {", "if true {", "the TLB lets stores to code through unnoticed", "tests"),
     ("cpu.rs", "            self.tlb.protect(at);\n", "", "the TLB keeps stores to pages that become code", "tests"),
     ("cpu.rs", "        self.tlb.flush();\n        self.code().forget_jumps();", "        self.tlb.flush();", "jumps outlive the page table", "tests"),
-    ("cap.rs", "let r = b.wrapping_sub(0x100);\n            let a", "let r = b.wrapping_sub(0x101);\n            let a", "the short way to the bounds is off by one", "tests"),
+    ("cap.rs", "let r = b.wrapping_sub(0x100);\n            let a = c.addr", "let r = b.wrapping_sub(0x101);\n            let a = c.addr", "the short way to the bounds is off by one", "tests"),
+    ("cap.rs", "let r = b.wrapping_sub(0x100);\n            let a = addr", "let r = b.wrapping_sub(0x101);\n            let a = addr", "the way for compiled code to the bounds is off by one", "tests"),
     ("exec.rs", "const ALL: u32 = perm::R | perm::C | perm::LM;", "const ALL: u32 = perm::R | perm::C;", "the short way to load a capability ignores LM", "profile purecap"),
     ("decode.rs", "AuipcX | AuipcY | J | Jal |", "AuipcX | J | Jal |", "AUIPC takes the block's address for its own", "runs"),
     ("cpu.rs", "let at = ops[..i].iter()", "let at = ops[..0].iter()", "a trap in a block blames its first instruction", "runs"),
@@ -97,6 +98,8 @@ part, parts = 0, 1
 if "--part" in args:
     i = args.index("--part")
     part, parts = map(int, args[i + 1].split("/"))
+    if part >= parts:
+        sys.exit("parts count from 0")
     del args[i : i + 2]
 if args[0] == "jit":
     MUTANTS = JIT_MUTANTS

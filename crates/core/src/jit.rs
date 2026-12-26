@@ -1,9 +1,10 @@
 //! Compiles hot code to WebAssembly.
 //!
 //! What gets compiled is a region: the block that turned out to be hot and those that its
-//! branches lead to on the same page, as far as they have run too. It becomes one function,
-//! with the guest's registers in locals. It loads those that it needs on the way in, and
-//! stores those that it may have changed on every way out.
+//! branches, jumps and calls lead to, on up to eight pages, as far as they have run too. It
+//! becomes one function, with the guest's registers in locals. It loads those that it needs.
+//! If the region has a loop, it stores what it changed on every way out, and otherwise at
+//! once.
 //!
 //! The function does nothing of its own that is not the plain case: an access that the
 //! interpreter would call quick, arithmetic, jumps inside PCC. For everything else it calls

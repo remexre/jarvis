@@ -111,6 +111,34 @@ Ten of the planted bugs are in what is new. Five of those need a program that no
 like, such as a page that is data, then code, then data again, so tests in
 `crates/core/tests/code_cache.rs` catch them. riscv-tests were not run again.
 
+## Compiled code, 2026-12-26
+
+The wasm hart compiles hot code to WebAssembly ([speed.md](speed.md)). Sail cannot run beside
+that, so the interpreter, which was checked against Sail, is the reference:
+`scripts/check-jit.mjs` runs random programs with loops, calls, trap handlers and code that
+changes on the interpreter and compiled, in the wasm build, and compares registers, CSRs,
+memory, tags and the number of steps.
+
+| Run | Result |
+|---|---|
+| Compiled against interpreted | 119 million steps over 60,000 programs, 734,000 functions compiled, no difference |
+| The same, where the browser refuses to compile after a while | no difference over 1,000 programs |
+| CHERI Linux with `toolcheck vim` to power-off, `--counted` | the same 2,342,094,598 steps and RAM with nothing compiled and at thresholds from 500 to 200,000 |
+| Planted bugs | 29 of 29 caught |
+
+The interpreter changed a little for this, so it was checked again:
+
+| Run | Result |
+|---|---|
+| Random, stock, profile and purecap | 6,906,413 steps over 120,000 tests, no mismatch (seeds from 24000000000) |
+| Single steps against runs, all three | 36 million steps over 180,000 tests, no difference (with programs that loop and call) |
+| Planted bugs | 32 of 32 caught on stock, 38 of 38 on profile, 44 of 44 on purecap |
+
+The random programs found one bug that Linux had not shown: after a page of code changed, a
+jump could still reach a compiled function that contained the old code of that page. Another
+came up by compiling nearly everything in Firefox: the compiler stopped at a loop entered
+from two places when one was the return of a call. The random programs have those now too.
+
 ## What was not checked against Sail
 
 - **The PTE capability bits.** They are not in the draft. Unit tests only.
@@ -118,6 +146,7 @@ like, such as a page that is data, then code, then data again, so tests in
   The interrupts themselves were checked.
 - **The wasm build** in lockstep. It runs the same programs as the native one
   with the same results.
+- **Compiled code**, directly. See above.
 - **More than one hart, or RAM shared with other threads.** There is one hart.
 - **The jf4j side of the profile.** Nothing here has seen its hardware. The
   purecap build still has S-mode, paging and jarvis's CSRs.

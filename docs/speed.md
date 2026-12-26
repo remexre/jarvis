@@ -49,4 +49,35 @@ its pc from the lengths of the instructions before it.
 A CSR instruction, a fence for the TLB, a trap or an interrupt still takes the long way each
 time, about as before.
 
-`docs/sail-check.md` says how this was checked.
+## Compiled code
+
+The wasm build turns code of the guest that ran a lot into WebAssembly while the guest runs,
+and the browser turns that into machine code. `crates/core/src/jit.rs` does it, and
+`crates/wasm` and `web/jarvis.mjs` load the result. The native hart does not: it would take
+a generator of machine code of its own.
+
+- **What.** A block that took 50,000 steps gets compiled along with the blocks around it that
+  ran too: branches, loops and calls, one level deep, up to 40 blocks on up to 8 pages. That
+  is one WebAssembly function in a module of its own. Registers, and the bounds of the
+  capabilities in them, are its locals for as long as it loops.
+- **How far.** Integer arithmetic, loads and stores, jumps, and the RVY instructions that
+  compilers use most are inlined. For anything else the function calls the interpreter for
+  one instruction, so traps, devices and odd capabilities exist once. Loads and stores through the
+  same register have their bounds, permissions and page checked together.
+- **The guest cannot tell.** Traps have the same pc, cause and value, steps are counted as
+  before, and `--counted` runs are the same as natively. Code that changes, or a page table
+  that does, drops the functions concerned, as it does decoded blocks.
+- **When not.** Integer mode, which is all that the stock kernel uses, is interpreted. So is
+  everything if the browser won't compile any more modules, and with `JIT=0` in Node's
+  environment.
+
+**What it costs.** Compiling pays off after a while, so a program that runs for a second,
+with its time all over the place, gains little: that is `cc`. There can be 4,000 functions;
+after that, new ones take the place of old ones. The whole benchmark compiles about 3,300,
+and took MEMORY.
+
+Waiting for 50,000 steps is a compromise. At 4,000, a boot with a run of vim was slower than
+the interpreter alone, since browsers first compile quickly and badly. At 200,000, shell
+loops gain nothing.
+
+`docs/sail-check.md` says how all this was checked.

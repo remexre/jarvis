@@ -200,15 +200,13 @@ packages.
 | `guest-programs` | the bare-metal programs | `guest/` |
 | `sail-stock`, `sail-profile`, `sail-purecap` | the Sail models. Slow: ten minutes each, x86-64 only | `crates/cosim/sail/` |
 
-The checks are `rust` (`cargo test`), `guest`, `jit` (`scripts/check-jit.mjs`), `linux` and
-`cheri` (each kernel
-booted natively and in wasm, by `scripts/check-linux.sh`), `js` and `js-firefox`
-(`scripts/check-js.sh`), `page` and `page-firefox` (`scripts/check-page.sh`), `files` and
-`files-firefox`, `store`, `home-firefox` and `folder-chromium`
-(`scripts/check-files.sh`), `terminal-firefox` (`scripts/check-terminal.sh`),
-`static-firefox` (`scripts/check-static.sh`), `gdb` and `gdb-firefox`
-(`scripts/check-gdb.sh`),
-and `sail` (5000 random programs in lockstep).
+The checks are `rust` (`cargo test`), `guest`, `jit` (`scripts/check-jit.mjs`), `linux`
+and `cheri` (each kernel booted natively and in wasm, by `scripts/check-linux.sh`), `js`
+and `js-firefox` (`scripts/check-js.sh`), `page` and `page-firefox`
+(`scripts/check-page.sh`), `files` and `files-firefox`, `store`, `home-firefox` and
+`folder-chromium` (`scripts/check-files.sh`), `terminal-firefox`
+(`scripts/check-terminal.sh`), `static-firefox` (`scripts/check-static.sh`), `gdb` and
+`gdb-firefox` (`scripts/check-gdb.sh`), and `sail` (5000 random programs in lockstep).
 
 In CI:
 
