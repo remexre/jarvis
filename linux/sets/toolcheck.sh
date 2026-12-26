@@ -48,7 +48,7 @@ check_vim() {
   # Colored, the help hides the stars around `undo-tree`. A slow machine gives up on the colors
   # (redrawtime) and shows them.
   keys ':help undo-tree' Enter; saw '^4\. Undo branches .*undo-tree' "vim: help"
-  keys ':q' Enter ':terminal ++rows=5' Enter; see '# *$' && keys 'echo $((6 * 7))' Enter; saw '^42' "vim: a terminal in it"
+  keys ':q' Enter ':terminal ++rows=5' Enter; see '[#$] *$' && keys 'echo $((6 * 7))' Enter; saw '^42' "vim: a terminal in it"
   keys C-d; sleep .5; keys ':q!' Enter ':qa!' Enter
   sleep .5; t kill-server 2>/dev/null
 
@@ -103,7 +103,7 @@ check_tmux() {
   inner() { tmux -L inner -f /dev/null "$@"; }
   t new-session -d -x 100 -y 30 tmux -L inner -f /dev/null new-session -s work
   saw '\[work\] 0:' "tmux: starts"
-  keys 'echo le""ft' Enter; see '^left'; keys C-b %; see '│'; keys 'echo ri""ght' Enter
+  see '[#$] *$'; keys 'echo le""ft' Enter; see '^left'; keys C-b %; see '│.*[#$] *$'; keys 'echo ri""ght' Enter
   saw '^left +│right' "tmux: splits side by side"
   keys C-b '"'
   soon $'50x29\n49x14\n49x14' "tmux: and again" inner list-panes -F '#{pane_width}x#{pane_height}'
