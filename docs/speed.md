@@ -1,29 +1,30 @@
 # How fast the hart is
 
 `scripts/bench.sh [native|node|firefox]` times programs in the guest, `linux/bench/`, with
-the images in `DIR`. On a cloud VM with 4 cores at 2.1 GHz, in seconds, before and after
-the hart ran blocks (December 26, 2026):
+the images in `DIR`. On a cloud VM with 4 cores at 2.1 GHz, in seconds (December 26, 2026).
+"Before" is a hart that ran one decoded instruction at a time, "blocks" the interpreter as it is
+now, and "compiled" what the wasm build does today:
 
-| | native | | Node 22 | | Firefox 162 | |
-|---|---|---|---|---|---|---|
-| | before | after | before | after | before | after |
-| `cc -O2` of a hello.c, and running it | 1.84 | 1.39 | 2.20 | 1.85 | 2.44 | 1.89 |
-| `cc -O2` of 130 lines of C | 5.34 | 3.88 | 6.27 | 5.21 | 6.99 | 5.09 |
-| bash: 4,000 times around a loop | 1.66 | 1.15 | 1.92 | 1.56 | 2.16 | 1.58 |
-| bash: 60 times `/usr/bin/true` | 0.89 | 0.64 | 1.03 | 0.89 | 1.19 | 0.93 |
-| `sha256sum` of 3 MB | 1.48 | 0.78 | 1.97 | 1.11 | 2.03 | 1.18 |
-| gawk: a loop with an array | 1.88 | 1.16 | 2.31 | 1.71 | 2.60 | 1.77 |
-| seq, sed, grep and sort | 3.21 | 2.25 | 3.76 | 2.99 | 4.22 | 3.10 |
-| `mix`: 30 million multiplies and loads | 1.16 | 0.53 | 1.52 | 0.92 | 1.54 | 0.90 |
-| `sieve`: primes up to 2 million, 4 times | 1.00 | 0.95 | 1.20 | 1.19 | 1.29 | 1.21 |
-| `tree`: a search tree of 30,000 nodes | 0.45 | 0.27 | 0.56 | 0.38 | 0.64 | 0.39 |
-| `sort`: `snprintf`, `qsort` and `strcmp` | 1.34 | 0.91 | 1.67 | 1.26 | 1.87 | 1.35 |
-| `heap`: 200,000 times `malloc` and `free` | 1.20 | 0.76 | 1.48 | 1.04 | 1.63 | 1.12 |
-| `copy`: 150 times `memcpy` of 1 MB | 0.59 | 0.29 | 0.80 | 0.45 | 0.87 | 0.48 |
-| `matrix`: soft-float multiplication | 0.79 | 0.43 | 1.04 | 0.59 | 1.08 | 0.66 |
+| | native | | Node 22 | | | Firefox 162 | | |
+|---|---|---|---|---|---|---|---|---|
+| | before | blocks | before | blocks | compiled | before | blocks | compiled |
+| `cc -O2` of a hello.c, and running it | 1.84 | 1.39 | 2.20 | 1.78 | 1.31 | 2.44 | 1.88 | 1.60 |
+| `cc -O2` of 130 lines of C | 5.34 | 3.88 | 6.27 | 4.89 | 4.58 | 6.99 | 5.09 | 4.97 |
+| bash: 4,000 times around a loop | 1.66 | 1.15 | 1.92 | 1.51 | 0.97 | 2.16 | 1.55 | 1.17 |
+| bash: 60 times `/usr/bin/true` | 0.89 | 0.64 | 1.03 | 0.87 | 0.62 | 1.19 | 0.91 | 0.73 |
+| `sha256sum` of 3 MB | 1.48 | 0.78 | 1.97 | 1.16 | 0.48 | 2.03 | 1.17 | 0.59 |
+| gawk: a loop with an array | 1.88 | 1.16 | 2.31 | 1.73 | 0.57 | 2.60 | 1.85 | 0.78 |
+| seq, sed, grep and sort | 3.21 | 2.25 | 3.76 | 2.90 | 1.61 | 4.22 | 3.07 | 2.34 |
+| `mix`: 30 million multiplies and loads | 1.16 | 0.53 | 1.52 | 0.85 | 0.08 | 1.54 | 0.88 | 0.11 |
+| `sieve`: primes up to 2 million, 4 times | 1.00 | 0.95 | 1.20 | 1.16 | 0.18 | 1.29 | 1.20 | 0.18 |
+| `tree`: a search tree of 30,000 nodes | 0.45 | 0.27 | 0.56 | 0.38 | 0.17 | 0.64 | 0.41 | 0.17 |
+| `sort`: `snprintf`, `qsort` and `strcmp` | 1.34 | 0.91 | 1.67 | 1.23 | 0.70 | 1.87 | 1.33 | 0.77 |
+| `heap`: 200,000 times `malloc` and `free` | 1.20 | 0.76 | 1.48 | 1.05 | 0.46 | 1.63 | 1.11 | 0.47 |
+| `copy`: 150 times `memcpy` of 1 MB | 0.59 | 0.29 | 0.80 | 0.45 | 0.09 | 0.87 | 0.49 | 0.08 |
+| `matrix`: soft-float multiplication | 0.79 | 0.43 | 1.04 | 0.61 | 0.09 | 1.08 | 0.66 | 0.12 |
 
-Each is one run, and runs differ by a few percent. `sieve` spends its time waiting for
-memory.
+The last two columns of each browser are the mean of two runs, the rest one run. Runs differ
+by a few percent, and by more where something gets compiled.
 
 ## Blocks
 
@@ -74,10 +75,10 @@ a generator of machine code of its own.
 **What it costs.** Compiling pays off after a while, so a program that runs for a second,
 with its time all over the place, gains little: that is `cc`. There can be 4,000 functions;
 after that, new ones take the place of old ones. The whole benchmark compiles about 3,300,
-and took MEMORY.
+and takes about 50 MB more in Firefox and 120 MB more in Node.
 
 Waiting for 50,000 steps is a compromise. At 4,000, a boot with a run of vim was slower than
 the interpreter alone, since browsers first compile quickly and badly. At 200,000, shell
-loops gain nothing.
+loops gain less.
 
 `docs/sail-check.md` says how all this was checked.
