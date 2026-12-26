@@ -115,7 +115,8 @@ first started.
 ## Checking it
 
 `gdbcheck` in the guest. If the compiler's disk is there, it also writes three programs in C
-and C++, compiles them with `cc -g` and debugs those. From outside, natively and in wasm:
+and C++, compiles them with `cc -g` and debugs those, which takes two or three minutes.
+From outside, natively and in wasm:
 
 ```sh
 SETS="base gdb" scripts/build-sets.sh base cxx gdb disks
