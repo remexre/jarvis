@@ -45,7 +45,9 @@ check_vim() {
   keys ':echo synIDattr(synID(3, 5, 1), "name") &filetype' Enter; saw '^cStatement c' "vim: knows C and colors it"
   keys ggyG3p u C-r ':%s/0/42/g' Enter ':w' Enter; saw 'written' "vim: saves"
   ok "$(grep -c 'return 42;' new.c) $(sed -n 4p new.c | tr '\t' '>')" "4 >return 42;" "vim: copies, undoes, replaces and indents"
-  keys ':help undo-tree' Enter; saw '\*undo-tree\*' "vim: help"
+  # Colored, the help hides the stars around `undo-tree`. A slow machine gives up on the colors
+  # (redrawtime) and shows them.
+  keys ':help undo-tree' Enter; saw '^4\. Undo branches .*undo-tree' "vim: help"
   keys ':q' Enter ':terminal ++rows=5' Enter; see '# *$' && keys 'echo $((6 * 7))' Enter; saw '^42' "vim: a terminal in it"
   keys C-d; sleep .5; keys ':q!' Enter ':qa!' Enter
   sleep .5; t kill-server 2>/dev/null

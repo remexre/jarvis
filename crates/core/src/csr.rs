@@ -415,7 +415,7 @@ impl<B: Bus> Cpu<B> {
             0x180 => {
                 // 9-bit ASID, 32-bit physical addresses.
                 c.satp = v & !(3 << 20);
-                self.tlb.flush();
+                self.flush_tlb();
             }
             0x300 => self.write_mstatus(v),
             0x302 => c.medeleg = c.medeleg & !0xffff_ffff | (v & MEDELEG) as u64,
@@ -438,7 +438,7 @@ impl<B: Bus> Cpu<B> {
             }
             0x5c0 => {
                 c.ypte = v & 7;
-                self.tlb.flush();
+                self.flush_tlb();
             }
             0xb00 => lo(&mut c.mcycle),
             0xb80 => hi(&mut c.mcycle),

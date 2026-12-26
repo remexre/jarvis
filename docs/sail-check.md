@@ -89,6 +89,28 @@ The purecap build and riscv-tests were not run again. What could go wrong in
 particular is code that changes under the decoded copy: `crates/core/tests/code_cache.rs`
 has a test for each way that it can.
 
+## Blocks, 2026-12-26
+
+The hart now runs whole blocks of decoded instructions ([speed.md](speed.md)). In lockstep
+it takes one step at a time, which is a block cut short after the first instruction. So there
+is a second comparison, without Sail: `jarvis-cosim ... bursts` runs each random program one
+step at a time and again in runs of up to 60 steps, and compares registers, CSRs, memory and
+tags at the end.
+
+| Run | Result |
+|---|---|
+| Random, stock | 2,271,586 steps over 40,000 tests, no mismatch (seeds from 8000000000) |
+| Random, profile | 2,314,146 steps over 40,000 tests, no mismatch (the same seeds) |
+| Random, purecap | 1,141,066 steps over 20,000 tests, no mismatch (seeds from 9000000000) |
+| Single steps against runs, all three configurations | 60 million steps over 300,000 tests, no difference |
+| CHERI Linux with `abitest` and `linux/check.txt`, profile | 22 windows of 400,000 steps, one every 60 million, all agree |
+| The same to power-off, `--counted`, old hart against new | the same 1,337,066,645 steps and RAM |
+| Planted bugs | 31 of 31 caught on stock, 37 of 37 on profile, 43 of 43 on purecap |
+
+Ten of the planted bugs are in what is new. Five of those need a program that no random one is
+like, such as a page that is data, then code, then data again, so tests in
+`crates/core/tests/code_cache.rs` catch them. riscv-tests were not run again.
+
 ## What was not checked against Sail
 
 - **The PTE capability bits.** They are not in the draft. Unit tests only.

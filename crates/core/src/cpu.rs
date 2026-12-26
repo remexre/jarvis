@@ -3,7 +3,7 @@
 use crate::bus::Bus;
 use crate::cap::{self, perm, Cap, CapExt, CapFmt, Reach};
 use crate::csr::Csrs;
-use crate::decode::{decode, CodeCache, Kind, Op};
+use crate::decode::{decode, CodeCache, Kind, Op, MAX_BLOCK};
 use crate::mmu::{Acc, Tlb};
 use crate::rvc;
 
@@ -76,16 +76,26 @@ impl Default for Config {
     }
 }
 
+/// How a run of blocks ended.
+enum End {
+    /// Between two instructions, with nothing left to do.
+    Between,
+    /// Before an instruction that takes a slow step.
+    Alone(Option<Op>),
+    /// The last instruction has to be settled.
+    Within(Result<(), Trap>),
+}
+
 pub struct Cpu<B: Bus> {
     pub bus: B,
     pub cfg: Config,
     pub fmt: CapFmt,
-    /// Capability registers; x0 stays null. The last one is not a register: it takes
-    /// what is written to x0.
-    pub x: [Cap; 33],
+    /// Capability registers; x0 stays null. The one after x31 is not a register: it takes
+    /// what is written to x0. The others are there so that a masked index needs no check.
+    pub x: [Cap; 64],
     /// For each register, what the capability that was last in it as the base of an
-    /// access or of address arithmetic can reach. The last one is for ddc.
-    pub(crate) reach: [Reach; 33],
+    /// access or of address arithmetic can reach. The one after x31 is for ddc.
+    pub(crate) reach: [Reach; 64],
     /// Program counter capability. `pcc.addr` is the pc.
     pub pcc: Cap,
     pub prv: Priv,
@@ -107,9 +117,6 @@ pub struct Cpu<B: Bus> {
     /// CHERI registers and instructions available at this privilege.
     pub(crate) cheri_on: bool,
     pub(crate) irq: Option<(u32, Priv)>,
-    /// How data accesses and fetches translate, for the TLB: see mmu.rs.
-    pub(crate) data_ctx: u32,
-    pub(crate) fetch_ctx: u32,
 
     // --- scratch for the instruction in flight ---
     pub(crate) next_pc: u32,
@@ -121,10 +128,13 @@ pub struct Cpu<B: Bus> {
     /// The instruction did more than go on to `next_pc`: `next_pcc` or `poll_irqs`
     /// is set.
     pub(crate) unusual: bool,
+    /// The trap that it takes, unless it is an illegal instruction.
+    pub(crate) trap: Option<Trap>,
     prv_changed: bool,
 
     pub(crate) tlb: Tlb,
-    code: CodeCache,
+    /// Here except while blocks run.
+    code: Option<Box<CodeCache>>,
     rvc_table: rvc::Table,
 }
 
@@ -136,8 +146,8 @@ impl<B: Bus> Cpu<B> {
         let mut cpu = Cpu {
             bus,
             cfg,
-            x: [Cap::NULL; 33],
-            reach: [Reach::NONE; 33],
+            x: [Cap::NULL; 64],
+            reach: [Reach::NONE; 64],
             pcc: Cap { addr: reset_pc, ..root },
             prv: Priv::M,
             csr: Csrs::reset(root, cfg),
@@ -150,16 +160,15 @@ impl<B: Bus> Cpu<B> {
             int_mode: false,
             cheri_on: false,
             irq: None,
-            data_ctx: 0,
-            fetch_ctx: 0,
             next_pc: reset_pc,
             next_pcc: None,
             inc_instret: false,
             poll_irqs: false,
             unusual: false,
+            trap: None,
             prv_changed: false,
             tlb: Tlb::new(),
-            code: CodeCache::new(),
+            code: Some(Box::new(CodeCache::new())),
             rvc_table: rvc::Table::new(cfg.sail_compat),
             fmt,
         };
@@ -172,8 +181,11 @@ impl<B: Bus> Cpu<B> {
     pub fn sync(&mut self) {
         self.x[0] = Cap::NULL;
         self.tlb.flush();
-        self.code.flush();
+        self.code().flush();
         self.refresh();
+    }
+    fn code(&mut self) -> &mut CodeCache {
+        self.code.as_mut().expect("no block is running")
     }
 
     /// Recompute everything derived from pcc, prv and the CSRs.
@@ -238,8 +250,8 @@ impl<B: Bus> Cpu<B> {
     /// Re-sample the interrupt lines. Call after the host advances time, gives a
     /// device input or writes to RAM.
     pub fn update_irqs(&mut self) {
-        while let Some(page) = self.bus.changed_code() {
-            self.code.forget(page);
+        while let Some(page) = self.bus.ram_mut().changed() {
+            self.code().forget(page);
         }
         let (meip, seip) = self.bus.external_irqs();
         self.ext_irq = (meip as u32) << 11 | (seip as u32) << 9;
@@ -259,6 +271,12 @@ impl<B: Bus> Cpu<B> {
     /// Forget cached translations, as SFENCE.VMA does.
     pub fn flush_tlb(&mut self) {
         self.tlb.flush();
+        self.code().forget_jumps();
+    }
+    /// The same for the page table entry of one address.
+    pub(crate) fn flush_tlb_page(&mut self, va: u32) {
+        self.tlb.flush_page(va);
+        self.code().forget_jumps();
     }
 
     /// Is integer pointer mode in effect?
@@ -285,69 +303,148 @@ impl<B: Bus> Cpu<B> {
 
     /// Takes from 1 to `max` steps, stopping early where something out of the
     /// ordinary happens. Returns how many.
-    #[inline(always)]
     fn burst(&mut self, max: u32) -> u32 {
-        let mut ran = 0;
         if self.irq.is_some() || self.csr.mcountinhibit != 0 {
-            return self.slow_step();
+            return self.slow_step(None);
         }
-        while let Some(page) = self.code_page() {
-            let start = self.pcc.addr;
-            let before = ran;
-            let mut pc = start;
-            loop {
-                let at = page + ((pc & 0xfff) >> 1) as usize;
-                let mut op = self.code.get(at);
-                if op.kind == Kind::Blank {
-                    op = self.decode_at(at, pc);
+        let mut code = self.code.take().expect("no block is running");
+        // The mode stays the same as long as nothing is unusual.
+        let (ran, end) = if self.int_mode {
+            self.run_blocks::<true>(&mut code, max)
+        } else {
+            self.run_blocks::<false>(&mut code, max)
+        };
+        self.code = Some(code);
+        match end {
+            End::Between => {
+                self.count(ran);
+                ran
+            }
+            End::Alone(op) => {
+                self.count(ran);
+                ran + self.slow_step(op)
+            }
+            End::Within(r) => {
+                // settle() counts the last one.
+                self.count(ran - 1);
+                self.settle(r, true);
+                ran
+            }
+        }
+    }
+
+    /// Runs whole blocks, and part of one if it is longer than what is left of `max`.
+    /// Returns how many steps it took, the last of which may still have to be settled.
+    #[inline(never)]
+    fn run_blocks<const INT: bool>(&mut self, code: &mut CodeCache, max: u32) -> (u32, End) {
+        let mut left = max;
+        let Some(mut id) = self.find_block(code) else { return (0, End::Alone(None)) };
+        let mut key = self.jump_key(code);
+        loop {
+            let b = &code.blocks[id as usize];
+            let n = (b.n as u32).min(left);
+            let pc = self.pcc.addr;
+            let fall = pc.wrapping_add(b.len as u32);
+            let mut next = fall;
+            let ops = &code.ops[b.at as usize..][..n as usize];
+            let mut rest = ops.iter();
+            while let Some(op) = rest.next() {
+                if !self.exec::<INT>(op, pc, &mut next) {
+                    let i = n as usize - rest.len() - 1;
+                    // The address after it. A jump has set `next`.
+                    let at = ops[..i].iter().fold(pc, |at, op| at.wrapping_add(op.len()));
+                    self.next_pc = if op.ends() { next } else { at.wrapping_add(op.len()) };
+                    self.pcc.addr = at;
+                    let r = self.outcome();
+                    return (max - left + i as u32 + 1, End::Within(r));
                 }
-                if op.kind <= Kind::System {
-                    self.count(ran - before);
-                    return if ran > 0 { ran } else { self.slow_step() };
+            }
+            left -= n;
+            if n < b.n as u32 {
+                self.pcc.addr = ops.iter().fold(pc, |at, op| at.wrapping_add(op.len()));
+                return (max - left, End::Between);
+            }
+            if n == 0 {
+                if left == 0 {
+                    return (max, End::Between);
                 }
-                let mut next = pc.wrapping_add(op.len());
-                let r = self.exec(op, pc, &mut next);
-                ran += 1;
-                if r.is_err() || self.unusual || (next ^ start) >> 12 != 0 {
-                    // settle() counts the last one.
-                    self.count(ran - before - 1);
-                    let more = r.is_ok() && !self.unusual;
-                    self.next_pc = next;
-                    self.settle(r, true);
-                    if more && ran < max {
-                        break;
-                    }
-                    return ran;
+                let op = code.ops.get(b.at as usize).copied().filter(|_| b.len > 0);
+                return (max - left, End::Alone(op));
+            }
+            let near = (pc ^ next) >> 12 == 0;
+            let way = (next != fall) as usize;
+            if near && b.link[way] != 0 {
+                id = b.link[way];
+                self.pcc.addr = next;
+                continue;
+            }
+            if !near && !cap::in_bounds(self.pcc_bounds, next, 1) {
+                self.next_pc = next;
+                return (max - left, End::Within(Ok(())));
+            }
+            let direct = !b.indirect;
+            self.pcc.addr = next;
+            if let Some(to) = code.jump(next, self.pcc.meta, key) {
+                id = to;
+            } else {
+                // If everything is forgotten, there is no `from` any more.
+                let from = Some(id as usize).filter(|_| near && direct && !code.full());
+                match self.find_block(code) {
+                    Some(to) => id = to,
+                    None => return (max - left, End::Between),
                 }
-                pc = next;
-                self.pcc.addr = pc;
-                if ran == max {
-                    self.count(ran - before);
-                    return ran;
+                key = self.jump_key(code);
+                if self.cfg.tlb {
+                    code.jumped(next, self.pcc.meta, key, id);
+                }
+                if let Some(from) = from {
+                    code.blocks[from].link[way] = id;
                 }
             }
         }
-        if ran > 0 { ran } else { self.slow_step() }
+    }
+
+    /// What `exec` had to say, when it did not just go on.
+    #[cold]
+    fn outcome(&mut self) -> Result<(), Trap> {
+        match self.trap.take() {
+            Some(t) => Err(t),
+            None if self.unusual => Ok(()),
+            None => Err(self.illegal()),
+        }
     }
 
     /// One step with nothing taken for granted: it may be an interrupt, or a trap
-    /// from fetching.
-    #[cold]
-    fn slow_step(&mut self) -> u32 {
+    /// from fetching. `op` is the instruction at pc if it has been fetched already.
+    fn slow_step(&mut self, op: Option<Op>) -> u32 {
         self.inc_instret = self.csr.mcountinhibit & 4 == 0;
         if let Some((n, to)) = self.irq {
             self.enter_trap(n, 0, Some(to));
             self.settle(Ok(()), false);
-        } else {
-            let r = self.fetch().and_then(|op| {
-                let mut next = self.next_pc;
-                let r = self.exec(op, self.pcc.addr, &mut next);
-                self.next_pc = next;
-                r
-            });
-            // A write to minstret takes the place of counting this instruction.
-            self.settle(r, self.inc_instret);
+            return 1;
         }
+        let pc = self.pcc.addr;
+        let r = match op.map_or_else(|| self.fetch(), Ok) {
+            Ok(op) => {
+                let mut next = pc.wrapping_add(op.len());
+                self.next_pc = next;
+                let on = match op.kind {
+                    Kind::System => self.exec_other(&op),
+                    _ if self.int_mode => self.exec::<true>(&op, pc, &mut next),
+                    _ => self.exec::<false>(&op, pc, &mut next),
+                };
+                if op.kind != Kind::System {
+                    self.next_pc = next;
+                }
+                if on { Ok(()) } else { self.outcome() }
+            }
+            Err(t) => {
+                self.next_pc = pc;
+                Err(t)
+            }
+        };
+        // A write to minstret takes the place of counting this instruction.
+        self.settle(r, self.inc_instret);
         1
     }
 
@@ -418,63 +515,103 @@ impl<B: Bus> Cpu<B> {
         ran
     }
 
-    /// The decoded instructions of the page that pc is on, if all of it is inside the
-    /// bounds and it is in RAM.
-    #[inline(always)]
-    fn code_page(&mut self) -> Option<usize> {
+    /// What decides, besides pc and the metadata of PCC, which block comes next.
+    fn jump_key(&self, code: &CodeCache) -> u32 {
+        code.age << 5 | self.fetch_ctx() << 1 | self.cheri_on as u32
+    }
+
+    /// The block at pc, if the page is in RAM and all of it is inside the bounds.
+    fn find_block(&mut self, code: &mut CodeCache) -> Option<u32> {
         let pc = self.pcc.addr;
         if !self.pcc_ok || !cap::in_bounds(self.pcc_bounds, pc & !0xfff, 0x1000) {
             return None;
         }
         let pa = self.translate(pc, Acc::Fetch).ok()?;
-        if !self.bus.is_ram(pa) {
-            return None;
+        let at = self.bus.ram().offset(pa, 2)?;
+        if code.full() {
+            code.flush();
         }
         let mode = (self.int_mode as u32) << 1 | self.cheri_on as u32;
-        Some(self.code.slot(pa, mode, &mut self.bus))
+        let (slot, new) = code.slot(pa, mode);
+        if new {
+            // The next write to it is to be noticed.
+            self.bus.ram_mut().watch(at);
+            self.tlb.protect(at);
+        }
+        match code.head(slot, pc) {
+            0 => Some(self.decode_block(code, slot, at)),
+            id => Some(id),
+        }
     }
 
-    /// Fills in one instruction of the page that pc is on.
+    /// Decodes the block at an offset in RAM.
     #[cold]
-    fn decode_at(&mut self, at: usize, pc: u32) -> Op {
-        // It does not trap: `code_page` has been here.
-        let op = match self.fetch_half(pc) {
-            Ok(lo) if lo & 3 == 3 && pc & 0xfff == 0xffe => Op::SPLIT,
-            _ => self.fetch().unwrap_or(Op::SPLIT),
-        };
-        self.code.set(at, op);
-        op
+    fn decode_block(&mut self, code: &mut CodeCache, slot: usize, at: usize) -> u32 {
+        let ram = self.bus.ram();
+        let first = code.ops.len();
+        let mut len = 0;
+        while code.ops.len() - first < MAX_BLOCK {
+            let left = 0x1000 - (at & 0xfff) - len as usize;
+            if left == 0 {
+                break;
+            }
+            let lo = ram.load(at + len as usize, 2);
+            let op = if lo & 3 != 3 {
+                self.decode16(lo)
+            } else if left == 2 {
+                // The rest is on the next page.
+                break;
+            } else {
+                decode(ram.load(at + len as usize + 2, 2) << 16 | lo, self.int_mode, self.cheri_on)
+            };
+            if op.kind == Kind::System {
+                if len == 0 {
+                    // On its own, after an empty block.
+                    let id = code.add(slot, at as u32, first, op.len());
+                    code.ops.push(op);
+                    return id;
+                }
+                break;
+            }
+            code.ops.push(op.within(len));
+            len += op.len();
+            if op.ends() {
+                break;
+            }
+        }
+        code.add(slot, at as u32, first, len)
     }
 
-    #[inline(always)]
+    fn decode16(&self, lo: u32) -> Op {
+        let insn = self.rvc_table.expand(lo as u16, !self.int_mode);
+        decode(insn, self.int_mode, self.cheri_on).compressed()
+    }
+
     fn fetch_half(&mut self, va: u32) -> Result<u32, Trap> {
         let pa = self.translate(va, Acc::Fetch)?;
-        match self.bus.fetch16(pa) {
-            Some(h) => Ok(h as u32),
+        let ram = self.bus.ram();
+        match ram.offset(pa, 2) {
+            Some(off) => Ok(ram.load(off, 2)),
             None => Err(Trap { cause: cause::FETCH_ACCESS, tval: va }),
         }
     }
 
-    /// Fetches the instruction at pc, checking everything, and sets `next_pc`.
+    /// Fetches the instruction at pc, checking everything.
     fn fetch(&mut self) -> Result<Op, Trap> {
         const CHERI: Trap = Trap { cause: cause::CHERI_FETCH, tval: 0 };
         let pc = self.pcc.addr;
-        self.next_pc = pc;
         if !self.pcc_ok || !cap::in_bounds(self.pcc_bounds, pc, 2) {
             return Err(CHERI);
         }
         let lo = self.fetch_half(pc)?;
         if lo & 3 != 3 {
-            self.next_pc = pc.wrapping_add(2);
-            let insn = self.rvc_table.expand(lo as u16, !self.int_mode);
-            Ok(decode(insn, self.int_mode, self.cheri_on).compressed())
+            Ok(self.decode16(lo))
         } else {
             let pc2 = pc.wrapping_add(2);
             if !cap::in_bounds(self.pcc_bounds, pc2, 2) {
                 return Err(CHERI);
             }
             let hi = self.fetch_half(pc2)?;
-            self.next_pc = pc.wrapping_add(4);
             Ok(decode(hi << 16 | lo, self.int_mode, self.cheri_on))
         }
     }
@@ -482,7 +619,7 @@ impl<B: Bus> Cpu<B> {
     /// The trap of an illegal instruction, which reports its bits: 16 of them if it
     /// is compressed. It has just been fetched, so this fetch does not trap.
     #[cold]
-    pub(crate) fn illegal(&mut self) -> Trap {
+    fn illegal(&mut self) -> Trap {
         let pc = self.pcc.addr;
         let lo = self.fetch_half(pc).unwrap_or(0);
         let hi = if lo & 3 == 3 { self.fetch_half(pc.wrapping_add(2)).unwrap_or(0) } else { 0 };

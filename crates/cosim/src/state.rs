@@ -23,39 +23,23 @@ impl TestBus {
             pt_written: false,
         }
     }
-    fn note(&mut self, pa: u32) {
-        self.pt_written |= self.pt_pages.contains(&(pa.wrapping_sub(RAM_BASE) >> 12));
-    }
 }
 
 impl Bus for TestBus {
-    fn fetch16(&mut self, pa: u32) -> Option<u16> {
-        self.ram.offset(pa, 2).map(|o| self.ram.load(o, 2) as u16)
+    fn ram(&self) -> &Ram {
+        &self.ram
     }
-    fn load(&mut self, pa: u32, size: u32) -> Option<u32> {
-        self.ram.offset(pa, size).map(|o| self.ram.load(o, size))
+    fn ram_mut(&mut self) -> &mut Ram {
+        &mut self.ram
     }
-    fn store(&mut self, pa: u32, size: u32, val: u32) -> Option<bool> {
-        let o = self.ram.offset(pa, size)?;
-        self.note(pa);
-        Some(self.ram.store(o, size, val))
+    fn wrote(&mut self, off: usize) {
+        self.pt_written |= self.pt_pages.contains(&(off as u32 >> 12));
     }
-    fn load_cap(&mut self, pa: u32) -> Option<(u64, bool)> {
-        self.ram.offset(pa, 8).map(|o| self.ram.load_cap(o))
+    fn load(&mut self, _: u32, _: u32) -> Option<u32> {
+        None
     }
-    fn store_cap(&mut self, pa: u32, bits: u64, tag: bool) -> Option<bool> {
-        let o = self.ram.offset(pa, 8)?;
-        self.note(pa);
-        Some(self.ram.store_cap(o, bits, tag))
-    }
-    fn watch_code(&mut self, pa: u32) {
-        self.ram.watch(pa);
-    }
-    fn changed_code(&mut self) -> Option<u32> {
-        self.ram.changed()
-    }
-    fn is_ram(&self, pa: u32) -> bool {
-        self.ram.offset(pa, 1).is_some()
+    fn store(&mut self, _: u32, _: u32, _: u32) -> Option<()> {
+        None
     }
     fn time(&self) -> u64 {
         self.clint.mtime

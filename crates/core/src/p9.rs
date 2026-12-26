@@ -153,7 +153,8 @@ mod tests {
         b.store(PLIC_BASE + 0x2080, 4, 1 << (P9_IRQ + 1));
         for i in 0..2 {
             b.ram.write(BUF + 0x100 * i, &[b'a' + i as u8; 9]).unwrap();
-            b.store_cap(BUF + 0x100 * i + 0x80, 1, true).unwrap();
+            let at = b.ram.offset(BUF + 0x100 * i + 0x80, 8).unwrap();
+            b.ram.store_cap(at, 1, true);
             desc(&mut b, 2 * i, BUF + 0x100 * i, 9, NEXT | (2 * i + 1) << 16);
             desc(&mut b, 2 * i + 1, BUF + 0x100 * i + 0x80, 16, WRITE);
         }
@@ -180,7 +181,8 @@ mod tests {
             b.store(SLOT + 0x64, 4, 1);
             n += 2;
         }
-        assert_eq!((b.load_cap(BUF + 0x80).unwrap().1, b.load_cap(BUF + 0x180).unwrap().1), (false, false));
+        let tag = |pa| b.ram.tag(b.ram.offset(pa, 8).unwrap());
+        assert_eq!((tag(BUF + 0x80), tag(BUF + 0x180)), (false, false));
     }
 
     #[test]
