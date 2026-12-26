@@ -215,5 +215,6 @@ in
     mkdir $out
     jarvis-cosim ${sail-stock}/stock.so reset | tee $out/log
     jarvis-cosim ${sail-stock}/stock.so random --tests 5000 | tee -a $out/log
+    jarvis-cosim profile.so bursts --tests 5000 | tee -a $out/log
   '';
 }

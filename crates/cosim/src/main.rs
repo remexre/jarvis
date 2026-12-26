@@ -1,6 +1,7 @@
 //! Lockstep comparison of the jarvis core with the Sail RISC-V CHERI model.
 //!
 //!   jarvis-cosim ORACLE.so random [--seed N] [--tests N] [--steps N]
+//!   jarvis-cosim ORACLE.so bursts [--seed N] [--tests N] [--steps N]
 //!   jarvis-cosim ORACLE.so elf FILE...
 //!   jarvis-cosim ORACLE.so reset
 //!   jarvis-cosim ORACLE.so linux [--skip N] [--steps N] [SCRIPT]
@@ -11,6 +12,9 @@
 //! After every step the whole architectural state is compared: registers with
 //! their metadata and tags, PCC, privilege and every CSR. Memory and memory
 //! tags are compared at the end of each random test.
+//!
+//! The core only takes single steps there. `bursts` compares those with longer runs of
+//! the core itself, and leaves Sail out: only the name of ORACLE.so counts.
 
 mod gen;
 mod linux;
@@ -36,7 +40,7 @@ struct Args {
 
 fn args() -> Args {
     let mut it = std::env::args().skip(1);
-    let usage = "usage: jarvis-cosim ORACLE.so random|elf|reset|linux [options] [files]";
+    let usage = "usage: jarvis-cosim ORACLE.so random|bursts|elf|reset|linux [options] [files]";
     let mut a = Args {
         lib: it.next().expect(usage),
         mode: it.next().expect(usage),
@@ -78,9 +82,7 @@ fn push_memory(sail: &mut Oracle, ram: &Ram) {
         piece.copy_from_slice(&ram.bytes[off..off + piece.len()]);
         off += piece.len();
     }
-    for (i, t) in sail.tags().iter_mut().enumerate() {
-        *t = ram.tags[i >> 3] >> (i & 7) & 1;
-    }
+    sail.tags().copy_from_slice(&ram.tags);
 }
 
 fn memory_diff(sail: &mut Oracle, ram: &Ram) -> Option<String> {
@@ -98,7 +100,7 @@ fn memory_diff(sail: &mut Oracle, ram: &Ram) -> Option<String> {
         off += piece.len();
     }
     let tags = sail.tags();
-    (0..tags.len()).find(|&i| tags[i] != ram.tags[i >> 3] >> (i & 7) & 1).map(|i| {
+    (0..tags.len()).find(|&i| tags[i] != ram.tags[i]).map(|i| {
         format!("    tag at {:#x}: sail {}, core differs\n", RAM_BASE as usize + 8 * i, tags[i])
     })
 }
@@ -284,6 +286,47 @@ fn random(a: &Args) -> bool {
     failures == 0
 }
 
+/// Runs random programs twice on the core: one step at a time, and in runs of random
+/// lengths. The state afterwards and memory have to be the same.
+fn bursts(a: &Args) -> bool {
+    let cfg = config(&a.lib);
+    let mut cpus = [(); 2].map(|_| Cpu::new(TestBus::new(gen::RAM_SIZE), cfg, RAM_BASE));
+    let names = state::names(&mut cpus[0]);
+    let (mut steps, mut failures, mut skipped, mut retired) = (0u64, 0, 0, 0u64);
+    for seed in a.seed..a.seed + a.tests {
+        let mut end = [vec![], vec![]];
+        for (which, cpu) in cpus.iter_mut().enumerate() {
+            let mut r = gen::Rng::new(seed);
+            let tlb = r.pct(80);
+            gen::fill(cpu, &mut r, Config { tlb, ..cfg });
+            let start = cpu.csr.minstret;
+            let mut left = if a.steps == 0 { 1 + r.below(400) } else { a.steps as u32 };
+            steps += left as u64;
+            while left > 0 {
+                left -= cpu.run(if which == 0 { 1 } else { (1 + r.below(60)).min(left) });
+            }
+            retired += cpu.csr.minstret.wrapping_sub(start) & 0x3ff;
+            state::get(cpu, &mut end[which]);
+        }
+        // Without a fence, it is anyone's guess when a new page table entry counts.
+        if cpus[0].bus.pt_written {
+            skipped += 1;
+            continue;
+        }
+        let [one, many] = &end;
+        let memory = cpus[0].bus.ram.bytes != cpus[1].bus.ram.bytes || cpus[0].bus.ram.tags != cpus[1].bus.ram.tags;
+        if let Some(d) = state_diff(one, many, &names).or(memory.then(|| "    memory\n".into())) {
+            println!("seed {seed}: single steps (as \"core\") and runs (as \"sail\") differ\n{d}");
+            failures += 1;
+            if failures >= a.keep_going {
+                break;
+            }
+        }
+    }
+    println!("{} steps in {} tests, {} retired: {failures} differ, {skipped} left out since they wrote page tables", steps / 2, a.tests, retired / 2);
+    failures == 0
+}
+
 fn op_name(i: u32) -> String {
     if i & 3 != 3 {
         return format!("c.q{}.{}", i & 3, i >> 13 & 7);
@@ -383,6 +426,7 @@ fn main() {
     let a = args();
     let ok = match a.mode.as_str() {
         "random" => random(&a),
+        "bursts" => bursts(&a),
         "elf" => elfs(&a),
         "reset" => reset(&a),
         "linux" => linux::run(&a),

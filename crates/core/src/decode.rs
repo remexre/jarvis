@@ -1,22 +1,17 @@
 //! Decoding, and a cache of decoded instructions.
 //!
-//! An instruction decodes to an [`Op`] of 8 bytes, once per time that its page is
-//! cached. The cache is invisible to programs: a store to a page with cached
-//! instructions drops them before the next instruction, whether or not there is a
-//! FENCE.I.
-
-use crate::bus::Bus;
+//! An instruction decodes to an [`Op`] of 8 bytes, and those that run one after the other
+//! are kept together, as a [`Block`]. The cache is invisible to programs: a store to a page
+//! with cached instructions drops them before the next instruction, whether or not there is
+//! a FENCE.I.
 
 /// What to do. The common instructions have one each, with their operands in the
 /// [`Op`]. The others keep the instruction word in `imm`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Debug)]
 #[repr(u8)]
 pub enum Kind {
-    /// Not decoded yet.
-    Blank,
-    /// The instruction runs over the end of the page.
-    Split,
-    /// CSRs, traps and fences for the TLB. They see the hart's counters.
+    /// CSRs, traps and fences for the TLB. They see the hart's counters, so they are not
+    /// in blocks.
     System,
     Illegal,
     Nop,
@@ -81,17 +76,24 @@ pub struct Op {
     pub kind: Kind,
     /// 32, a register that nobody reads, in place of x0, for the kinds that have
     /// their operands decoded.
-    pub rd: u8,
-    pub rs1: u8,
+    rd: u8,
+    rs1: u8,
     /// The top bit says that the instruction is compressed.
     rs2: u8,
     pub imm: u32,
 }
 
 impl Op {
-    pub const BLANK: Op = Op { kind: Kind::Blank, rd: 0, rs1: 0, rs2: 0, imm: 0 };
-    pub const SPLIT: Op = Op { kind: Kind::Split, ..Op::BLANK };
+    const ILLEGAL: Op = Op { kind: Kind::Illegal, rd: 0, rs1: 0, rs2: 0, imm: 0 };
 
+    #[inline(always)]
+    pub fn rd(self) -> usize {
+        (self.rd & 63) as usize
+    }
+    #[inline(always)]
+    pub fn rs1(self) -> usize {
+        (self.rs1 & 31) as usize
+    }
     #[inline(always)]
     pub fn rs2(self) -> usize {
         (self.rs2 & 31) as usize
@@ -103,6 +105,22 @@ impl Op {
     }
     pub fn compressed(self) -> Op {
         Op { rs2: self.rs2 | 0x80, ..self }
+    }
+    /// Whether a block ends here.
+    pub fn ends(self) -> bool {
+        use Kind::*;
+        matches!(self.kind, J | Jal | Jalr | Beq | Bne | Blt | Bge | Bltu | Bgeu | Illegal)
+    }
+    /// The same instruction, `by` bytes into a block: it takes the pc to be where the block
+    /// starts.
+    pub fn within(self, by: u32) -> Op {
+        use Kind::*;
+        match self.kind {
+            AuipcX | AuipcY | J | Jal | Beq | Bne | Blt | Bge | Bltu | Bgeu => {
+                Op { imm: self.imm.wrapping_add(by), ..self }
+            }
+            _ => self,
+        }
     }
 }
 
@@ -134,7 +152,7 @@ pub fn decode(insn: u32, int_mode: bool, cheri: bool) -> Op {
     let rs2 = (insn >> 20 & 31) as u8;
     let f3 = insn >> 12 & 7;
     let f7 = insn >> 25;
-    let illegal = Op { kind: Illegal, ..Op::BLANK };
+    let illegal = Op::ILLEGAL;
     let whole = |kind| Op { kind, rd, rs1, rs2, imm: insn };
     let sink = if rd == 0 { 32 } else { rd };
     let op = |kind, imm| Op { kind, rd: sink, rs1, rs2, imm };
@@ -217,85 +235,170 @@ pub fn decode(insn: u32, int_mode: bool, cheri: bool) -> Op {
     }
 }
 
-const PAGE_OPS: usize = 2048;
-/// 16 KiB each, taken as code runs. A large program has a few thousand hot pages.
+/// Halfwords in a page: where a block can start.
+const HEADS: usize = 2048;
+/// Pages with decoded instructions, 8 KiB each. A large program has a few thousand.
 const SLOTS: usize = 4096;
 /// All pages that RAM can have, at 0x8000_0000.
 const PAGES: usize = 1 << 19;
+/// When there are more instructions than this in blocks, all are forgotten. 32 MiB.
+const MAX_OPS: usize = 1 << 22;
+/// A block has no more instructions than this.
+pub(crate) const MAX_BLOCK: usize = 64;
+const JUMPS: usize = 1 << 12;
 
-/// Decoded instructions, by physical page and the pointer mode that they were
-/// decoded for.
+/// Instructions that run one after the other: only the last can be a jump. All are on one
+/// page.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Block {
+    /// Where its instructions are in `ops`.
+    pub at: u32,
+    /// How many, and their length in bytes. A block without any stands for an
+    /// instruction that has to be looked at on its own.
+    pub n: u16,
+    pub len: u16,
+    /// The blocks that come after it on the same page: where it falls through to, and
+    /// where its jump goes. 0 if there is none, or not yet.
+    pub link: [u32; 2],
+    /// Whether it ends in a jump to an address in a register.
+    pub indirect: bool,
+}
+
+/// Where a jump went, and the block there.
+#[derive(Clone, Copy)]
+struct Jump {
+    pc: u32,
+    /// The metadata of PCC, which with `pc` says what its bounds are.
+    meta: u32,
+    /// See [`CodeCache::jump`].
+    key: u32,
+    block: u32,
+}
+
+/// Decoded instructions, by physical page and the pointer mode that they were decoded for.
+///
+/// The number of a block is good until one of `forget`, `flush` and `add` is called, and
+/// then only if [`CodeCache::age`] is still the same.
 pub(crate) struct CodeCache {
     /// The slot of each page, counted from 1, or 0.
     slots: Box<[u16]>,
     /// Which page and mode a slot has, or 0.
     keys: Vec<u32>,
-    ops: Vec<Op>,
+    /// The block that starts at each halfword of the pages in the slots, or 0.
+    heads: Vec<u32>,
+    /// The first one is not used.
+    pub blocks: Vec<Block>,
+    pub ops: Vec<Op>,
     /// The slot to take over next, once there are SLOTS.
     next: usize,
+    jumps: Box<[Jump; JUMPS]>,
+    /// Goes up when a block or a translation that `jumps` may rest on is forgotten.
+    pub age: u32,
 }
 
 impl CodeCache {
     pub fn new() -> Self {
-        CodeCache { slots: vec![0; PAGES].into(), keys: vec![], ops: vec![], next: 0 }
+        let jump = Jump { pc: 1, meta: 0, key: 0, block: 0 };
+        let mut c = CodeCache {
+            slots: vec![0; PAGES].into(),
+            keys: vec![],
+            heads: vec![],
+            blocks: vec![],
+            ops: vec![],
+            next: 0,
+            jumps: vec![jump; JUMPS].try_into().ok().unwrap(),
+            age: 0,
+        };
+        c.flush();
+        c
     }
     fn page(pa: u32) -> usize {
         (pa >> 12) as usize % PAGES
     }
     pub fn flush(&mut self) {
         self.slots.fill(0);
-        self.keys.fill(0);
+        self.keys.clear();
+        self.heads.clear();
+        self.ops.clear();
+        self.blocks.clear();
+        self.blocks.push(Block { at: 0, n: 0, len: 0, link: [0; 2], indirect: false });
+        self.next = 0;
+        self.forget_jumps();
+    }
+    /// To be called when the page tables may have changed.
+    pub fn forget_jumps(&mut self) {
+        // Leaves room for the low bits of a key.
+        self.age = (self.age + 1) & 0x3ff_ffff;
+        if self.age == 0 {
+            self.jumps.fill(Jump { pc: 1, meta: 0, key: 0, block: 0 });
+        }
     }
     /// Forgets the instructions of the page at a physical address.
     pub fn forget(&mut self, page: u32) {
         let s = std::mem::take(&mut self.slots[Self::page(page)]);
         if s != 0 {
             self.keys[s as usize - 1] = 0;
+            self.forget_jumps();
         }
     }
-    /// The slot of the page at `pa`. `mode` is less than 4. The page has to be RAM.
-    #[inline(always)]
-    pub fn slot<B: Bus>(&mut self, pa: u32, mode: u32, bus: &mut B) -> usize {
+    /// The slot of the page at `pa`, and whether the page has just been given it. `mode`
+    /// is less than 4. The page has to be RAM.
+    pub fn slot(&mut self, pa: u32, mode: u32) -> (usize, bool) {
         let key = pa & !0xfff | mode << 1 | 1;
         // Two modes of a page are never wanted at the same time.
         let s = self.slots[Self::page(pa)] as usize;
         if s != 0 && self.keys[s - 1] == key {
-            return (s - 1) * PAGE_OPS;
+            return (s - 1, false);
         }
-        self.claim(key, bus) * PAGE_OPS
-    }
-    #[cold]
-    fn claim<B: Bus>(&mut self, key: u32, bus: &mut B) -> usize {
-        let slot = match self.slots[Self::page(key)] as usize {
-            0 if self.keys.len() < SLOTS => {
-                // The whole reservation at once: no copying, and it costs nothing
-                // until it is used.
-                self.ops.reserve_exact(SLOTS * PAGE_OPS - self.ops.len());
-                self.ops.resize(self.ops.len() + PAGE_OPS, Op::BLANK);
-                self.keys.push(0);
-                self.keys.len() - 1
+        let slot = if s != 0 {
+            self.forget_jumps();
+            s - 1
+        } else if self.keys.len() < SLOTS {
+            self.keys.push(0);
+            self.heads.resize(self.keys.len() * HEADS, 0);
+            self.keys.len() - 1
+        } else {
+            let s = self.next;
+            self.next = (s + 1) % SLOTS;
+            if self.keys[s] != 0 {
+                self.slots[Self::page(self.keys[s])] = 0;
+                self.forget_jumps();
             }
-            0 => {
-                let s = self.next;
-                self.next = (s + 1) % SLOTS;
-                if self.keys[s] != 0 {
-                    self.slots[Self::page(self.keys[s])] = 0;
-                }
-                s
-            }
-            s => s - 1,
+            s
         };
-        self.slots[Self::page(key)] = slot as u16 + 1;
+        self.slots[Self::page(pa)] = slot as u16 + 1;
         self.keys[slot] = key;
-        self.ops[slot * PAGE_OPS..][..PAGE_OPS].fill(Op::BLANK);
-        bus.watch_code(key & !0xfff);
-        slot
+        self.heads[slot * HEADS..][..HEADS].fill(0);
+        (slot, true)
     }
+    /// The block that starts at `pc` on the page in a slot, or 0.
+    pub fn head(&self, slot: usize, pc: u32) -> u32 {
+        self.heads[slot * HEADS + ((pc & 0xfff) >> 1) as usize]
+    }
+    /// Whether to `flush` before the next `add`.
+    pub fn full(&self) -> bool {
+        self.ops.len() > MAX_OPS
+    }
+    /// Adds the block that starts at `pc` on the page in a slot, with the instructions
+    /// that were pushed to `ops` since `at`.
+    pub fn add(&mut self, slot: usize, pc: u32, at: usize, len: u32) -> u32 {
+        let n = self.ops.len() - at;
+        let indirect = n > 0 && self.ops[at + n - 1].kind == Kind::Jalr;
+        let b = Block { at: at as u32, n: n as u16, len: len as u16, link: [0; 2], indirect };
+        self.blocks.push(b);
+        let id = self.blocks.len() as u32 - 1;
+        self.heads[slot * HEADS + ((pc & 0xfff) >> 1) as usize] = id;
+        id
+    }
+    /// The block at `pc`, if a jump has been there lately. `key` is the present
+    /// [`CodeCache::age`], and below it everything but `pc` and `meta` that decides what is
+    /// fetched from there.
     #[inline(always)]
-    pub fn get(&self, at: usize) -> Op {
-        self.ops[at]
+    pub fn jump(&self, pc: u32, meta: u32, key: u32) -> Option<u32> {
+        let j = &self.jumps[(pc >> 1) as usize % JUMPS];
+        (j.pc == pc && j.meta == meta && j.key == key).then_some(j.block)
     }
-    pub fn set(&mut self, at: usize, op: Op) {
-        self.ops[at] = op;
+    pub fn jumped(&mut self, pc: u32, meta: u32, key: u32, block: u32) {
+        self.jumps[(pc >> 1) as usize % JUMPS] = Jump { pc, meta, key, block };
     }
 }

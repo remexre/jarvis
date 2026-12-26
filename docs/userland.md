@@ -35,7 +35,8 @@ kept, as `/home` is.
 
 ### How long it takes
 
-The guest runs about 100 million instructions a second, and clang is a big program. On
+The guest runs 100 to 150 million instructions a second, and clang is a big program. These
+are from before the hart ran blocks, which made it [a third faster](speed.md) at this. On
 the machine that these were measured on (a cloud VM, 4 cores), with nothing in the
 cache at first:
 

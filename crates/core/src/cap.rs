@@ -338,8 +338,21 @@ impl CapFmt {
         if !c.tag || c.sealed() || self.malformed(c.meta) {
             return None;
         }
-        let (base, top) = decode_bounds(c.addr, c.meta);
         let perms = self.ap_perms(c.meta);
+        let (e, t, b) = fields(c.meta);
+        if e <= MAX_E - 3 {
+            // The same as decode_bounds, unless something wraps around: the address is in
+            // a region of 2^(E+MW) bytes that starts 2^(E+MW-2) below the base.
+            let r = b.wrapping_sub(0x100);
+            let a = c.addr >> e;
+            let start = a.wrapping_sub(a.wrapping_sub(r) & 0x3ff);
+            let base = start.wrapping_add(0x100) << e;
+            let len = ((t.wrapping_sub(r) & 0x3ff) as u64).wrapping_sub(0x100) << e;
+            if len <= (1 << 32) - base as u64 {
+                return Some(Reach { meta: c.meta, base, len, perms });
+            }
+        }
+        let (base, top) = decode_bounds(c.addr, c.meta);
         // Bounds that wrap around are left to `authorizes`.
         let len = if base == 0 && top >= 1 << 32 { 1 << 32 } else { top.min(1 << 32).checked_sub(base as u64)? };
         Some(Reach { meta: c.meta, base, len, perms })
@@ -558,5 +571,36 @@ pub fn ybndswi_len(imm9: u32) -> u32 {
         256 | (imm9 & 0xf) << 4 | (imm9 & 0x10) >> 1
     } else {
         lo << 4
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `reach` has a shorter way to the bounds than `decode_bounds`.
+    #[test]
+    fn reach_is_the_decoded_bounds() {
+        let f = CapFmt::new(CapExt { hybrid: true, levels: false });
+        let root = f.root();
+        let mut x = 1u64;
+        let mut some = 0;
+        for i in 0..4_000_000 {
+            x = x.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
+            let (mut addr, bounds) = ((x >> 32) as u32, (x >> 12) as u32 & BOUNDS_MASK);
+            // Also near the ends of the address space.
+            match i % 4 {
+                0 => addr >>= 20,
+                1 => addr |= !0xfff,
+                _ => {}
+            }
+            let c = Cap { addr, meta: root.meta & !BOUNDS_MASK | bounds, tag: true };
+            let Some(r) = f.reach(c) else { continue };
+            some += 1;
+            let (base, top) = decode_bounds(c.addr, c.meta);
+            let len = if base == 0 && top >= 1 << 32 { 1 << 32 } else { top.min(1 << 32) - base as u64 };
+            assert_eq!((r.base, r.len), (base, len), "{c:x?}");
+        }
+        assert!(some > 1_000_000, "{some}");
     }
 }

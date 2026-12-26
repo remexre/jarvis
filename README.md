@@ -11,6 +11,7 @@ browser or under Node, JavaScript programs run as processes.
   what it shares with jf4j
 - [docs/sail-check.md](docs/sail-check.md): how the hart was checked against the
   Sail model, and what was not
+- [docs/speed.md](docs/speed.md): how fast it is, and what makes it so
 - [docs/linux.md](docs/linux.md): the stock kernel: what boots, how, and what that
   does and does not test
 - [docs/cheri-linux.md](docs/cheri-linux.md): the CHERI kernel: the system call
@@ -45,6 +46,7 @@ browser or under Node, JavaScript programs run as processes.
 | `linux/js/` | the guest's half of JavaScript processes and of `/page`: drivers, `/bin/js`, `/bin/page`, examples and tests |
 | `linux/sets/` | the steps that build the guest's programs, their sources by hash, and a test |
 | `linux/gdb/` | what the kernel does for a debugger, its test, and the example to debug |
+| `linux/bench/` | what `scripts/bench.sh` times in the guest |
 | `linux/files/` | fixes to the kernel's 9p client, and tests, for directories of the host |
 | `flake.nix`, `nix/` | the shell, and a [Nix package](#nix-packages) for each piece; `default.nix` and `shell.nix` are the same without flakes |
 
@@ -138,6 +140,7 @@ scripts/build-sail.sh profile     # patched to match the ISA profile
 scripts/build-sail.sh purecap     # the same with no integer mode
 target/release/jarvis-cosim target/sail/stock.so random --tests 5000
 target/release/jarvis-cosim target/sail/profile.so random --tests 5000
+target/release/jarvis-cosim target/sail/profile.so bursts --tests 5000   # without Sail
 target/release/jarvis-cosim target/sail/profile.so elf FILE.elf...
 target/release/jarvis-cosim target/sail/stock.so linux FILE.txt   # types FILE
 target/release/jarvis-cosim target/sail/profile.so linux FILE.txt target/cheri

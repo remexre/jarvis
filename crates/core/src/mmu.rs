@@ -1,4 +1,4 @@
-//! Sv32 translation with a small direct-mapped TLB.
+//! Sv32 translation with a small direct-mapped TLB, which only has pages of RAM.
 
 use crate::bus::Bus;
 use crate::cpu::{cause, Cpu, Priv, Trap};
@@ -53,34 +53,47 @@ pub(crate) const PG_U: u32 = 4;
 /// Addresses are physical. No other context is even.
 const BARE: u32 = 0;
 
-const TLB_BITS: u32 = 10;
-const TLB_SIZE: usize = 1 << TLB_BITS;
+const TLB_SIZE: usize = 1 << 10;
 
-/// `key` is the virtual page, the access class, the translation context and, above
-/// them, the number of flushes before this; `val` is the physical page plus PG_*
-/// attributes.
+/// `key` is the virtual page, the translation context in bits 4 to 7 and, above them, the
+/// number of flushes before this. The offset in RAM is the virtual address plus `off`.
+/// `attr` is PG_*.
 #[derive(Clone, Copy)]
 struct Entry {
     key: u64,
-    val: u32,
+    off: u32,
+    attr: u32,
 }
+const NONE: Entry = Entry { key: 0, off: 0, attr: 0 };
 
 pub(crate) struct Tlb {
-    e: Box<[Entry]>,
+    /// For each kind of access. The pages in those for writing are not watched: a store
+    /// that finds its page here has nobody to tell.
+    e: Box<[[Entry; TLB_SIZE]; 4]>,
+    /// Never 0.
     flushes: u32,
     /// The 4 MiB regions with entries that come from a superpage.
     large: [u32; 32],
+    /// What a key has besides the page: for data, for capabilities, and for fetches.
+    data: u64,
+    caps: u64,
+    fetch: u64,
 }
 
 impl Tlb {
     pub fn new() -> Self {
-        Tlb { e: vec![Entry { key: 0, val: 0 }; TLB_SIZE * 4].into(), flushes: 0, large: [0; 32] }
+        let e = vec![[NONE; TLB_SIZE]; 4].try_into().ok().unwrap();
+        Tlb { e, flushes: 1, large: [0; 32], data: 1 << 32, caps: 0, fetch: 1 << 32 }
     }
     pub fn flush(&mut self) {
         self.flushes = self.flushes.wrapping_add(1);
         self.large = [0; 32];
         if self.flushes == 0 {
-            self.e.fill(Entry { key: 0, val: 0 });
+            self.flushes = 1;
+            self.e.fill([NONE; TLB_SIZE]);
+        }
+        for k in [&mut self.data, &mut self.caps, &mut self.fetch] {
+            *k = *k & 0xffff_ffff | (self.flushes as u64) << 32;
         }
     }
     /// Forgets what the page table entry for `va` allowed.
@@ -88,14 +101,32 @@ impl Tlb {
         if self.large[(va >> 27) as usize] & 1 << (va >> 22 & 31) != 0 {
             return self.flush();
         }
-        let idx = ((va >> 12) as usize & (TLB_SIZE - 1)) * 4;
-        self.e[idx..idx + 4].fill(Entry { key: 0, val: 0 });
+        for e in self.e.iter_mut() {
+            e[(va >> 12) as usize % TLB_SIZE] = NONE;
+        }
+    }
+    /// Has the next store to the page at an offset in RAM go the long way.
+    pub fn protect(&mut self, off: usize) {
+        for acc in [Acc::Store, Acc::Amo] {
+            for e in self.e[acc as usize].iter_mut() {
+                if (e.key as u32 & !0xfff).wrapping_add(e.off) == off as u32 & !0xfff {
+                    *e = NONE;
+                }
+            }
+        }
+    }
+    /// The offset in RAM of an aligned access, if this is known to be allowed. `key` is
+    /// one of the three above.
+    #[inline(always)]
+    fn find(&self, va: u32, acc: Acc, size: u32, key: u64) -> Option<usize> {
+        let e = &self.e[acc as usize][(va >> 12) as usize % TLB_SIZE];
+        // Low bits that should not be there make it another key.
+        (e.key == (va & (!0xfff | (size - 1))) as u64 | key).then(|| va.wrapping_add(e.off) as usize)
     }
 }
 
 impl<B: Bus> Cpu<B> {
     /// Privilege that data accesses and fetches translate with.
-    #[inline(always)]
     fn eff_priv(&self, acc: Acc) -> Priv {
         if self.csr.mstatus & MPRV != 0 && acc != Acc::Fetch {
             Priv::from_bits(self.csr.mstatus >> 11)
@@ -104,13 +135,12 @@ impl<B: Bus> Cpu<B> {
         }
     }
 
-    #[inline(always)]
     pub(crate) fn translate(&mut self, va: u32, acc: Acc) -> Result<u32, Trap> {
         self.translate_attr(va, acc, false).map(|(pa, _)| pa)
     }
 
-    /// Works out `data_ctx` and `fetch_ctx`: everything except the page tables that
-    /// the outcome of a translation depends on, or BARE if there is none.
+    /// Notes everything except the page tables that the outcome of a translation depends
+    /// on, or BARE if there is none.
     pub(crate) fn refresh_ctx(&mut self) {
         let of = |acc| {
             let prv = self.eff_priv(acc);
@@ -120,38 +150,66 @@ impl<B: Bus> Cpu<B> {
             let ctx = (self.csr.mstatus & (SUM | MXR)) >> 18 << 1 | (prv == Priv::S) as u32;
             ctx << 1 | 1
         };
-        (self.data_ctx, self.fetch_ctx) = (of(Acc::Load), of(Acc::Fetch));
+        let (data, fetch) = (of(Acc::Load), of(Acc::Fetch));
+        let t = &mut self.tlb;
+        let key = |ctx: u32| (t.flushes as u64) << 32 | (ctx << 4) as u64;
+        (t.data, t.fetch) = (key(data), key(fetch));
+        // With capability bits in the page table, there is more to look at. No entry has
+        // this in its key.
+        t.caps = if self.cfg.pte_caps { t.data | 1 << 11 } else { t.data };
+    }
+
+    /// The context of fetches.
+    pub(crate) fn fetch_ctx(&self) -> u32 {
+        self.tlb.fetch as u32 >> 4
+    }
+
+    /// The offset in RAM of an aligned load or store, if its translation is in the TLB and
+    /// there is nothing else to it.
+    #[inline(always)]
+    pub(crate) fn quick(&self, va: u32, acc: Acc, size: u32) -> Option<usize> {
+        self.tlb.find(va, acc, size, self.tlb.data)
+    }
+    /// The same for the load or store of a capability.
+    #[inline(always)]
+    pub(crate) fn quick_cap(&self, va: u32, acc: Acc) -> Option<usize> {
+        self.tlb.find(va, acc, 8, self.tlb.caps)
     }
 
     /// Translate, also returning the page's capability attributes.
     /// `tagged_store` says a valid capability is about to be written.
-    #[inline(always)]
     pub(crate) fn translate_attr(
         &mut self,
         va: u32,
         acc: Acc,
         tagged_store: bool,
     ) -> Result<(u32, u32), Trap> {
-        let ctx = if acc == Acc::Fetch { self.fetch_ctx } else { self.data_ctx };
-        if ctx == BARE {
-            return Ok((va, PG_Y));
-        }
-        let key = (va & !0xfff | (acc as u32) << 4 | ctx) as u64 | (self.tlb.flushes as u64) << 32;
-        let idx = ((va >> 12) as usize & (TLB_SIZE - 1)) * 4 + acc as usize;
-        let e = self.tlb.e[idx];
-        let val = if e.key == key {
-            e.val
+        let ctx = if acc == Acc::Fetch { self.tlb.fetch } else { self.tlb.data };
+        let key = (va & !0xfff) as u64 | ctx;
+        let e = self.tlb.e[acc as usize][(va >> 12) as usize % TLB_SIZE];
+        let (pa, attr) = if e.key == key {
+            (va.wrapping_add(e.off).wrapping_add(self.bus.ram().base), e.attr)
         } else {
-            let val = self.walk(va, acc, self.eff_priv(acc), tagged_store)?;
-            if self.cfg.tlb {
-                self.tlb.e[idx] = Entry { key, val };
+            let val = if ctx as u32 == BARE {
+                va & !0xfff | PG_Y
+            } else {
+                self.walk(va, acc, self.eff_priv(acc), tagged_store)?
+            };
+            let ram = self.bus.ram();
+            if let Some(off) = ram.offset(val & !0xfff, 0x1000).filter(|_| self.cfg.tlb) {
+                let writes = matches!(acc, Acc::Store | Acc::Amo);
+                if !(writes && ram.watched(off)) {
+                    let off = (off as u32).wrapping_sub(va & !0xfff);
+                    self.tlb.e[acc as usize][(va >> 12) as usize % TLB_SIZE] =
+                        Entry { key, off, attr: val & 0xfff };
+                }
             }
-            val
+            (val & !0xfff | va & 0xfff, val & 0xfff)
         };
-        if tagged_store && val & PG_Y == 0 {
+        if tagged_store && attr & PG_Y == 0 {
             return Err(Trap { cause: cause::CAP_STORE_PAGE, tval: va });
         }
-        Ok((val & !0xfff | va & 0xfff, val & 0xfff))
+        Ok((pa, attr))
     }
 
     #[cold]
@@ -164,10 +222,8 @@ impl<B: Bus> Cpu<B> {
         loop {
             let vpn = va >> (12 + 10 * level) & 0x3ff;
             let pa = table | vpn << 2;
-            if !self.bus.is_ram(pa) {
-                return Err(access);
-            }
-            let p = self.bus.load(pa, 4).ok_or(access)?;
+            let ram = self.bus.ram();
+            let p = ram.load(ram.offset(pa, 4).ok_or(access)?, 4);
             if p & pte::V == 0 || p & (pte::R | pte::W) == pte::W {
                 return Err(page);
             }
