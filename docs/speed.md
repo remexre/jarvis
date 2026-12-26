@@ -88,7 +88,7 @@ other threads. Without that, Firefox took 5.0 s in place of 4.0 s for a C file.
 ### Profiles
 
 Finding out what to compile takes most of the time that a short run of `cc` has. So the images
-come with a list: `profile`, 0.3 MB, or 0.2 MB packed. It says for pages of code, by a hash
+come with a list: `profile`, 0.3 MB. It says for pages of code, by a hash
 of what is on them, which blocks run at all, which take most of the time or start a function,
 and where jumps through tables go. The hart looks up each page that it decodes, and compiles
 what is on the list after a twentieth of the usual steps.
