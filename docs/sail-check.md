@@ -139,6 +139,39 @@ jump could still reach a compiled function that contained the old code of that p
 came up by compiling nearly everything in Firefox: the compiler stopped at a loop entered
 from two places when one was the return of a call. The random programs have those now too.
 
+## Whole functions, 2026-12-26
+
+Compiled code now goes by [profiles](speed.md#profiles), has whole functions with calls between
+them, and decodes some bounds itself. So `crates/core/src/jit/` is mostly new. The random
+programs also have pointers a little outside of their bounds, odd lengths, integers in registers that had a
+capability, stacks of pointers, and pages that trade places. In half of the tests, the
+hart knows the program or part of it from a profile. The first 320 are ten programs that
+no random one is like.
+
+| Run | Result |
+|---|---|
+| Compiled against interpreted | 560 million steps over 280,000 programs, 910,000 functions compiled, no difference |
+| The same, where the browser refuses to compile after a while | no difference over 20,000 programs |
+| All of `linux/profile.txt` on CHERI Linux, `--counted`: clang, git, vim, tmux, gdb and others | the same 9,689,467,583 steps and RAM natively, in wasm, and in wasm with a profile |
+| Random, stock | 5,146,829 steps over 90,000 tests, no mismatch (seeds from 50000) |
+| Single steps against runs, stock | 4 million steps over 20,000 tests, no difference |
+| Planted bugs | 41 of 41 caught in compiled code; those in the bounds, the TLB and the blocks again, 10 of 10 |
+
+They found four bugs in code that was never on `main`:
+
+- Bounds came out 1 KiB too low for a small object if the pointer was a little below it, which
+  let accesses there through.
+- After a jump to a pointer without its tag, a block could run before the trap. That took
+  200,000 programs to show.
+- An integer kept the bounds of the capability that its register had before.
+- A key was stale after the cache of decoded code was emptied.
+
+A fifth was on `main`: the length of a capability that reaches past the end of the address space.
+Each has a program of its own now, or a planted bug.
+
+A random program may overwrite its own page tables without a fence. Then both results are
+right, so it is left out if they differ. That was 1 of 60,000.
+
 ## What was not checked against Sail
 
 - **The PTE capability bits.** They are not in the draft. Unit tests only.

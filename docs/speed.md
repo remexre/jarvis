@@ -3,7 +3,8 @@
 `scripts/bench.sh [native|node|firefox]` times programs in the guest, `linux/bench/`, with
 the images in `DIR`. On a cloud VM with 4 cores at 2.1 GHz, in seconds (December 26, 2026).
 "Before" is a hart that ran one decoded instruction at a time, "blocks" the interpreter as it is
-now, and "compiled" what the wasm build does today:
+now, and "compiled" what the wasm build did at first. [Further down](#profiles) is what it does
+today, with a faster `malloc` in the guest:
 
 | | native | | Node 22 | | | Firefox 162 | | |
 |---|---|---|---|---|---|---|---|---|
@@ -53,18 +54,25 @@ time, about as before.
 ## Compiled code
 
 The wasm build turns code of the guest that ran a lot into WebAssembly while the guest runs,
-and the browser turns that into machine code. `crates/core/src/jit.rs` does it, and
+and the browser turns that into machine code. `crates/core/src/jit/` does it, and
 `crates/wasm` and `web/jarvis.mjs` load the result. The native hart does not: it would take
 a generator of machine code of its own.
 
-- **What.** A block that took 50,000 steps gets compiled along with the blocks around it that
-  ran too: branches, loops and calls, one level deep, up to 40 blocks on up to 8 pages. That
-  is one WebAssembly function in a module of its own. Registers, and the bounds of the
-  capabilities in them, are its locals for as long as it loops.
+- **What.** For code that a [profile](#profiles) knows, a function of the guest becomes one
+  function of WebAssembly, with up to 2,000 blocks on up to 64 pages, and calls between them
+  are calls. For all other code, a block that took 50,000 steps gets compiled along with the
+  blocks around it that ran too: branches, loops and calls, one level deep, up to 40 blocks
+  on up to 8 pages. Up to 128 of these go into one module, since loading a module takes
+  time of its own.
+- **Registers** are locals. In a loop without calls they stay there. Elsewhere, each
+  one that is written goes to memory too, so that a call or the interpreter finds it.
 - **How far.** Integer arithmetic, loads and stores, jumps, and the RVY instructions that
   compilers use most are inlined. For anything else the function calls the interpreter for
   one instruction, so traps, devices and odd capabilities exist once. Loads and stores through the
   same register have their bounds, permissions and page checked together.
+- **Returns.** After a compiled call, the caller compares where the guest went with where the
+  call was from. If that is somewhere else, as after `longjmp`, a switch of threads or an
+  overwritten stack, the interpreter goes on.
 - **The guest cannot tell.** Traps have the same pc, cause and value, steps are counted as
   before, and `--counted` runs are the same as natively. Code that changes, or a page table
   that does, drops the functions concerned, as it does decoded blocks.
@@ -72,13 +80,65 @@ a generator of machine code of its own.
   everything if the browser won't compile any more modules, and with `JIT=0` in Node's
   environment.
 
-**What it costs.** Compiling pays off after a while, so a program that runs for a second,
-with its time all over the place, gains little: that is `cc`. There can be 4,000 functions;
-after that, new ones take the place of old ones. The whole benchmark compiles about 3,300,
-and takes about 50 MB more in Firefox and 120 MB more in Node.
+Browsers compile a function quickly and badly first, and well only after it ran for a while.
+The interpreter is faster than what they make first. So a new function gets a loop around it
+that does nothing, 30,000 times, and that makes the browser compile it well at once, on
+other threads. Without that, Firefox took 5.0 s in place of 4.0 s for a C file.
+
+### Profiles
+
+Finding out what to compile takes most of the time that a short run of `cc` has. So the images
+come with a list: `profile`, 0.3 MB, or 0.2 MB packed. It says for pages of code, by a hash
+of what is on them, which blocks run at all, which take most of the time or start a function,
+and where jumps through tables go. The hart looks up each page that it decodes, and compiles
+what is on the list after a twentieth of the usual steps.
+
+It is a hint and no more. Everything that runs is made from the guest's memory at that
+time, with the same checks, so a wrong or missing list makes programs slower and nothing
+else. That is also why it is no WebAssembly: compiled ahead of time, clang alone would be
+25 MB of it, which a page would have to trust to match the disks, and the browser would still
+have to compile it.
+
+`scripts/build-profile.sh`, or `nix build .#cheri-profile`, makes it by running
+`linux/profile.txt` in the native hart: C and C++ builds, bash, coreutils, git, vim, tmux,
+gdb and others. Add a line there for what should be fast. Programs that you compile in
+the guest are not on it, but the libraries and the kernel under them are.
+
+| | Node, before | Node, now | Firefox, before | Firefox, now |
+|---|---|---|---|---|
+| `cc -O2` of a hello.c, and running it | 1.01 | 0.75 | 1.16 | 0.72 |
+| `cc -O2` of 130 lines of C | 3.79 | 3.86 | 4.00 | 3.71 |
+| bash: 4,000 times around a loop | 0.72 | 0.49 | 0.88 | 0.51 |
+| bash: 60 times `/usr/bin/true` | 0.53 | 0.35 | 0.62 | 0.43 |
+| `sha256sum` of 3 MB | 0.49 | 0.42 | 0.66 | 0.45 |
+| gawk: a loop with an array | 0.53 | 0.56 | 0.80 | 0.61 |
+| seq, sed, grep and sort | 1.14 | 0.83 | 1.71 | 0.92 |
+| `mix` | 0.08 | 0.09 | 0.15 | 0.11 |
+| `sieve` | 0.17 | 0.21 | 0.19 | 0.20 |
+| `tree` | 0.15 | 0.15 | 0.17 | 0.15 |
+| `sort` | 0.61 | 0.63 | 0.78 | 0.68 |
+| `heap` | 0.06 | 0.07 | 0.08 | 0.07 |
+| `copy` | 0.09 | 0.10 | 0.09 | 0.09 |
+| `matrix` | 0.09 | 0.11 | 0.12 | 0.10 |
+
+In seconds, from `scripts/bench.sh`, a mean of two runs in Firefox, one in Node 22. "Before" is the hart that knew no
+profiles and compiled each block on its own. A page that has just loaded still has to compile what it needs,
+so the first `cc` gains the least. A C file of 60 lines, compiled five times in a row in Firefox, takes 5.2 s and then
+3.75 s each, where it took 5.5 and then 5.15.
+
+**What it costs.** There can be 32,000 functions; after that, all are dropped and those that still run come
+back. Those five C files make about 30 MB of WebAssembly. The benchmark above takes about 40 MB more
+memory in Firefox than before, and 280 MB more in Node. Right after a big program has started, the browser is still busy with
+it, and small ones that start then are slower for a second.
 
 Waiting for 50,000 steps is a compromise. At 4,000, a boot with a run of vim was slower than
-the interpreter alone, since browsers first compile quickly and badly. At 200,000, shell
-loops gain less.
+the interpreter alone, for the reason above. At 200,000, shell loops gain less.
+
+### What the checks cost
+
+An experiment, not in the code: the same functions of clang, all compiled well by the
+browser (Node), with the capability checks left out. A C file took 1.5 s in place of 2.0 s, and 5.5 to
+6 s in the interpreter. So the checks are a quarter of that time, and about two fifths of what the
+compiled code itself takes. Looking up the page of an address is about 5%.
 
 `docs/sail-check.md` says how all this was checked.
