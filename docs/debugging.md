@@ -58,7 +58,11 @@ kernel's messages the same one reads `[V:0011:C:rw.C.lse:1:.:0x946e7080-0x946e70
 - `set var $a0 = 5` moves the address and leaves bounds and tag alone, as long as the
   bounds allow the new address. `set var $ca0 = $ca1` copies all of it.
 - `set var p->next = q` copies a pointer in memory with its tag.
-- `print f(p)` passes `p` with its tag. All registers are as they were afterwards.
+- `print f(p)` passes `p` with its tag, or without if the program lost it, and then the
+  call faults as the program would. All registers are as they were afterwards.
+- `print f(&x)`, `print f("text")` and calls with structures work too. A pointer that gdb
+  makes has the bounds of the whole stack, or of the memory mapping that it points to, and
+  not of `x`, so a call may get away with what the program would not.
 
 ## What a debugger may write
 
@@ -94,8 +98,10 @@ first started.
 
 ## What does not work
 
-- **Pointers that gdb makes** have no tag: `&x`, `(char *)0x1234`, and the string in
-  `print puts("hi")`. Print through them as you like. The program faults if it is given one.
+- **Pointers that gdb makes**, such as `&x`, are written into the program without a tag:
+  after `set var p = &x` it faults when it uses `p`. `set var p = q` is fine.
+- **A `const int &`** does not take a variable in a call, only an `int &` does. That is so
+  in any gdb. A `const` reference to a structure is fine.
 - **Watchpoints are slow**, as there are no debug registers. gdb runs the program one
   instruction at a time. `hbreak`, `rwatch` and `awatch` do not work at all, and a
   program does not go on until you `delete` them.
@@ -108,7 +114,8 @@ first started.
 
 ## Checking it
 
-`gdbcheck` in the guest, or from outside, natively and in wasm:
+`gdbcheck` in the guest. If the compiler's disk is there, it also writes three programs in C
+and C++, compiles them with `cc -g` and debugs those. From outside, natively and in wasm:
 
 ```sh
 SETS="base gdb" scripts/build-sets.sh base cxx gdb disks

@@ -4,8 +4,10 @@ docs/debugging.md says what does not work.
 - Registers: an integer register is the address of a capability register, tags of what is
   written were stored upside down, and reading and writing $pc took all of pcc for a
   number, or did not reach the program.
-- Calling functions: a return address and arguments that are capabilities, and putting
-  back whole capabilities afterwards.
+- Calling functions: a return address that is a capability, structures and references as
+  the ABI has them, arguments on the stack, and putting back whole capabilities afterwards.
+  A pointer that gdb made, such as &x or a string, gets the bounds of the stack or the
+  mapping that it is in. Structures that are not in memory know their tags.
 - Prologues and single steps: loads, stores, moves and atomics of capabilities.
 - Memory: a value that has not been read yet lost its tag when it was written.
 - Disassembly: `sy` had its offset wrong; atomics and 16-bit `ly` and `sy` were missing.
@@ -366,10 +368,19 @@ index 8d506ecb0f..df64e0ca6e 100644
  
  void _initialize_riscv_linux_nat ();
 diff --git a/gdb/riscv-linux-tdep.c b/gdb/riscv-linux-tdep.c
-index a8bb053a79..795f447cae 100644
+index a8bb053a79..ab1b1621a5 100644
 --- a/gdb/riscv-linux-tdep.c
 +++ b/gdb/riscv-linux-tdep.c
-@@ -122,6 +122,8 @@ static const struct tramp_frame riscv_linux_sigframe = {
+@@ -26,6 +26,8 @@
+ #include "tramp-frame.h"
+ #include "trad-frame.h"
+ #include "gdbarch.h"
++#include "inferior.h"
++#include "target.h"
+ 
+ /* The following value is derived from __NR_rt_sigreturn in
+    <include/uapi/asm-generic/unistd.h> from the Linux source tree.  */
+@@ -122,6 +124,8 @@ static const struct tramp_frame riscv_linux_sigframe = {
  
  #define SIGFRAME_SIGINFO_SIZE		128
  #define UCONTEXT_MCONTEXT_OFFSET	176
@@ -378,7 +389,7 @@ index a8bb053a79..795f447cae 100644
  
  static void
  riscv_linux_sigframe_init (const struct tramp_frame *self,
-@@ -143,7 +145,9 @@ riscv_linux_sigframe_init (const struct tramp_frame *self,
+@@ -143,7 +147,9 @@ riscv_linux_sigframe_init (const struct tramp_frame *self,
        cheri = 1;
      }
  
@@ -389,7 +400,53 @@ index a8bb053a79..795f447cae 100644
  
    /* Handle the integer registers.  The first one is PC, followed by x1
       through x31.  */
-@@ -225,8 +229,11 @@ riscv_linux_init_abi (struct gdbarch_info info, struct gdbarch *gdbarch)
+@@ -197,6 +203,45 @@ riscv_linux_syscall_next_pc (frame_info_ptr frame)
+   return pc + 4 /* Length of the ECALL insn.  */;
+ }
+ 
++/* Find the mapping that holds ADDR, together with its neighbours that have the
++   same permissions: an allocator may have got them one by one.  */
++
++static bool
++riscv_linux_find_mapping (CORE_ADDR addr, CORE_ADDR *start, CORE_ADDR *end)
++{
++  if (current_inferior ()->fake_pid_p)
++    return false;
++
++  std::string name = string_printf ("/proc/%d/maps",
++				    current_inferior ()->pid);
++  gdb::unique_xmalloc_ptr<char> maps
++    = target_fileio_read_stralloc (nullptr, name.c_str ());
++  if (maps == nullptr)
++    return false;
++
++  std::string last;
++  *start = *end = 0;
++  for (const char *line = maps.get (); line != nullptr && *line != '\0';)
++    {
++      unsigned long long from, to;
++      char perms[5];
++      if (sscanf (line, "%llx-%llx %4s", &from, &to, perms) != 3)
++	return false;
++      if (from != *end || last != perms)
++	{
++	  if (addr >= *start && addr < *end)
++	    return true;
++	  *start = from;
++	  last = perms;
++	}
++      *end = to;
++      line = strchr (line, '\n');
++      if (line != nullptr)
++	line++;
++    }
++  return addr >= *start && addr < *end;
++}
++
+ /* Initialize RISC-V Linux ABI info.  */
+ 
+ static void
+@@ -225,12 +270,16 @@ riscv_linux_init_abi (struct gdbarch_info info, struct gdbarch *gdbarch)
    set_gdbarch_fetch_tls_load_module_address (gdbarch,
  					     svr4_fetch_objfile_link_map);
  
@@ -403,21 +460,27 @@ index a8bb053a79..795f447cae 100644
  
    tramp_frame_prepend_unwinder (gdbarch, &riscv_linux_sigframe);
  
+   tdep->syscall_next_pc = riscv_linux_syscall_next_pc;
++  tdep->find_mapping = riscv_linux_find_mapping;
+ }
+ 
+ /* Initialize RISC-V Linux target support.  */
 diff --git a/gdb/riscv-tdep.c b/gdb/riscv-tdep.c
-index 5da0ea6bdd..dd54222782 100644
+index 5da0ea6bdd..1029e54652 100644
 --- a/gdb/riscv-tdep.c
 +++ b/gdb/riscv-tdep.c
-@@ -57,6 +57,9 @@
+@@ -57,6 +57,10 @@
  #include "arch/riscv.h"
  #include "riscv-ravenscar-thread.h"
  #include "gdbsupport/gdb-safe-ctype.h"
 +#include <assert.h>
++#include <list>
 +/* What the program holds is printed as it is, right or wrong.  */
 +#define cheri_debug_assert(cond) ((void) 0)
  #include "cheri-compressed-cap/cheri_compressed_cap.h"
  
  /* The stack must be 16-byte aligned.  */
-@@ -1585,6 +1588,17 @@ riscv_register_reggroup_p (struct gdbarch  *gdbarch, int regnum,
+@@ -1585,6 +1589,17 @@ riscv_register_reggroup_p (struct gdbarch  *gdbarch, int regnum,
  		&& regnum <= RISCV_LAST_CHERI_REGNUM));
    else if (reggroup == restore_reggroup || reggroup == save_reggroup)
      {
@@ -435,7 +498,7 @@ index 5da0ea6bdd..dd54222782 100644
        if (riscv_has_fp_regs (gdbarch))
  	return (regnum <= RISCV_LAST_FP_REGNUM
  		|| regnum == RISCV_CSR_FCSR_REGNUM
-@@ -1995,6 +2009,10 @@ riscv_insn::decode (struct gdbarch *gdbarch, CORE_ADDR pc)
+@@ -1995,6 +2010,10 @@ riscv_insn::decode (struct gdbarch *gdbarch, CORE_ADDR pc)
  {
    ULONGEST ival;
  
@@ -446,7 +509,7 @@ index 5da0ea6bdd..dd54222782 100644
    /* Fetch the instruction, and the instructions length.  */
    ival = fetch_instruction (gdbarch, pc, &m_length);
  
-@@ -2040,6 +2058,24 @@ riscv_insn::decode (struct gdbarch *gdbarch, CORE_ADDR pc)
+@@ -2040,6 +2059,24 @@ riscv_insn::decode (struct gdbarch *gdbarch, CORE_ADDR pc)
  	decode_r_type_insn (SC, ival);
        else if (is_sc_d_insn (ival))
  	decode_r_type_insn (SC, ival);
@@ -471,7 +534,7 @@ index 5da0ea6bdd..dd54222782 100644
        else if (is_ecall_insn (ival))
  	decode_i_type_insn (ECALL, ival);
        else if (is_ld_insn (ival))
-@@ -2052,8 +2088,6 @@ riscv_insn::decode (struct gdbarch *gdbarch, CORE_ADDR pc)
+@@ -2052,8 +2089,6 @@ riscv_insn::decode (struct gdbarch *gdbarch, CORE_ADDR pc)
      }
    else if (m_length == 2)
      {
@@ -480,7 +543,7 @@ index 5da0ea6bdd..dd54222782 100644
        /* C_ADD and C_JALR have the same opcode.  If RS2 is 0, then this is a
  	 C_JALR.  So must try to match C_JALR first as it has more bits in
  	 mask.  */
-@@ -2098,13 +2132,13 @@ riscv_insn::decode (struct gdbarch *gdbarch, CORE_ADDR pc)
+@@ -2098,13 +2133,13 @@ riscv_insn::decode (struct gdbarch *gdbarch, CORE_ADDR pc)
  	decode_ci_type_insn (LI, ival);
        /* C_SD and C_FSW have the same opcode.  C_SD is RV64 and RV128 only,
  	 and C_FSW is RV32 only.  */
@@ -496,7 +559,7 @@ index 5da0ea6bdd..dd54222782 100644
  	decode_css_type_insn (SD, ival, EXTRACT_CSSTYPE_SDSP_IMM (ival));
        /* C_JR and C_MV have the same opcode.  If RS2 is 0, then this is a C_JR.
  	 So must try to match C_JR first as it has more bits in mask.  */
-@@ -2118,11 +2152,11 @@ riscv_insn::decode (struct gdbarch *gdbarch, CORE_ADDR pc)
+@@ -2118,11 +2153,11 @@ riscv_insn::decode (struct gdbarch *gdbarch, CORE_ADDR pc)
  	decode_cb_type_insn (BEQ, ival);
        else if (is_c_bnez_insn (ival))
  	decode_cb_type_insn (BNE, ival);
@@ -510,7 +573,7 @@ index 5da0ea6bdd..dd54222782 100644
  	decode_ci_type_insn (LD, ival, RISCV_SP_REGNUM);
        else if (is_c_lwsp_insn (ival))
  	decode_ci_type_insn (LW, ival, RISCV_SP_REGNUM);
-@@ -2495,11 +2529,12 @@ riscv_scan_prologue (struct gdbarch *gdbarch,
+@@ -2495,11 +2530,12 @@ riscv_scan_prologue (struct gdbarch *gdbarch,
  	}
        else if (insn.opcode () == riscv_insn::MV)
  	{
@@ -526,7 +589,7 @@ index 5da0ea6bdd..dd54222782 100644
  	}
        else
  	{
-@@ -2570,6 +2605,9 @@ riscv_scan_prologue (struct gdbarch *gdbarch,
+@@ -2570,6 +2606,9 @@ riscv_scan_prologue (struct gdbarch *gdbarch,
  					   gdbarch_register_name (gdbarch, i),
  					   plongest ((LONGEST) offset));
  	      cache->regs[i].set_addr (offset);
@@ -536,7 +599,7 @@ index 5da0ea6bdd..dd54222782 100644
  	    }
  	}
      }
-@@ -2673,6 +2711,9 @@ struct riscv_arg_info
+@@ -2673,6 +2712,9 @@ struct riscv_arg_info
    /* Contents of the argument.  */
    const gdb_byte *contents;
  
@@ -546,15 +609,333 @@ index 5da0ea6bdd..dd54222782 100644
    /* Length of argument.  */
    int length;
  
-@@ -3538,6 +3579,7 @@ riscv_push_dummy_call (struct gdbarch *gdbarch,
+@@ -2907,12 +2949,19 @@ riscv_assign_stack_location (struct riscv_arg_info::location *loc,
+    By examining the state of CINFO a suitable location can be selected,
+    and assigned to AINFO.  */
+ 
++static void riscv_call_arg_by_capability (struct riscv_arg_info *ainfo,
++					   struct riscv_call_info *cinfo);
++
+ static void
+ riscv_call_arg_scalar_int (struct riscv_arg_info *ainfo,
+ 			   struct riscv_call_info *cinfo)
+ {
+-  if (TYPE_HAS_DYNAMIC_LENGTH (ainfo->type)
+-      || ainfo->length > (2 * cinfo->xlen))
++  if (cinfo->clen > 0
++      && (TYPE_HAS_DYNAMIC_LENGTH (ainfo->type)
++	  || ainfo->length > (2 * cinfo->xlen)))
++    riscv_call_arg_by_capability (ainfo, cinfo);
++  else if (TYPE_HAS_DYNAMIC_LENGTH (ainfo->type)
++	   || ainfo->length > (2 * cinfo->xlen))
+     {
+       /* Argument is going to be passed by reference.  */
+       ainfo->argloc[0].loc_type
+@@ -2961,41 +3010,71 @@ riscv_call_arg_scalar_int (struct riscv_arg_info *ainfo,
+     }
+ }
+ 
++/* The same for an argument that is passed by reference, where a reference is
++   a capability.  */
++
++static void
++riscv_call_arg_by_capability (struct riscv_arg_info *ainfo,
++			      struct riscv_call_info *cinfo)
++{
++  ainfo->argloc[0].loc_type = riscv_arg_info::location::by_ref;
++  cinfo->memory.ref_offset = align_up (cinfo->memory.ref_offset, ainfo->align);
++  ainfo->argloc[0].loc_data.offset = cinfo->memory.ref_offset;
++  cinfo->memory.ref_offset += ainfo->length;
++  ainfo->argloc[0].c_length = ainfo->length;
++
++  /* The second location for this argument is given over to holding the
++     capability to the by-reference data.  Pass 0 for the offset as this is
++     not part of the actual argument value.  */
++  if (!riscv_assign_reg_location (&ainfo->argloc[1], &cinfo->int_regs,
++				  cinfo->clen, 0,
++				  RISCV_CA0_REGNUM - RISCV_A0_REGNUM))
++    riscv_assign_stack_location (&ainfo->argloc[1], &cinfo->memory,
++				 cinfo->clen, cinfo->clen);
++}
++
++/* The same for an argument that is a capability, or a structure that holds
++   one.  */
++
+ static void
+ riscv_call_arg_scalar_capabiliy (struct riscv_arg_info *ainfo,
+ 				 struct riscv_call_info *cinfo)
+ {
+   if (ainfo->length > cinfo->clen)
+-    {
+-      /* Argument is going to be passed by reference.  */
+-      ainfo->argloc[0].loc_type
+-	= riscv_arg_info::location::by_ref;
+-      cinfo->memory.ref_offset
+-	= align_up (cinfo->memory.ref_offset, ainfo->align);
+-      ainfo->argloc[0].loc_data.offset = cinfo->memory.ref_offset;
+-      cinfo->memory.ref_offset += ainfo->length;
+-      ainfo->argloc[0].c_length = ainfo->length;
++    riscv_call_arg_by_capability (ainfo, cinfo);
++  else if (!riscv_assign_reg_location (&ainfo->argloc[0], &cinfo->int_regs,
++				       ainfo->length, 0,
++				       RISCV_CA0_REGNUM - RISCV_A0_REGNUM))
++    riscv_assign_stack_location (&ainfo->argloc[0], &cinfo->memory,
++				 ainfo->length,
++				 std::max (ainfo->align, cinfo->clen));
++}
+ 
+-      /* The second location for this argument is given over to holding the
+-	 address of the by-reference data.  Pass 0 for the offset as this
+-	 is not part of the actual argument value.  */
+-      if (!riscv_assign_reg_location (&ainfo->argloc[1],
+-				      &cinfo->int_regs,
+-				      cinfo->clen, 0,
+-				      RISCV_CA0_REGNUM - RISCV_A0_REGNUM))
+-	riscv_assign_stack_location (&ainfo->argloc[1],
+-				     &cinfo->memory, cinfo->clen,
+-				     cinfo->clen);
+-    }
+-  else
+-    {
+-      int align = std::max (ainfo->align, cinfo->clen);
++/* Return true if TYPE is a capability of CLEN bytes, or holds one.  */
+ 
+-      if (!riscv_assign_reg_location(&ainfo->argloc[0],
+-				     &cinfo->int_regs, cinfo->clen, 0,
+-				     RISCV_CA0_REGNUM - RISCV_A0_REGNUM))
+-	riscv_assign_stack_location (&ainfo->argloc[1],
+-				     &cinfo->memory, cinfo->clen, align);
++static bool
++riscv_type_has_capability (struct type *type, int clen)
++{
++  type = check_typedef (type);
++  switch (type->code ())
++    {
++    case TYPE_CODE_CAPABILITY:
++      return true;
++    case TYPE_CODE_PTR:
++    case TYPE_CODE_REF:
++    case TYPE_CODE_RVALUE_REF:
++      return type->length () == clen;
++    case TYPE_CODE_ARRAY:
++      return riscv_type_has_capability (type->target_type (), clen);
++    case TYPE_CODE_STRUCT:
++    case TYPE_CODE_UNION:
++      for (int i = 0; i < type->num_fields (); i++)
++	if (!type->field (i).is_static ()
++	    && riscv_type_has_capability (type->field (i).type (), clen))
++	  return true;
++      return false;
++    default:
++      return false;
+     }
+ }
+ 
+@@ -3340,11 +3419,18 @@ riscv_arg_location (struct gdbarch *gdbarch,
+       riscv_call_arg_scalar_capabiliy (ainfo, cinfo);
+       break;
+     case TYPE_CODE_PTR:
++    case TYPE_CODE_REF:
++    case TYPE_CODE_RVALUE_REF:
+       if (ainfo->length == cinfo->clen)
+ 	{
+ 	  riscv_call_arg_scalar_capabiliy (ainfo, cinfo);
+ 	  break;
+ 	}
++      if (ainfo->type->code () != TYPE_CODE_PTR)
++	{
++	  riscv_call_arg_scalar_int (ainfo, cinfo);
++	  break;
++	}
+       /* Fall through */
+     case TYPE_CODE_INT:
+     case TYPE_CODE_BOOL:
+@@ -3377,7 +3463,15 @@ riscv_arg_location (struct gdbarch *gdbarch,
+       break;
+ 
+     case TYPE_CODE_STRUCT:
+-      if (!TYPE_HAS_DYNAMIC_LENGTH (ainfo->type))
++    case TYPE_CODE_UNION:
++      if (cinfo->clen > 0 && !TYPE_HAS_DYNAMIC_LENGTH (ainfo->type)
++	  && riscv_type_has_capability (ainfo->type, cinfo->clen))
++	{
++	  riscv_call_arg_scalar_capabiliy (ainfo, cinfo);
++	  break;
++	}
++      if (ainfo->type->code () == TYPE_CODE_STRUCT
++	  && !TYPE_HAS_DYNAMIC_LENGTH (ainfo->type))
+ 	{
+ 	  riscv_call_arg_struct (ainfo, cinfo);
+ 	  break;
+@@ -3490,6 +3584,93 @@ riscv_regcache_cooked_write (int regnum, const gdb_byte *data, int len,
+   regcache->cooked_write (regnum, tmp);
+ }
+ 
++/* Store in BUF a capability to ADDR for a function that is called from GDB,
++   and return its tag.  It is to code if CODE, and otherwise to data, with the
++   permissions of the stack.  What is outside of the stack gets the bounds of
++   its mapping.  GDB can write anywhere too, and the kernel decides whether the
++   program gets it.  */
++
++static bool
++riscv_make_capability (struct regcache *regcache, CORE_ADDR addr, bool code,
++		       gdb_byte *buf)
++{
++  struct gdbarch *gdbarch = regcache->arch ();
++  enum bfd_endian byte_order = gdbarch_byte_order (gdbarch);
++  int xlen = riscv_abi_xlen (gdbarch);
++  int regnum = code ? RISCV_PCC_REGNUM : RISCV_CSP_REGNUM;
++
++  regcache->raw_read (regnum, buf);
++  bool tag = regcache->raw_collect_tag (regnum);
++  if (xlen == 4 && tag)
++    {
++      cc64r_cap_t cap;
++      cc64r_decompress_mem (extract_unsigned_integer (buf + xlen, xlen,
++						      byte_order),
++			    extract_unsigned_integer (buf, xlen, byte_order),
++			    tag, &cap);
++      if (addr < cap.cr_base || addr >= cap._cr_top)
++	{
++	  riscv_gdbarch_tdep *tdep = gdbarch_tdep<riscv_gdbarch_tdep> (gdbarch);
++	  CORE_ADDR start, end;
++	  if (code || tdep->find_mapping == nullptr
++	      || !tdep->find_mapping (addr, &start, &end))
++	    tag = false;
++	  else
++	    {
++	      cc64r_cap_t all
++		= cc64r_make_max_perms_cap (0, start,
++					    (cc64r_length_t) 1 << 32);
++	      cc64r_setbounds (&all, end - start);
++	      cc64r_update_ebt (&cap, all.cr_pesbt & CC64R_FIELD_EBT_MASK64);
++	      store_unsigned_integer (buf + xlen, xlen, byte_order,
++				      cc64r_compress_mem (&cap));
++	    }
++	}
++    }
++  store_unsigned_integer (buf, xlen, byte_order, addr);
++  riscv_infcall_debug_printf ("capability to %s: %s, tag %d",
++			      core_addr_to_string (addr),
++			      phex (extract_unsigned_integer
++				      (buf + xlen, xlen, byte_order), xlen),
++			      tag);
++  return tag;
++}
++
++/* Return the tag of the capability at OFFSET in the structure VAL.  */
++
++static bool
++riscv_component_tag (struct value *val, int offset)
++{
++  if (val->lval () != lval_memory)
++    return val->component_tag (val->embedded_offset () + offset);
++
++  gdb::byte_vector cap
++    = target_read_capability (val->address () + val->embedded_offset ()
++			      + offset);
++  return !cap.empty () && cap[0] != 0;
++}
++
++/* Write VAL, whose contents are CONTENTS and which has the tag TAG if it is a
++   capability, to ADDR.  Tags inside of a structure come from where it is in
++   memory.  */
++
++static void
++riscv_write_argument (CORE_ADDR addr, const gdb_byte *contents, int len,
++		      bool tag, struct value *val, int clen)
++{
++  write_memory (addr, contents, len);
++  if (clen == 0 || !riscv_type_has_capability (val->type (), clen))
++    return;
++
++  for (int i = 0; i + clen <= len; i += clen)
++    if (len == clen ? tag : riscv_component_tag (val, i))
++      {
++	gdb::byte_vector cap (1, 1);
++	cap.insert (cap.end (), contents + i, contents + i + clen);
++	target_write_capability (addr + i, cap);
++      }
++}
++
+ /* Implement the push dummy call gdbarch callback.  */
+ 
+ static CORE_ADDR
+@@ -3514,6 +3695,9 @@ riscv_push_dummy_call (struct gdbarch *gdbarch,
+ 
+   CORE_ADDR osp = sp;
+ 
++  /* Capabilities that were made for the arguments.  */
++  std::list<gdb::byte_vector> made;
++
+   struct type *ftype = check_typedef (function->type ());
+ 
+   if (ftype->code () == TYPE_CODE_PTR)
+@@ -3538,6 +3722,37 @@ riscv_push_dummy_call (struct gdbarch *gdbarch,
        if (info->type != arg_type)
  	arg_value = value_cast (info->type, arg_value);
        info->contents = arg_value->contents ().data ();
 +      info->tag = arg_value->tagged () && arg_value->tag ();
++
++      if (call_info.clen == 0 || arg_type->length () != call_info.clen
++	  || !riscv_type_has_capability (arg_type, call_info.clen))
++	continue;
++      if (arg_type->code () == TYPE_CODE_STRUCT
++	  || arg_type->code () == TYPE_CODE_UNION
++	  || arg_type->code () == TYPE_CODE_ARRAY)
++	info->tag = riscv_component_tag (arg_value, 0);
++      else if (!info->tag
++	       && args[i]->lval () != lval_memory
++	       && args[i]->lval () != lval_register
++	       && extract_unsigned_integer (info->contents + call_info.xlen,
++					    call_info.xlen, byte_order) == 0)
++	{
++	  /* A pointer that GDB made, such as &x.  One that the program made
++	     stays as it is, for the call to fail as the program would.  */
++	  CORE_ADDR addr = extract_unsigned_integer (info->contents,
++						     call_info.xlen,
++						     byte_order);
++	  if (addr == 0)
++	    continue;
++	  struct type *target = arg_type->target_type ();
++	  bool code = (target != nullptr
++		       && check_typedef (target)->code () == TYPE_CODE_FUNC);
++	  made.emplace_back (call_info.clen);
++	  info->tag = riscv_make_capability (regcache, addr, code,
++					     made.back ().data ());
++	  if (info->tag)
++	    info->contents = made.back ().data ();
++	}
      }
  
    /* Adjust the stack pointer and align it.  */
-@@ -3602,6 +3644,9 @@ riscv_push_dummy_call (struct gdbarch *gdbarch,
+@@ -3579,7 +3794,16 @@ riscv_push_dummy_call (struct gdbarch *gdbarch,
+ 
+   /* Now load the argument into registers, or onto the stack.  */
+ 
+-  if (return_method == return_method_struct)
++  if (return_method == return_method_struct && call_info.clen > 0)
++    {
++      gdb_byte buf[2 * sizeof (ULONGEST)];
++
++      regcache->raw_supply_tag (RISCV_CA0_REGNUM,
++				riscv_make_capability (regcache, struct_addr,
++						       false, buf));
++      regcache->cooked_write (RISCV_CA0_REGNUM, buf);
++    }
++  else if (return_method == return_method_struct)
+     {
+       gdb_byte buf[sizeof (LONGEST)];
+ 
+@@ -3592,6 +3816,7 @@ riscv_push_dummy_call (struct gdbarch *gdbarch,
+       CORE_ADDR dst;
+       int second_arg_length = 0;
+       const gdb_byte *second_arg_data;
++      bool ref_tag = false;
+       struct riscv_arg_info *info = &arg_info [i];
+ 
+       gdb_assert (info->length > 0);
+@@ -3602,6 +3827,9 @@ riscv_push_dummy_call (struct gdbarch *gdbarch,
  	  {
  	    gdb_assert (info->argloc[0].c_length <= info->length);
  
@@ -564,7 +945,68 @@ index 5da0ea6bdd..dd54222782 100644
  	    riscv_regcache_cooked_write (info->argloc[0].loc_data.regno,
  					 (info->contents
  					  + info->argloc[0].c_offset),
-@@ -3673,7 +3718,20 @@ riscv_push_dummy_call (struct gdbarch *gdbarch,
+@@ -3616,16 +3844,29 @@ riscv_push_dummy_call (struct gdbarch *gdbarch,
+ 
+ 	case riscv_arg_info::location::on_stack:
+ 	  dst = sp_args + info->argloc[0].loc_data.offset;
+-	  write_memory (dst, info->contents, info->length);
++	  riscv_write_argument (dst, info->contents, info->length, info->tag,
++				args[i], call_info.clen);
+ 	  second_arg_length = 0;
+ 	  break;
+ 
+ 	case riscv_arg_info::location::by_ref:
+ 	  dst = sp_refs + info->argloc[0].loc_data.offset;
+-	  write_memory (dst, info->contents, info->length);
++	  riscv_write_argument (dst, info->contents, info->length, false,
++				args[i], call_info.clen);
+ 
+-	  second_arg_length = call_info.xlen;
+-	  second_arg_data = (gdb_byte *) &dst;
++	  if (call_info.clen > 0)
++	    {
++	      made.emplace_back (call_info.clen);
++	      ref_tag = riscv_make_capability (regcache, dst, false,
++					       made.back ().data ());
++	      second_arg_length = call_info.clen;
++	      second_arg_data = made.back ().data ();
++	    }
++	  else
++	    {
++	      second_arg_length = call_info.xlen;
++	      second_arg_data = (gdb_byte *) &dst;
++	    }
+ 	  break;
+ 
+ 	default:
+@@ -3640,7 +3881,11 @@ riscv_push_dummy_call (struct gdbarch *gdbarch,
+ 	      {
+ 		gdb_assert ((riscv_is_fp_regno_p (info->argloc[1].loc_data.regno)
+ 			     && second_arg_length <= call_info.flen)
+-			    || second_arg_length <= call_info.xlen);
++			    || second_arg_length <= call_info.xlen
++			    || ref_tag);
++		if (info->argloc[1].loc_data.regno >= RISCV_CNULL_REGNUM)
++		  regcache->raw_supply_tag (info->argloc[1].loc_data.regno,
++					    ref_tag);
+ 		riscv_regcache_cooked_write (info->argloc[1].loc_data.regno,
+ 					     second_arg_data,
+ 					     second_arg_length,
+@@ -3654,6 +3899,13 @@ riscv_push_dummy_call (struct gdbarch *gdbarch,
+ 
+ 		arg_addr = sp_args + info->argloc[1].loc_data.offset;
+ 		write_memory (arg_addr, second_arg_data, second_arg_length);
++		if (ref_tag)
++		  {
++		    gdb::byte_vector cap (1, 1);
++		    cap.insert (cap.end (), second_arg_data,
++				second_arg_data + second_arg_length);
++		    target_write_capability (arg_addr, cap);
++		  }
+ 		break;
+ 	      }
+ 
+@@ -3673,7 +3925,20 @@ riscv_push_dummy_call (struct gdbarch *gdbarch,
  
    riscv_infcall_debug_printf ("writing $ra = %s",
  			      core_addr_to_string (bp_addr));
@@ -586,7 +1028,17 @@ index 5da0ea6bdd..dd54222782 100644
  
    /* Finally, update the stack pointer.  */
  
-@@ -3964,7 +4022,14 @@ riscv_frame_cache (frame_info_ptr this_frame, void **this_cache)
+@@ -3782,6 +4047,9 @@ riscv_return_value (struct gdbarch  *gdbarch,
+ 					    ptr);
+ 		if (abi_val->tagged ())
+ 		  abi_val->set_tag (regcache->raw_collect_tag (regnum));
++		else if (call_info.clen > 0 && register_has_tag (gdbarch, regnum))
++		  abi_val->set_component_tags
++		    ({ regcache->raw_collect_tag (regnum) }, call_info.clen);
+ 	      }
+ 
+ 	    if (writebuf)
+@@ -3964,7 +4232,14 @@ riscv_frame_cache (frame_info_ptr this_frame, void **this_cache)
    /* The previous $pc can be found wherever the $ra value can be found.
       The previous $ra value is gone, this would have been stored be the
       previous frame if required.  */
@@ -602,7 +1054,7 @@ index 5da0ea6bdd..dd54222782 100644
    cache->regs[RISCV_RA_REGNUM].set_unknown ();
  
    /* Build the frame id.  */
-@@ -4489,6 +4554,22 @@ riscv_cheri_print_cap_attributes (struct gdbarch *gdbarch,
+@@ -4489,6 +4764,22 @@ riscv_cheri_print_cap_attributes (struct gdbarch *gdbarch,
      }
  }
  
@@ -625,7 +1077,7 @@ index 5da0ea6bdd..dd54222782 100644
  /* Purecap hook to write the PC.  */
  
  static void
-@@ -4535,7 +4616,7 @@ riscv_cheriabi_write_pc (struct regcache *regcache, CORE_ADDR pc)
+@@ -4535,7 +4826,7 @@ riscv_cheriabi_write_pc (struct regcache *regcache, CORE_ADDR pc)
      }
  
    store_unsigned_integer (buf, xlen, byte_order, pc);
@@ -634,7 +1086,7 @@ index 5da0ea6bdd..dd54222782 100644
  }
  
  /* Implement the gcc_target_options method.  We have to select the arch and abi
-@@ -4863,7 +4944,9 @@ riscv_gdbarch_init (struct gdbarch_info info,
+@@ -4863,7 +5154,9 @@ riscv_gdbarch_init (struct gdbarch_info info,
    set_gdbarch_frame_align (gdbarch, riscv_frame_align);
  
    /* Functions handling dummy frames.  */
@@ -645,7 +1097,7 @@ index 5da0ea6bdd..dd54222782 100644
    set_gdbarch_push_dummy_code (gdbarch, riscv_push_dummy_code);
    set_gdbarch_push_dummy_call (gdbarch, riscv_push_dummy_call);
  
-@@ -4906,6 +4989,7 @@ riscv_gdbarch_init (struct gdbarch_info info,
+@@ -4906,6 +5199,7 @@ riscv_gdbarch_init (struct gdbarch_info info,
      {
        set_gdbarch_sp_regnum (gdbarch, RISCV_CSP_REGNUM);
        set_gdbarch_pc_regnum (gdbarch, RISCV_PCC_REGNUM);
@@ -653,7 +1105,7 @@ index 5da0ea6bdd..dd54222782 100644
        set_gdbarch_write_pc (gdbarch, riscv_cheriabi_write_pc);
      }
    else
-@@ -5036,9 +5120,11 @@ riscv_next_pc (struct regcache *regcache, CORE_ADDR pc)
+@@ -5036,9 +5330,11 @@ riscv_next_pc (struct regcache *regcache, CORE_ADDR pc)
      next_pc = pc + insn.imm_signed ();
    else if (insn.opcode () == riscv_insn::JALR)
      {
@@ -666,6 +1118,250 @@ index 5da0ea6bdd..dd54222782 100644
      }
    else if (insn.opcode () == riscv_insn::BEQ)
      {
+diff --git a/gdb/riscv-tdep.h b/gdb/riscv-tdep.h
+index eb2c775b18..d058039dd1 100644
+--- a/gdb/riscv-tdep.h
++++ b/gdb/riscv-tdep.h
+@@ -125,6 +125,10 @@ struct riscv_gdbarch_tdep : gdbarch_tdep_base
+   /* Return the expected next PC assuming FRAME is stopped at a syscall
+      instruction.  */
+   CORE_ADDR (*syscall_next_pc) (frame_info_ptr frame) = nullptr;
++
++  /* Find the memory mapping that holds ADDR.  */
++  bool (*find_mapping) (CORE_ADDR addr, CORE_ADDR *start, CORE_ADDR *end)
++    = nullptr;
+ };
+ 
+ 
+diff --git a/gdb/valops.c b/gdb/valops.c
+index b5dbd1cf17..8b936b728c 100644
+--- a/gdb/valops.c
++++ b/gdb/valops.c
+@@ -1039,6 +1039,7 @@ struct value *
+ value_at_non_lval (struct type *type, CORE_ADDR addr)
+ {
+   struct value *result = value_at (type, addr);
++  result->fetch_component_tags ();
+   result->set_lval (not_lval);
+   return result;
+ }
+diff --git a/gdb/value.c b/gdb/value.c
+index 3171c114d3..f8c40621e0 100644
+--- a/gdb/value.c
++++ b/gdb/value.c
+@@ -1509,6 +1509,56 @@ value_release_to_mark (const struct value *mark)
+ 
+ /* See value.h.  */
+ 
++void
++value::fetch_component_tags ()
++{
++  int size = gdbarch_capability_bit (arch ()) / TARGET_CHAR_BIT;
++  CORE_ADDR addr = address ();
++
++  if (m_lval != lval_memory || lazy () || size == 0
++      || size * TARGET_CHAR_BIT != gdbarch_ptr_bit (arch ())
++      || enclosing_type ()->length () < size || addr % size != 0
++      || m_tagged)
++    return;
++
++  std::vector<bool> tags;
++  gdb::array_view<const gdb_byte> bytes = contents_all_raw ();
++  for (size_t i = 0; i + size <= bytes.size (); i += size)
++    {
++      gdb::byte_vector cap = target_read_capability (addr + i);
++      if (cap.size () != size + 1)
++	break;
++      /* The memory may have changed since the contents were read.  */
++      tags.push_back (cap[0] != 0
++		      && memcmp (cap.data () + 1, bytes.data () + i, size) == 0);
++    }
++  set_component_tags (std::move (tags), size);
++}
++
++/* See value.h.  */
++
++void
++value::copy_component (struct value *dst, LONGEST offset, LONGEST length)
++{
++  bool tagged = dst->tagged ();
++
++  contents_copy_raw (dst, dst->embedded_offset (), offset, length);
++  if (tagged)
++    {
++      dst->set_tagged (true);
++      dst->set_tag (component_tag (offset));
++    }
++  else if (m_component_size != 0 && offset % m_component_size == 0)
++    {
++      std::vector<bool> tags;
++      for (LONGEST i = 0; i < length; i += m_component_size)
++	tags.push_back (component_tag (offset + i));
++      dst->set_component_tags (std::move (tags), m_component_size);
++    }
++}
++
++/* See value.h.  */
++
+ struct value *
+ value::copy () const
+ {
+@@ -1535,6 +1585,8 @@ value::copy () const
+   val->m_optimized_out = m_optimized_out;
+   val->m_parent = m_parent;
+   val->m_limited_length = m_limited_length;
++  val->m_component_tags = m_component_tags;
++  val->m_component_size = m_component_size;
+ 
+   if (!val->lazy ()
+       && !(val->entirely_optimized_out ()
+@@ -1599,6 +1651,9 @@ value::non_lval ()
+ 
+       gdb::copy (contents_all (), val->contents_all_raw ());
+       val->m_tag = m_tag;
++      fetch_component_tags ();
++      val->m_component_tags = m_component_tags;
++      val->m_component_size = m_component_size;
+       val->m_type = m_type;
+       val->set_embedded_offset (embedded_offset ());
+       val->set_pointed_to_offset (pointed_to_offset ());
+@@ -1615,6 +1670,15 @@ value::force_lval (CORE_ADDR addr)
+   gdb_assert (this->lval () == not_lval);
+ 
+   write_memory (addr, contents_raw ().data (), type ()->length ());
++  for (LONGEST i = 0; i + m_component_size <= type ()->length ()
++       && m_component_size != 0; i += m_component_size)
++    if (component_tag (embedded_offset () + i))
++      {
++	const gdb_byte *from = contents_raw ().data () + i;
++	gdb::byte_vector cap (1, 1);
++	cap.insert (cap.end (), from, from + m_component_size);
++	target_write_capability (addr + i, cap);
++      }
+   m_lval = lval_memory;
+   m_location.address = addr;
+ }
+@@ -2225,6 +2289,7 @@ set_internalvar (struct internalvar *var, struct value *val)
+ 	 has changed.  */
+       if (copy->lazy ())
+ 	copy->fetch_lazy ();
++      copy->fetch_component_tags ();
+ 
+       /* Release the value from the value chain to prevent it from being
+ 	 deleted by free_all_values.  From here on this function should not
+@@ -3022,12 +3087,15 @@ value::primitive_field (LONGEST offset, int fieldno, struct type *arg_type)
+       else
+ 	boffset = arg_type->field (fieldno).loc_bitpos () / 8;
+ 
+-      if (lazy () || resolved_type->contains_capability ())
++      if (lazy ()
++	  || (resolved_type->contains_capability () && fetches_components ()))
+ 	v = value::allocate_lazy (enclosing_type ());
+       else
+ 	{
+ 	  v = value::allocate (enclosing_type ());
+ 	  contents_copy_raw (v, 0, 0, enclosing_type ()->length ());
++	  v->m_component_tags = m_component_tags;
++	  v->m_component_size = m_component_size;
+ 	}
+       v->deprecated_set_type (type);
+       v->set_offset (this->offset ());
+@@ -3054,14 +3122,13 @@ value::primitive_field (LONGEST offset, int fieldno, struct type *arg_type)
+       if (this->lval () == lval_register && lazy ())
+ 	fetch_lazy ();
+ 
+-      if (lazy () || is_capability (resolved_type))
++      if (lazy () || (is_capability (resolved_type) && fetches_components ()))
+ 	v = value::allocate_lazy (type);
+       else
+ 	{
+ 	  v = value::allocate (type);
+-	  contents_copy_raw (v, v->embedded_offset (),
+-			     embedded_offset () + offset,
+-			     type_length_units (type));
++	  copy_component (v, embedded_offset () + offset,
++			  type_length_units (type));
+ 	}
+       v->set_offset (this->offset () + offset + embedded_offset ());
+     }
+@@ -3686,16 +3753,17 @@ value_from_component (struct value *whole, struct type *type, LONGEST offset)
+ 
+   /* Capabilities must be fetched explicitly and not copied from the
+      containing value.  */
+-  if (is_capability (type))
++  if (is_capability (type) && whole->fetches_components ())
+     v = value::allocate_lazy (type);
+   else if (whole->lval () == lval_memory && whole->lazy ())
+     v = value::allocate_lazy (type);
+   else
+     {
+       v = value::allocate (type);
+-      whole->contents_copy (v, v->embedded_offset (),
+-			    whole->embedded_offset () + offset,
+-			    type_length_units (type));
++      if (whole->lazy ())
++	whole->fetch_lazy ();
++      whole->copy_component (v, whole->embedded_offset () + offset,
++			     type_length_units (type));
+     }
+   v->set_offset (whole->offset () + offset + whole->embedded_offset ());
+   v->set_component_location (whole);
+diff --git a/gdb/value.h b/gdb/value.h
+index 040ecc7a9c..19b26df9ff 100644
+--- a/gdb/value.h
++++ b/gdb/value.h
+@@ -272,6 +272,40 @@ struct value
+   void set_tag (bool val)
+   { m_tag = val; }
+ 
++  /* A value that is not in the inferior's memory cannot get the tags of
++     the capabilities inside of it from there.  These are the tags, one for
++     each SIZE bytes of contents_all.  */
++  void set_component_tags (std::vector<bool> &&tags, int size)
++  {
++    m_component_tags = std::move (tags);
++    m_component_size = size;
++  }
++
++  /* The tag of the capability at OFFSET in contents_all.  */
++  bool component_tag (LONGEST offset) const
++  {
++    return (m_component_size != 0
++	    && offset % m_component_size == 0
++	    && offset / m_component_size < m_component_tags.size ()
++	    && m_component_tags[offset / m_component_size]);
++  }
++
++  /* Return true if a component of this value that is a capability can be
++     fetched from the inferior by itself.  */
++  bool fetches_components () const
++  {
++    return m_lval != not_lval && m_lval != lval_internalvar
++	   && m_lval != lval_internalvar_component;
++  }
++
++  /* Do that with the tags that are in memory, before this value is changed
++     into one that is not.  */
++  void fetch_component_tags ();
++
++  /* Copy LENGTH bytes at OFFSET in contents_all, with tags, to all of
++     DST.  */
++  void copy_component (struct value *dst, LONGEST offset, LONGEST length);
++
+   /* If false, contents of this value are in the contents field.  If
+      true, contents are in inferior.  If the lval field is lval_memory,
+      the contents are in inferior memory at location.address plus offset.
+@@ -790,6 +824,10 @@ struct value
+   /* The tag value, if tagged.  */
+   bool m_tag;
+ 
++  /* See set_component_tags.  */
++  std::vector<bool> m_component_tags;
++  int m_component_size = 0;
++
+   /* Actual contents of the value.  Target byte-order.
+ 
+      May be nullptr if the value is lazy or is entirely optimized out.
 diff --git a/include/objalloc.h b/include/objalloc.h
 index 5e73014750..3f3dd90d9e 100644
 --- a/include/objalloc.h

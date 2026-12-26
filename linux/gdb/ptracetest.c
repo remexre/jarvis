@@ -181,6 +181,12 @@ int main(void) {
   ok(ptrace(PTRACE_POKECAP, pid, (void *)(uintptr_t)near, &c) == 0 &&
          ptrace(PTRACE_PEEKCAP, pid, (void *)(uintptr_t)near, &c) == 0 && c.tag && c.val == sp,
      "POKECAP puts a capability into memory");
+  c = (struct user_cap){sp, 0};
+  ptrace(PTRACE_POKECAP, pid, (void *)(uintptr_t)near, &c);
+  c = (struct user_cap){sp, 1};
+  ptrace(PTRACE_POKECAP, pid, (void *)(uintptr_t)near, &c);
+  ptrace(PTRACE_PEEKCAP, pid, (void *)(uintptr_t)near, &c);
+  ok(c.tag && c.val == sp, "also over the same bits without a tag");
   c = (struct user_cap){0};
   ptrace(PTRACE_POKECAP, pid, (void *)(uintptr_t)near, &c);
 

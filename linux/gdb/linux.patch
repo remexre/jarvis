@@ -7,7 +7,7 @@ diff --git a/arch/riscv/kernel/ptrace.c b/arch/riscv/kernel/ptrace.c
 index 638c2b524..769f828a7 100644
 --- a/arch/riscv/kernel/ptrace.c
 +++ b/arch/riscv/kernel/ptrace.c
-@@ -62,6 +62,33 @@ static int riscv_gpr_get(struct task_struct *target,
+@@ -62,6 +62,34 @@ static int riscv_gpr_get(struct task_struct *target,
  	return ret;
  }
  
@@ -28,7 +28,8 @@ index 638c2b524..769f828a7 100644
 +	val = cheri_tag_clear(val);
 +	if (!tag)
 +		return val;
-+	if (cheri_is_equal_exact(cheri_tag_clear(old), val))
++	if (cheri_tag_get(old) &&
++	    cheri_is_equal_exact(cheri_tag_clear(old), val))
 +		return old;
 +	ret = (uintcap_t)cheri_cap_build(old, val);
 +	if (!cheri_tag_get(ret) && child->mm &&
@@ -41,7 +42,7 @@ index 638c2b524..769f828a7 100644
  static int riscv_gpr_set(struct task_struct *target,
  			 const struct user_regset *regset,
  			 unsigned int pos, unsigned int count,
-@@ -97,25 +124,7 @@ static int riscv_gpr_set(struct task_struct *target,
+@@ -97,25 +125,7 @@ static int riscv_gpr_set(struct task_struct *target,
  		elf_greg_t old = ptregs[i];
  		char tag = tags[i / 8] & (1U << (i % 8));
  
@@ -68,7 +69,7 @@ index 638c2b524..769f828a7 100644
  #endif
  		ptregs[i] = val;
  	}
-@@ -629,12 +638,37 @@ static int ptrace_peekcap(struct task_struct *child,
+@@ -629,12 +639,37 @@ static int ptrace_peekcap(struct task_struct *child,
  
  	return 0;
  }
@@ -106,7 +107,7 @@ index 638c2b524..769f828a7 100644
  #endif
  
  long arch_ptrace(struct task_struct *child, long request,
-@@ -647,6 +681,7 @@ long arch_ptrace(struct task_struct *child, long request,
+@@ -647,6 +682,7 @@ long arch_ptrace(struct task_struct *child, long request,
  		ret = ptrace_peekcap(child, __c_ua(addr), (void __user *)data);
  		break;
  	case PTRACE_POKECAP:
