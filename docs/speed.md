@@ -7,7 +7,7 @@ the hart ran blocks (December 26, 2026):
 | | native | | Node 22 | | Firefox 162 | |
 |---|---|---|---|---|---|---|
 | | before | after | before | after | before | after |
-| `cc -O2` of a hello.c, and running it | 1.75 | 1.29 | 2.20 | 1.85 | 2.44 | 1.89 |
+| `cc -O2` of a hello.c, and running it | 1.84 | 1.39 | 2.20 | 1.85 | 2.44 | 1.89 |
 | `cc -O2` of 130 lines of C | 5.34 | 3.88 | 6.27 | 5.21 | 6.99 | 5.09 |
 | bash: 4,000 times around a loop | 1.66 | 1.15 | 1.92 | 1.56 | 2.16 | 1.58 |
 | bash: 60 times `/usr/bin/true` | 0.89 | 0.64 | 1.03 | 0.89 | 1.19 | 0.93 |
