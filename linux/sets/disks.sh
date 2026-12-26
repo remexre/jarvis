@@ -31,13 +31,37 @@ image() {
   rm "$tar"
 }
 
+# The manual pages of every set, with the index that `man` and `apropos` look in.
+manual() {
+  local d=$sets/manual man=$sets/manual/share/man s
+  rm -rf "$d"
+  mkdir -p "$man"
+  # Two have a page of the same name: the first of these wins, as its program does.
+  for s in accounts base tools git man util-linux iproute2 curl sqlite file; do
+    [ -d "$OUT/man/$s" ] || continue
+    cp -RPn "$OUT/man/$s/." "$man/"
+    chmod -R u+w "$man" # what Nix made is read-only
+  done
+  find "$man" -empty -delete
+  find "$man" -name '*.gz' -exec gzip -d {} +
+  "$OUT/man/makewhatis" "$man"
+}
+
 disks() {
+  local set s extra with
   mkdir -p "$OUT/disks"
-  for set in ${SETS:-base tools dev gdb}; do
+  for set in ${SETS:-base tools dev gdb man}; do
+    extra=
+    # What came later goes after what was there.
     case $set in
-      base) image base base $([ ! -d "$sets/accounts" ] || echo accounts) ;;
-      *) image "$set" "$set" ;;
+      base) extra=accounts ;;
+      tools) extra="man util-linux iproute2 curl sqlite file" ;;
+      dev) extra=sqlite-dev ;;
+      man) manual; image man manual; continue ;;
     esac
+    with=()
+    for s in $extra; do [ ! -d "$sets/$s" ] || with+=("$s"); done
+    image "$set" "$set" "${with[@]}"
   done
   node scripts/split-disks.mjs "$OUT/disks"
 }

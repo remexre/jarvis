@@ -1,0 +1,40 @@
+ss keeps pointers to the names of Unix sockets here, which have to be aligned.
+--- a/include/utils.h
++++ b/include/utils.h
+@@ -71,7 +71,7 @@
+ 	__s16 bitlen;
+ 	/* These next two fields match rtvia */
+ 	__u16 family;
+-	__u32 data[64];
++	__u32 data[64] __attribute__((aligned(sizeof(void *))));
+ } inet_prefix;
+ 
+ enum {
+
+The other two are mistakes that show on any machine, or would: here they fault.
+
+genl writes a pointer past the end of this. The one for groups, further down, is right.
+--- a/genl/ctrl.c
++++ b/genl/ctrl.c
+@@ -80,7 +80,7 @@
+ static void
+ print_ctrl_ops(const struct rtattr *attr)
+ {
+-	struct rtattr *tb2[GENL_MAX_FAM_OPS];
++	struct rtattr *tb2[GENL_MAX_FAM_OPS + 1];
+ 	unsigned int i;
+ 
+ 	parse_rtattr_nested(tb2, GENL_MAX_FAM_OPS, attr);
+
+`ip addr show type dummy` looks at what is before the word, if it is shorter than "_slave".
+--- a/ip/ipaddress.c
++++ b/ip/ipaddress.c
+@@ -2238,7 +2238,7 @@
+ 
+ 			NEXT_ARG();
+ 			soff = strlen(*argv) - strlen("_slave");
+-			if (!strcmp(*argv + soff, "_slave")) {
++			if (soff >= 0 && !strcmp(*argv + soff, "_slave")) {
+ 				(*argv)[soff] = '\0';
+ 				filter.slave_kind = *argv;
+ 			} else {

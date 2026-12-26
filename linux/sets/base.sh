@@ -37,5 +37,9 @@ base() {
       tar -C "$sets/base" -xf -
   done
   rm -rf "$sets/base"/{share,libexec/awk,etc} "$sets/base"/bin/{bashbug,gawk-*,gawkbug,updatedb}
+  pages base "$work"/{bash,coreutils,findutils,diffutils,patch,sed,grep,less}/root/usr/share/man
+  rm "$OUT"/man/base/man1/{bashbug,updatedb}.1
+  cp "$src/gawk/doc/gawk.1" "$OUT/man/base/man1/"
+  ln -s gawk.1 "$OUT/man/base/man1/awk.1"
   find "$sets/base/bin" -type f -size +64k -exec "$bin/llvm-strip" {} +
 }

@@ -1,7 +1,7 @@
 # The sets of programs on read-only disks. Each piece is a step of
 # scripts/build-sets.sh, which has the versions, the flags and the reasons.
 {
-  lib, stdenv, runCommand, fetchurl, applyPatches, bison, flex, cmake, ninja, python3,
+  lib, stdenv, runCommand, fetchurl, applyPatches, bison, flex, cmake, ninja, python3, perl, tcl, zlib, zstd,
   erofs-utils, ncurses, nodejs-slim,
   llvm, sysroot, llvm-source, gdb-source,
 }:
@@ -48,6 +48,21 @@ let
     installPhase = install;
   } // attrs);
 
+  # For steps that link with the ncurses of `base`.
+  with-ncurses = base: ''
+    mkdir $OUT/sets-build/ncurses
+    ln -s ${base}/ncurses $OUT/sets-build/ncurses/root
+  '';
+  # A few programs that go on the disk `tools` after its own.
+  small = name: files: inputs: setup: install: step name
+    ([ (../../linux/sets + "/${name}-sources.list") ] ++ files ++ gnu) { nativeBuildInputs = inputs; }
+    (link-tarballs (../../linux/sets + "/${name}-sources.list") + setup) ''
+      mkdir $out
+      cp -r $OUT/sets/${name} $out/set
+      cp -r $OUT/man/${name} $out/man
+      ${install}
+    '';
+
   # What the guest runs differs from the cross compiler by linux/sets/llvm.patch.
   guest-llvm-source = runCommand "guest-llvm-source" { } ''
     cp -r ${llvm-source} $out
@@ -81,6 +96,7 @@ rec {
     (link-tarballs ../../linux/sets/sources.list) ''
     mkdir $out
     cp -r $OUT/sets/base $out/set
+    cp -r $OUT/man/base $out/man
     cp -r $OUT/sets-build/ncurses/root $out/ncurses
   '';
   # doas and shadow, which go on the same disk.
@@ -89,6 +105,7 @@ rec {
   } (link-tarballs ../../linux/sets/accounts-sources.list) ''
     mkdir $out
     cp -r $OUT/sets/accounts $out/set
+    cp -r $OUT/man/accounts $out/man
   '';
   # vim, tmux and git.
   guest-tools = step "tools" ([
@@ -97,12 +114,23 @@ rec {
     ../../linux/sets/tmux.patch
   ] ++ gnu) { } ''
     ${link-tarballs ../../linux/sets/tools-sources.list}
-    mkdir $OUT/sets-build/ncurses
-    ln -s ${guest-base}/ncurses $OUT/sets-build/ncurses/root
+    ${with-ncurses guest-base}
   '' ''
     mkdir $out
     cp -r $OUT/sets/tools $out/set
+    cp -r $OUT/man/tools $out/man
   '';
+  # mandoc, and the pages of git and make.
+  guest-man = small "man" [ ] [ zlib zstd ] "" ''
+    cp -r $OUT/man/git $out/git
+    cp $OUT/man/makewhatis $out/
+  '';
+  guest-util-linux = small "util-linux" [ ] [ bison flex ] (with-ncurses guest-base) "";
+  guest-iproute2 = small "iproute2" [ ../../linux/sets/iproute2.patch ] [ bison flex ] "" "";
+  # Without perl it leaves out its manual, and says so in passing.
+  guest-curl = small "curl" [ ] [ perl zstd ] "" "";
+  guest-sqlite = small "sqlite" [ ] [ tcl ] (with-ncurses guest-base) "cp -r $OUT/sets/sqlite-dev $out/dev";
+  guest-file = small "file" [ ] [ ] "" "";
   # The C++ libraries, and `c++` beside the sysroot's `cc`.
   cheri-cxx = step "cxx" [ ] { LLVM_GUEST = guest-llvm-source; } "export CXX_PREFIX=$out" "true";
   # gdb that runs in the guest, and a program to try it on.
@@ -150,11 +178,24 @@ rec {
   cheri-disks = step "disks" [ ../../scripts/split-disks.mjs ] {
     nativeBuildInputs = [ erofs-utils nodejs-slim ];
   } ''
-    mkdir $OUT/sets
-    ln -s ${guest-base}/set $OUT/sets/base
-    ln -s ${guest-accounts}/set $OUT/sets/accounts
-    ln -s ${guest-tools}/set $OUT/sets/tools
-    ln -s ${guest-dev}/set $OUT/sets/dev
-    ln -s ${guest-gdb}/set $OUT/sets/gdb
+    mkdir $OUT/sets $OUT/man
+    ${lib.concatStrings (lib.mapAttrsToList (name: piece: ''
+      ln -s ${piece}/set $OUT/sets/${name}
+      [ ! -d ${piece}/man ] || ln -s ${piece}/man $OUT/man/${name}
+    '') {
+      base = guest-base;
+      accounts = guest-accounts;
+      tools = guest-tools;
+      man = guest-man;
+      util-linux = guest-util-linux;
+      iproute2 = guest-iproute2;
+      curl = guest-curl;
+      sqlite = guest-sqlite;
+      file = guest-file;
+      dev = guest-dev;
+      gdb = guest-gdb;
+    })}
+    ln -s ${guest-man}/{git,makewhatis} $OUT/man/
+    ln -s ${guest-sqlite}/dev $OUT/sets/sqlite-dev
   '' "cp -r $OUT/disks $out";
 }

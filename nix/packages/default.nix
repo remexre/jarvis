@@ -134,6 +134,7 @@ let
           ../../linux/sets/check.sh
           ../../linux/sets/toolcheck.sh
           ../../linux/sets/usercheck.sh
+          ../../linux/sets/morecheck.sh
           ../../linux/etc
           (lib.fileset.fileFilter (f: f.hasExt "js") ../../linux/js)
         ];

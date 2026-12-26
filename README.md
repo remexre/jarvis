@@ -100,7 +100,7 @@ CHERI Linux (the first build takes about an hour, most of it LLVM):
 
 ```sh
 scripts/build-cheri.sh
-SETS="base tools gdb" scripts/build-sets.sh base accounts tools cxx gdb disks  # bash, vim, git, gdb and others
+SETS="base tools man gdb" scripts/build-sets.sh base accounts tools man util-linux iproute2 curl sqlite file cxx gdb disks  # bash, vim, git, gdb and others
 target/release/jarvis-run linux --dir target/cheri
 scripts/check-linux.sh cheri
 scripts/check-sets.sh

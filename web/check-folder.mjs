@@ -90,7 +90,7 @@ try {
   ok(await sh("exec 3<>u; echo kept >&3; rm u; cat /proc/self/fd/3; exec 3>&-; ls"), "kept\nhello", "an open file outlives its name");
   ok(await sh("ln -s hello l; ln hello l; mkfifo p; ls"), "ln: l: Operation not permitted\nln: l: Operation not permitted\nmkfifo: p: Operation not permitted\nhello", "no links and pipes");
   ok(await sh("cp /bin/filetest .; ./filetest 1 10 z; rm z filetest"), "filetest: seed 1 passed", "a program runs from there");
-  ok(await sh("chmod 600 hello; stat -c %a hello; cp -p /init i; echo $?; rm i"), "755\n0", "modes and times go nowhere, without a word");
+  ok(await sh("chmod 600 hello; stat -c %a hello; cp -p hello i; echo $?; rm i"), "755\n0", "modes and times go nowhere, without a word");
   ok(await sh("echo 1 >old; sleep 1; echo 2 >new; [ new -nt old ] && echo newer; sleep 2; [ new -nt old ] && echo newer; rm new old"), "newer\nnewer", "but the order of changes holds, saved or not");
   const t0 = performance.now();
   ok(await sh("mkdir many; i=0; while [ $i -lt 100 ]; do echo $i >many/$i; i=$((i + 1)); done; ls many | wc -l; cat many/99"), "100\n99", "100 files");

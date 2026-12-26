@@ -6,10 +6,11 @@ from read-only disks, whose contents are fetched as they are read:
 - **base**: bash, which is then the shell, GNU coreutils, findutils, diffutils, grep,
   sed, gawk, make, patch and less
 - also on **base**: doas and shadow, for [accounts](users.md)
-- **tools**: vim, tmux and git
+- **tools**: vim, tmux and git, and then util-linux, iproute2, curl, SQLite, `file` and `man`
 - **dev**: clang, lld and LLVM's `ar`, `nm`, `objdump` and so on, with the headers and
-  static libraries of musl, libc++ and ncurses
+  static libraries of musl, libc++, ncurses and SQLite
 - **gdb**: gdb, and a program to try it on ([debugging.md](debugging.md))
+- **man**: the manual pages of all these, but not of clang and gdb
 
 All of it is purecap, the compiler included, and so is what the compiler makes.
 
@@ -33,6 +34,37 @@ Vim is the full kind ("huge"), with its help, syntax files and English spelling,
 is vim. Nothing is configured, so git asks who you are before the first commit: `git config
 --global user.name` and `user.email`. That goes to `~/.gitconfig`, so in the page it is
 kept, as `/home` is.
+
+### The smaller programs
+
+- **util-linux** 2.41.3: `mount`, `lsblk`, `findmnt`, `script`, `flock`, `unshare`, `column`,
+  `cal` and a hundred others. `su`, `login`, `chsh` and so on are shadow's. Where BusyBox has a
+  program of the same name, such as `mount` or `dmesg`, this one is found first. Many are for
+  hardware that is not here. What needs root wants `doas`; `mount` is not set-user-id.
+- **iproute2** 6.19.0: `ip`, `ss`, `tc`, `bridge` and others, without `devlink`, `rdma` and the
+  like, which are for network cards. They work, but there is little to see: the kernel has the
+  loopback device and Unix sockets, and no TCP/IP, so not even 127.0.0.1. `tc` shows nothing,
+  and `ss` says `Invalid argument` before it finds the Unix sockets another way.
+  With `CONFIG_INET=y`, `CONFIG_INET_DIAG=y` and `CONFIG_UNIX_DIAG=y` in
+  `linux/cheri/jarvis-cheri.config`, programs can talk over 127.0.0.1, still without any
+  network. That was tried, with `curl`, TLS and `ss`, and makes the kernel 0.3 MB larger to
+  fetch, of 2.1 MB. It is not turned on.
+- **curl** 8.18.0, with TLS by [Mbed TLS][mbedtls] 3.6.5, the smallest of the usual libraries, and
+  Mozilla's certificates in `/usr/share/ssl/cert.pem`, 0.2 MB. Without a network it reads `file://`, and
+  talks to Unix sockets (`--unix-socket`).
+- **SQLite** 3.46.1: the shell `sqlite3`, with everything that is optional but ICU, and
+  `sqlite3.h` and `libsqlite3.a` for your own programs (`cc x.c -lsqlite3`). **Not with a
+  write-ahead log** where files are from outside, which is `/home` in the page and directories
+  of the host: that wants shared writable mappings, so after `pragma journal_mode=wal` all
+  that a database says is `disk I/O error`. Nothing is lost: `sqlite3 FILE "pragma
+  locking_mode=exclusive" "pragma journal_mode=delete"` turns it off again.
+- **file** 5.46.
+- **man** is [mandoc][mandoc] 1.14.6, which is one program for `man`, `apropos` and `whatis`,
+  needs no groff, and shows pages with `less`. Its index is made when the disk is. For one's own
+  pages, `man ./page.1`, or a directory in `MANPATH`.
+
+[mbedtls]: https://www.trustedfirmware.org/projects/mbed-tls/
+[mandoc]: https://mandoc.bsd.lv
 
 ### How long it takes
 
@@ -78,7 +110,8 @@ the pieces are packed already. There can be eight.
 The device is virtio-blk, read-only, `crates/core/src/disk.rs`. The host answers a
 request when it can, and the guest runs on meanwhile.
 
-The tools are 40 MB, or 14 MB packed. What the page fetches when they are first used, with
+The tools are 87 MB, or 33 MB packed, of which util-linux is 25 and 13. The manual pages are
+7 MB, or 2 MB packed. What the page fetches when they are first used, with
 some of what they need from `base`, and how long the guest takes, once it has that:
 
 | | Fetched | Native | Firefox 162 |
@@ -90,16 +123,28 @@ some of what they need from `base`, and how long the guest takes, once it has th
 | `git commit` of them | | 0.1 s | 0.5 s |
 | the same in a directory of the host | | 0.6 s | 2.1 s |
 
+And of the smaller ones, for the first of these:
+
+| | Fetched |
+|---|---|
+| `man ls`; after that, another page adds at most 0.6 MB | 2.3 MB |
+| `apropos WORD` | 0.3 MB |
+| `file FILE`, nearly all of it the list of what it knows | 3.9 MB |
+| `curl` | 1.5 MB |
+| `sqlite3` | 1.9 MB |
+| `ip`, `lsblk`, `mount`: most of these come with their neighbors | 1.0 to 1.6 MB |
+
 ## Building them
 
 ```sh
 scripts/build-cheri.sh            # the cross compiler, the kernel and the sysroot
-scripts/build-sets.sh             # all steps; or name some: base accounts tools cxx gdb compiler dev disks
+scripts/build-sets.sh             # all steps; or name some: base, tools, man, util-linux ...
 scripts/check-sets.sh             # tests them natively; or: node, firefox
 ```
 
-With Nix: `guest-base`, `guest-accounts`, `guest-tools`, `guest-gdb`, `guest-llvm`, `guest-dev`, `cheri-cxx` and `cheri-disks`, all in
-`cheri-images`.
+With Nix: `guest-base`, `guest-accounts`, `guest-tools`, `guest-man`, `guest-util-linux`,
+`guest-iproute2`, `guest-curl`, `guest-sqlite`, `guest-file`, `guest-gdb`, `guest-llvm`,
+`guest-dev`, `cheri-cxx` and `cheri-disks`, all in `cheri-images`.
 
 The guest's clang is as much work to build as the one that builds it.
 
@@ -141,6 +186,10 @@ The guest's clang is as much work to build as the one that builds it.
   end if a millisecond passed on the way to it, which takes one fetch from a disk here.
 - **The console is open for reading and writing** as every program's standard input, since
   tmux writes to it.
+- **iproute2** stepped outside of its arrays in two places, which goes unnoticed elsewhere:
+  `genl ctrl list` wrote a pointer past the end of one, and `ip addr show type dummy` read what
+  is before a word shorter than `_slave`. And `ss` kept a pointer among numbers, where it lost
+  its tag (`linux/sets/iproute2.patch`).
 - **gawk's persistent memory** is off. It needs 64-bit pointers.
 - **The device tree has an `rng-seed`.** Nothing in the machine is unpredictable, so
   `getrandom()` waited forever, and `sort -R` with it. Runs with `--counted` have a
@@ -148,8 +197,8 @@ The guest's clang is as much work to build as the one that builds it.
 
 ## Not there
 
-- No manual pages, translations or time zones. The clock is in UTC.
-- No network, so git only knows repositories in this machine. `git clone`, `fetch` and `push`
+- No translations or time zones, and no manual pages for C (sections 2 and 3), clang or gdb. The clock is in UTC.
+- No network, so `curl` cannot fetch anything, and git only knows repositories in this machine. `git clone`, `fetch` and `push`
   work between directories. The programs of git that need Perl are left out (`send-email`,
   `svn` and so on), and so are the example hooks that it copies to each new repository.
 - No Python, Lua or others in vim, and no clipboard but the terminal's.

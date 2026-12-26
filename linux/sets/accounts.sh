@@ -28,6 +28,9 @@ accounts() {
   done
   # coreutils has groups, and there is nobody to log out.
   rm -f "$d"/bin/groups "$d"/sbin/logoutd
+  # The pages are in shadow's source, and its configure would make them again.
+  pages accounts "$work/opendoas/root/usr/share/man" "$src/shadow/man"
+  rm "$OUT"/man/accounts/man[158]/{getsubids,newgidmap,newuidmap,limits,login.access,porttime,suauth,subgid,subuid,lastlog,logoutd,sulogin}.*
   "$bin/llvm-strip" "$d"/bin/doas
   find "$d" -type f -size +16k -exec "$bin/llvm-strip" {} +
 }

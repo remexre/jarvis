@@ -3,12 +3,6 @@
 
 . linux/sets/gnu.sh
 
-build_zlib() {
-  quiet zlib env -C "$work/zlib" CHOST="$triple" CC="$sys/cc" AR="$bin/llvm-ar" \
-    RANLIB="$bin/llvm-ranlib" CFLAGS=-O2 ./configure --static --prefix=/usr
-  quiet zlib make -C "$work/zlib" -j"$jobs" DESTDIR="$work/zlib/root" install
-}
-
 build_vim() {
   # What configure would find out by running programs.
   local known=(vim_cv_toupper_broken=no vim_cv_terminfo=yes vim_cv_tgetent=zero vim_cv_getcwd_broken=no
@@ -66,5 +60,8 @@ tools() {
     libexec/git-core/{scalar,git-shell,git-daemon,git-http-backend,git-imap-send} \
     libexec/git-core/git-{archimport,cvsexportcommit,cvsimport,cvsserver,instaweb,p4,send-email,svn,web--browse} \
     share/git-core/templates/hooks/*.sample)
+  pages tools "$work"/{vim,tmux}/root/usr/share/man
+  ln -s vim.1 "$OUT/man/tools/man1/vi.1"
+  rm "$OUT/man/tools/man1/evim.1"
   "$bin/llvm-strip" "$d"/bin/{vim,xxd,tmux,git} "$d/libexec/git-core/git-sh-i18n--envsubst"
 }

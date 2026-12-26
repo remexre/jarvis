@@ -30,6 +30,9 @@ pkgs.mkShell {
     # scripts/build-sets.sh
     erofs-utils
     ncurses
+    tcl
+    zlib
+    zstd
 
     # scripts/build-terminal.sh
     esbuild

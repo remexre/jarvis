@@ -1,6 +1,7 @@
 file /bin/setcheck linux/sets/check.sh 0755 0 0
 file /bin/toolcheck linux/sets/toolcheck.sh 0755 0 0
 file /bin/usercheck linux/sets/usercheck.sh 0755 0 0
+file /bin/morecheck linux/sets/morecheck.sh 0755 0 0
 dir /etc 0755 0 0
 file /etc/passwd linux/etc/passwd 0644 0 0
 file /etc/group linux/etc/group 0644 0 0

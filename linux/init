@@ -99,15 +99,16 @@ fi
 cd
 echo "$(uname -srm), up $(cut -d' ' -f1 /proc/uptime)s"
 # The console that the kernel was told to use: ttyS0, or hvc0 in the page.
-# setsid gives the shell a controlling terminal, so ^C works. Leaving the shell
-# powers off. tmux writes to its standard input, as one may on a terminal, hence the <>.
+# setsid gives the shell a controlling terminal, so ^C works. BusyBox's, since the other is on
+# a disk that need not be fetched for this. Leaving the shell powers off. tmux writes to its
+# standard input, as one may on a terminal, hence the <>.
 tty=$(cat /sys/class/tty/console/active)
 if [ $who = user ]; then
-  setsid -c login -p -f user <>"/dev/$tty" >&0 2>&1
+  /bin/setsid -c login -p -f user <>"/dev/$tty" >&0 2>&1
 else
   # bash if a disk has it, and otherwise BusyBox's shell.
   if [ -x /usr/bin/bash ]; then SHELL=/usr/bin/bash; else SHELL=/bin/sh; fi
   export SHELL PS1='\w \$ '
-  setsid -c $SHELL -i <>"/dev/$tty" >&0 2>&1
+  /bin/setsid -c $SHELL -i <>"/dev/$tty" >&0 2>&1
 fi
 poweroff -f
