@@ -96,19 +96,22 @@ if [ -x /usr/bin/login ] && [ -x /usr/bin/doas ]; then
       sed -i s,:/home/user:,:/tmp:, /etc/passwd # a directory of the host that is read-only
   fi
 fi
-# Disks, with commas between them, on which one program takes up more than half, and which has
-# run in this browser before. When it starts, all of it gets read. So that happens now, while
-# the shell waits for someone, if there is room for it: docs/speed.md
+# Disks, with commas between them, that this browser has used before. One may have a big program
+# and a list of the parts of it that it always reads: file, first block and how many, of 64 KiB.
+# That happens now, while the shell waits for someone, if there is room for it: docs/speed.md
 if [ -n "$ahead" ]; then
   (
     PATH=/bin
     sleep 2
     for disk in /sys/block/vd*; do
-      set=$(cat "$disk/serial") half=$(($(cat "$disk/size") * 256))
+      set=$(cat "$disk/serial") list=/run/sets/$set/share/ahead
       case ,$ahead, in *,$set,*) ;; *) continue ;; esac
-      [ "$(awk '/^MemAvailable/ { print $2 }' /proc/meminfo)" -gt $((half / 512)) ] || continue
-      ls -ln "/run/sets/$set/bin" | awk -v half=$half '/^-/ && $5 > half { print $NF }' |
-        while read -r f; do nice -n 19 cat "/run/sets/$set/bin/$f" >/dev/null; done
+      [ -f "$list" ] || continue
+      awk '/^MemAvailable/ { room = $2 } NF == 3 && $3 !~ /k/ { need += 64 * $3 } END { exit !(room > 2 * need) }' \
+        /proc/meminfo "$list" || continue
+      while read -r f from n; do
+        nice -n 19 dd if="/run/sets/$set/$f" bs=64k skip="$from" count="$n" of=/dev/null 2>/dev/null
+      done <"$list"
     done
   ) &
 fi

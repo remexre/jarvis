@@ -36,10 +36,10 @@ export async function boot({ images = "images", terminal, onConsole, disks, args
     bytes("profile").catch(() => undefined),
     disks ?? splitDisks(new URL("disks", base).href),
   ]);
-  // What the middle of a disk is part of has run before if that is here already. If it is
-  // the biggest part of the disk, the guest reads all of it early: linux/init.
-  const middle = (d) => d.cached?.(Math.floor(d.size / 2), 1).then(() => d.name, () => undefined);
-  const used = ahead ? (await Promise.all(found.map(middle))).filter(Boolean) : [];
+  // Has this browser used a disk before, beyond what listing it reads? A quarter into the one
+  // with clang is what clang always reads. The guest reads the rest of that early: linux/init.
+  const quarter = (d) => d.cached?.(Math.floor(d.size / 4), 1).then(() => d.name, () => undefined);
+  const used = ahead ? (await Promise.all(found.map(quarter))).filter(Boolean) : [];
   const machine = new Machine({
     ...(terminal?.size && { size: terminal.size }),
     ...rest,

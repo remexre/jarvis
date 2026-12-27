@@ -112,8 +112,9 @@ const parts = {
     ok([first.fetched, first.functions < 1000, first.args], [0, true, undefined], `at first there is little to compile ahead (${first.functions} functions), and nothing is fetched for it`);
     ok(await cc(), "7", "the compiler works");
     const second = await visit();
-    ok([second.fetched, second.functions > 2000, second.args], [0, true, "ahead=dev"], `then the compiler is (${second.functions} functions), and nothing is fetched either`);
-    ok(Number(await sh("awk '/^Cached/ { print $2 }' /proc/meminfo")) > 90_000, true, "the guest has read it");
+    ok([second.fetched, second.functions > 2000, /[=,]dev\b/.test(second.args)], [0, true, true], `then the compiler is (${second.functions} functions), and nothing is fetched either`);
+    const cached = Number(await sh("awk '/^Cached/ { print $2 }' /proc/meminfo"));
+    ok(cached > 40_000, true, `the guest has read it (${cached} kB)`);
     ok(await cc(), "7", "it works");
     await b.open(`${s.url}?log&ahead=none`);
     await prompt();

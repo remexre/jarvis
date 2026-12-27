@@ -171,7 +171,7 @@ of three runs in Firefox 162 and one in Chromium 159:
 | `cc -O2` of a hello.c, and running it | 3.1 | 1.2 | 0.9 | 4.3 | 1.0 | 0.6 |
 | `cc -O2` of 130 lines of C | 7.4 | 4.2 | 3.9 | | | |
 
-- **Only what has been used.** It takes 30 MB of downloads, half a gigabyte of memory and 12 s
+- **Only what has been used.** It takes half a gigabyte of memory and 12 s
   of processor time, which is a lot for someone who never compiles anything. So the page asks the browser's cache for
   the pieces of the disks, and never the network. Whoever has not run a program
   in this browser, or since its cache was emptied, does without, and their first `cc` is as slow as before.
@@ -181,9 +181,10 @@ of three runs in Firefox 162 and one in Chromium 159:
   (`web/machine.mjs`, `crates/core/src/jit/ahead.rs`). A key that is pressed meanwhile shows after 5 to
   14 ms, where it is 4 to 8 ms otherwise. Clang's 3,800 functions take 12 s in Firefox and 24 s in Chromium. Whenever the guest
   does something, this waits.
-- **Reading.** If the browser has the middle of a disk, the kernel gets `ahead=NAME`, and `/init`
-  reads the program there that takes up more than half of the disk, which is clang, two
-  seconds after the shell starts and with the lowest priority. It stays in the guest's page
+- **Reading.** If the browser has what is a quarter into a disk, the kernel gets `ahead=NAME`. If
+  that disk has a list `share/ahead`, `/init` reads the parts of files on it two
+  seconds after the shell starts and with the lowest priority. `dev` lists the parts of
+  clang that every compile needs, 32 MB of its 98 (`linux/sets/dev.sh`). It stays in the guest's page
   cache, which gives way to anything that needs the memory.
 - **Memory.** Firefox takes 1.1 GB in place of 0.6 GB once all of that is done. After a `cc`, it is
   the same 1.1 GB either way.
@@ -203,5 +204,85 @@ An experiment, not in the code: the same functions of clang, all compiled well b
 browser (Node), with the capability checks left out. A C file took 1.5 s in place of 2.0 s, and 5.5 to
 6 s in the interpreter. So the checks are a quarter of that time, and about two fifths of what the
 compiled code itself takes. Looking up the page of an address is about 5%.
+
+## Starting programs
+
+A small program is mostly start and end: what the kernel does for `fork`, `execve` and `exit`,
+and what clang does before it has read a line. In instructions, which come out the same on every
+run (`crates/run/examples/profile`), with everything in memory already:
+
+| | before | now, clang as before | with a profile too |
+|---|---|---|---|
+| bash: 10 times `/usr/bin/true` | 11.1 M | 7.1 M | |
+| `cc --version` | 18.6 M | 7.6 M | 6.0 M |
+| `cc -O2 -c` of one line | 66.6 M | 34.9 M | 32.5 M |
+| `cc` of an object file: linking | 55.3 M | 24.3 M | 21.7 M |
+| `cc -O2` of a hello.c | 127.1 M | 61.4 M | 56.0 M |
+
+And in seconds, in Firefox 162, when it is not the first time unless it says so:
+
+| | before | now |
+|---|---|---|
+| `cc -O2` of a hello.c, and running it | 0.49 | 0.30 |
+| the same as the first thing on a page | 2.08 | 1.30 |
+| `cc -O2 -c` of one line | 0.22 | 0.14 |
+| `cc -O2 -c` of 130 lines | 2.46 | 2.20 |
+| `make` of 20 small files | 8.2 | 6.3 |
+| `c++ -O2` of a small file with `<iostream>`, `<vector>` and `<string>` | 24.3 | 23.0 |
+| bash: 60 times `/usr/bin/true` | 0.33 | 0.28 |
+| bash: 20 times `echo`, `sed` and `wc` in a pipe, and `basename` | 0.49 | 0.46 |
+
+"Before" is a mean of three runs, "now" of two. The first big file on a page takes 0.2 s
+longer, 3.5 s, probably because the hello.c before it no longer reads the parts of clang that only the big one needs. If the page
+[knows clang](#before-anything-runs) and has been idle, the first hello.c takes 0.57 s where it was 0.77, and the
+130 lines as long as before, 2.8 s.
+
+- **Capabilities in the data.** A file has no tags, so a purecap program comes with a list,
+  `__cap_relocs`, of the capabilities in its data, and made all of them whenever it started.
+  Clang has 267,000. That wrote to nearly every page of its data, each of which became a copy
+  of its own, about 1,000. Such a program is always at the same address, so they come out the
+  same every time. For programs on the read-only disks, the kernel now makes them once,
+  from the same two capabilities that the program gets, and keeps the pages
+  (`fs/cheri_relocated.c` in `linux/cheri/exec.patch`). Each process maps them privately and
+  only copies what it changes. `AT_FLAGS` tells musl that it has nothing to do. When memory
+  runs out, those of programs that nobody runs go first. A program from anywhere else does it
+  itself, as before. `linux/cheri/starttest.c` makes each capability again and compares all of its bits.
+- **Pages of code.** Mapping 16 pages takes Linux much less time if they are one piece of
+  memory, a large folio. It has those only where it has huge pages, and for rv32 it had neither. The patch
+  allows both, and the configuration leaves huge pages themselves off.
+- **Page tables.** One has 1,024 entries on rv32, and few are in use. `fork` and `exit` skip
+  the empty ones eight at a time.
+- **Copying.** musl's `memcpy` went byte by byte if the two sides were not equally
+  aligned, and `memcmp` always. Now both go by words, but never read past what they were
+  given, since the bounds may be exact.
+- **Clang** (`linux/sets/llvm.patch`): it turned off 200 processor features that were not
+  on, by going through a table of all of them for each. It put thousands of `__builtin_rvv_` names
+  into a table for each file, which now happens when one comes up. Its hash of short strings multiplied 64-bit
+  numbers. To run itself, as the compiler proper or as the linker, it started its own file again. Now it
+  forks and calls that. And the linker read the size of each file in an archive three times.
+
+What did not help: mapping 32 or 64 pages for each fault in place of 16.
+
+### Clang with a profile
+
+The guest's clang is compiled with a profile of itself (`linux/sets/llvm.prof.xz`), so
+that its code is inlined, laid out and optimized for what it mostly does. The usual ways to make one
+don't work here: the cross compiler crashes when it is to put counters into a purecap program.
+But the emulator can count every instruction, without any change to the program. Clang
+then only has to say where its blocks went, with `-fpseudo-probe-for-profiling`, and
+`crates/run/examples/profile/probes.rs` makes a profile out of the two that `-fprofile-sample-use` takes.
+
+The same runs, with the clang that comes out of this, say which functions get called at all
+(`linux/sets/llvm.order.xz`), about a quarter of them. The linker puts those first: what every use
+of clang needs, then what compiling one line adds, then linking, and so on. So an empty file
+takes 190 page faults for code where it took 433, and the first hello.c in a new browser downloads 21 MB of the disks where it was 39.
+
+`scripts/build-pgo.sh prof` and then `order`, or `nix build .#guest-llvm-prof` and `.#guest-llvm-order`, do
+all of it, on the programs in `linux/sets/pgo/` and some of musl. That takes two clang builds and ten
+minutes. The results are in the repository, so that a normal build compiles clang once, as before. It should be made again after a change to LLVM's version. If
+it isn't, clang ignores what it says about functions that are not the same any more.
+
+Natively, that profile makes clang 7 to 8% faster at 130 lines of C, `make` of 20 files and C++.
+With it the disk `dev` is 131 MB in place of 126, and all disks together are 94 MB to download in place of 91.
 
 `docs/sail-check.md` says how all this was checked.
