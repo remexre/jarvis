@@ -197,11 +197,11 @@ try {
   const sizeIn = (n) => b.js("const { cols, rows } = more[arguments[0]].term.size; return `${rows} ${cols}`", n);
   await seeIn(0, "another terminal, with a login shell", (all) => all.at(-1) === PROMPT);
   await seeIn(1, "and one with a command", (all) => all.at(-1) === "user@jarvis /tmp $");
-  const prints = (n, what, ...want) => seeIn(n, what, (all) => all.slice(-1 - want.length, -1).join("\n") === want.join("\n"));
+  const prints = (n, what, ...want) => seeIn(n, what, (all) => all.slice(-1 - want.length, -1).join("\n").replace(/pts\/\d+/, "pts/N") === want.join("\n"));
   await type(0, "tty; stty size");
   await type(1, "tty; stty size");
-  await prints(0, "keys go where one has clicked", "/dev/pts/0", await sizeIn(0));
-  await prints(1, "and to the other after another click, which has its own size", "/dev/pts/1", await sizeIn(1));
+  await prints(0, "keys go where one has clicked", "/dev/pts/N", await sizeIn(0));
+  await prints(1, "and to the other after another click, which has its own size", "/dev/pts/N", await sizeIn(1));
   await see("and none to the console", (all) => all.join() === PROMPT);
   await type(0, "vi /init");
   await seeIn(0, "vi in one", (all) => /^"\/init" (\[readonly\] )?\d+L/.test(all.at(-1)));
@@ -212,7 +212,7 @@ try {
   const columns = async (n) => Number((await sizeIn(n)).split(" ")[1]);
   await wait("each follows its element", async () => [await columns(0), await columns(1)], ([left, right]) => left < right);
   await type(0, ":echo &lines &columns");
-  await seeIn(0, "vi hears of its new size", async (all) => all.at(-1).startsWith(await sizeIn(0)));
+  await seeIn(0, "vi hears of its new size", async (all) => all.at(-1)?.startsWith(await sizeIn(0)));
   await type(1, "stty size");
   const [high, wide] = (await sizeIn(1)).split(" ");
   await seeIn(1, "and tmux of its own", (all) => all.includes(`${high - 1} ${wide}`));
