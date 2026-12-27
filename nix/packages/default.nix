@@ -87,6 +87,7 @@ let
         ../../linux/js/hvc.patch
         ../../linux/files/linux.patch
         ../../linux/gdb/linux.patch
+        ../../linux/cheri/exec.patch
       ];
       configs = [
         ../../linux/jarvis.config

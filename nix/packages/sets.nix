@@ -140,6 +140,7 @@ rec {
     ../../linux/gdb/check.sh
     ../../linux/gdb/list.c
     ../../linux/gdb/ptracetest.c
+    ../../linux/cheri/starttest.c
   ] ++ gnu) {
     GDB_SOURCE = applyPatches {
       name = "guest-gdb-source";

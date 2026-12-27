@@ -187,7 +187,7 @@ was refused, not why.
   capability, so an SBI call would have destroyed the kernel's registers. A
   wrapper around its trap handler saves them whole and puts them back.
 - **musl.** `setjmp`, `clone`, signals, TLS, start-up and system calls for
-  riscv32; and `memcpy` and `memmove` that keep tags. `free()` of more than 128 MB
+  riscv32; and `memcpy` and `memmove` that keep tags, and go by words, as `memcmp` does. `free()` of more than 128 MB
   crashed: the alignment that its bounds need did not fit a 16-bit field. Since then programs
   have an allocator of our own ([malloc.md](malloc.md)), and that fix is for musl's.
 - **Compiler.** Pointer differences wider than an address, 128-bit shifts through
@@ -199,6 +199,7 @@ The kernel also has `linux/js/linux.patch`, a driver for
 [JavaScript processes](js-processes.md). It does nothing in the runs below, which
 have no host for them. `linux/js/hvc.patch` makes the console that the page's
 [terminal](terminal.md) uses cheaper; the runs below use the serial port.
+`linux/cheri/exec.patch` is there to [start programs faster](speed.md#starting-programs).
 
 ## Results, 2026-12-25
 
@@ -209,7 +210,7 @@ Steps, clocks and the machine are as in [linux.md](linux.md).
 | Boot to a shell and power off, `--counted` | 49,091,322 steps, 1.1 s | the same steps, 1.2 s |
 | `scripts/check-linux.sh cheri` | 1,326,397,491 steps, 23 s | the same steps, 28 s |
 
-The second runs `linux/cheri/abitest.c` (72 checks), what `linux/selftest.c` has
+The second runs `linux/cheri/abitest.c` (75 checks), what `linux/selftest.c` has
 that applies here (13), and the BusyBox commands of `linux/check.txt`. All pass,
 native and wasm print the same bytes, and they end with the same RAM hash. The
 sums and hashes are those the stock kernel gives.

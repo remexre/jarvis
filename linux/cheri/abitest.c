@@ -347,6 +347,40 @@ static void threads(void) {
   check(execve("/proc/self/exe", bad, 0) == -1 && errno == EFAULT, "execve() checks the pointers in argv");
 }
 
+// memcpy(), memmove() and memcmp() go by words where they can. With bounds around just what
+// they are to touch, an access to anything else faults.
+static void copies(void) {
+  static unsigned char from[256], to[256], want[256];
+  void *(*volatile copy)(void *, const void *, size_t) = memcpy;
+  void *(*volatile move)(void *, const void *, size_t) = memmove;
+  int (*volatile compare)(const void *, const void *, size_t) = memcmp;
+  int bad[3] = {0};
+  for (int i = 0; i < 256; i++) from[i] = i * 7 + (i >> 5);
+  for (int a = 0; a < 8; a++) for (int b = 0; b < 8; b++) for (int n = 0; n < 90; n++) {
+    const unsigned char *s = __builtin_cheri_bounds_set_exact(from + 64 + a, n);
+    unsigned char *d = __builtin_cheri_bounds_set_exact(to + 64 + b, n);
+    memset(to, 0xee, 256);
+    memset(want, 0xee, 256);
+    for (int i = 0; i < n; i++) want[64 + b + i] = from[64 + a + i];
+    bad[0] += copy(d, s, n) != d;
+    for (int i = 0; i < 256; i++) bad[0] += to[i] != want[i];
+    bad[1] += compare(s, d, n) != 0;
+    for (int i = n % 5; i < n; i += 5) {
+      d[i]++;
+      bad[1] += (compare(s, d, n) < 0) != (s[i] < d[i]) || !compare(s, d, n) || compare(s, d, i);
+      d[i]--;
+    }
+    // Over itself, in both directions.
+    for (int i = 0; i < 256; i++) to[i] = want[i] = from[i];
+    for (int i = 0; i < n; i++) want[64 + 4 * b + i] = from[64 + 3 * a + i];
+    move(to + 64 + 4 * b, to + 64 + 3 * a, n);
+    for (int i = 0; i < 256; i++) bad[2] += to[i] != want[i];
+  }
+  check(!bad[0], "memcpy() of any alignment and length");
+  check(!bad[1], "memcmp() of any alignment and length");
+  check(!bad[2], "memmove() of any alignment and length");
+}
+
 int main(int argc, char **argv, char **envp) {
   if (argc == 3) return printf("%s %s\n", argv[2], getenv("K")) < 0;
   setvbuf(stdout, 0, _IOLBF, 0);
@@ -357,6 +391,7 @@ int main(int argc, char **argv, char **envp) {
   signals();
   wide();
   threads();
+  copies();
   printf("abitest: %d failed\n", failures);
   return failures != 0;
 }

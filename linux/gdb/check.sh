@@ -77,6 +77,23 @@ o=$(gdb -q -nx -batch -p $pid -ex bt -ex 'info registers csp' -ex detach 2>&1)
 ok "$(line "$o" 'csp ')" 'csp *0x* \[V:*' "attach"
 ok "$(kill -0 $pid && echo alive)" alive "detach"
 kill $pid
+
+# What the data of programs starts out with, where the kernel does it and where not.
+if [ -e /run/usr/new/bin/starttest ]; then
+  echo "starttest has been changed by an earlier run, so it is not tried again"
+else
+  t=$(mktemp -d)
+  cp "$(command -v starttest)" "$t/"
+  fine='0 of * capabilities are wrong'
+  ok "$(starttest)" "shared: $fine" "the kernel puts the capabilities into a program's data"
+  ok "$(starttest change; starttest)" "shared: $fine"$'\n'"shared: $fine" "nobody sees what another process writes there"
+  ok "$("$t/starttest")" "own: $fine" "a program that is not on a disk does it itself"
+  # Whoever starts to change a program gets a copy of it, which is another program then.
+  was=$(starttest)
+  doas sh -c ": >>$(command -v starttest)"
+  ok "$was"$'\n'"$(starttest)" "shared: $fine"$'\n'"own: $fine" "and so does one that could have been changed"
+fi
+
 # Programs that are written and compiled here, if there is a compiler.
 if ! command -v cc >/dev/null; then
   echo "no compiler, so nothing compiled here was tried"

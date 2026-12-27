@@ -146,7 +146,9 @@ With Nix: `guest-base`, `guest-accounts`, `guest-tools`, `guest-man`, `guest-uti
 `guest-iproute2`, `guest-curl`, `guest-sqlite`, `guest-file`, `guest-gdb`, `guest-llvm`,
 `guest-dev`, `cheri-cxx` and `cheri-disks`, all in `cheri-images`.
 
-The guest's clang is as much work to build as the one that builds it.
+The guest's clang is as much work to build as the one that builds it. It is compiled with a
+profile of what it does in the guest, `linux/sets/llvm.prof.xz`
+([speed.md](speed.md#clang-with-a-profile)).
 
 ## What had to change
 

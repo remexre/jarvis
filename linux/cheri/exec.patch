@@ -1,0 +1,728 @@
+What it takes to start a program and to end it: docs/speed.md, "Starting programs".
+
+- fs/cheri_relocated.c: the data of a program with its capabilities in place, made once and
+  shared, for programs on read-only disks.
+- Large folios in the page cache, which in the kernel come with huge pages, so those are
+  allowed on 32 bits. Without them, each page of a program's code is mapped by itself.
+  Code is read in folios of 64 KB, which is also what a fault maps.
+- mm/memory.c: page tables of 1024 entries are mostly empty, and forks and exits go through
+  all of them.
+
+diff --git a/arch/riscv/Kconfig b/arch/riscv/Kconfig
+index 1bac03744..d0d0c8615 100644
+--- a/arch/riscv/Kconfig
++++ b/arch/riscv/Kconfig
+@@ -151,7 +151,7 @@ config RISCV
+ 	select HAVE_ARCH_SOFT_DIRTY if 64BIT && MMU && RISCV_ISA_SVRSW60T59B
+ 	select HAVE_ARCH_THREAD_STRUCT_WHITELIST
+ 	select HAVE_ARCH_TRACEHOOK
+-	select HAVE_ARCH_TRANSPARENT_HUGEPAGE if 64BIT && MMU
++	select HAVE_ARCH_TRANSPARENT_HUGEPAGE if MMU
+ 	select HAVE_ARCH_TRANSPARENT_HUGEPAGE_PUD if 64BIT && MMU
+ 	select HAVE_ARCH_USERFAULTFD_MINOR if 64BIT && USERFAULTFD
+ 	select HAVE_ARCH_USERFAULTFD_WP if 64BIT && MMU && USERFAULTFD && RISCV_ISA_SVRSW60T59B
+diff --git a/arch/riscv/include/asm/pgtable-32.h b/arch/riscv/include/asm/pgtable-32.h
+index 2a578cdf9..69bf76842 100644
+--- a/arch/riscv/include/asm/pgtable-32.h
++++ b/arch/riscv/include/asm/pgtable-32.h
+@@ -42,4 +42,9 @@ static const __maybe_unused int pgtable_l5_enabled;
+ #define riscv_pgprot_set_cw(prot)	(prot)
+ #define riscv_pgprot_clear_cw(prot)	(prot)
+ 
++static inline pmd_t pfn_pmd(unsigned long pfn, pgprot_t prot)
++{
++	return __pmd((pfn << _PAGE_PFN_SHIFT) | pgprot_val(prot));
++}
++
+ #endif /* _ASM_RISCV_PGTABLE_32_H */
+diff --git a/arch/riscv/include/asm/pgtable.h b/arch/riscv/include/asm/pgtable.h
+index f011ff3ac..4b590ce6a 100644
+--- a/arch/riscv/include/asm/pgtable.h
++++ b/arch/riscv/include/asm/pgtable.h
+@@ -200,6 +200,15 @@ extern pgd_t swapper_pg_dir[];
+ extern pgd_t trampoline_pg_dir[];
+ extern pgd_t early_pg_dir[];
+ 
++#if defined(CONFIG_TRANSPARENT_HUGEPAGE) && !defined(CONFIG_64BIT)
++/* What a fault maps at once, see do_fault_around(). */
++static inline unsigned int exec_folio_order(void)
++{
++	return 4;
++}
++#define exec_folio_order exec_folio_order
++#endif
++
+ #ifdef CONFIG_TRANSPARENT_HUGEPAGE
+ static inline int pmd_present(pmd_t pmd)
+ {
+@@ -1049,6 +1058,7 @@ static inline pmd_t pmdp_establish(struct vm_area_struct *vma,
+ extern pmd_t pmdp_collapse_flush(struct vm_area_struct *vma,
+ 				 unsigned long address, pmd_t *pmdp);
+ 
++#ifdef CONFIG_HAVE_ARCH_TRANSPARENT_HUGEPAGE_PUD
+ static inline pud_t pud_wrprotect(pud_t pud)
+ {
+ 	return pte_pud(pte_wrprotect(pud_pte(pud)));
+@@ -1156,6 +1166,7 @@ static inline pud_t pud_modify(pud_t pud, pgprot_t newprot)
+ {
+ 	return pte_pud(pte_modify(pud_pte(pud), newprot));
+ }
++#endif /* CONFIG_HAVE_ARCH_TRANSPARENT_HUGEPAGE_PUD */
+ 
+ #endif /* CONFIG_TRANSPARENT_HUGEPAGE */
+ 
+diff --git a/arch/riscv/mm/pgtable.c b/arch/riscv/mm/pgtable.c
+index 9c4427d0b..022d5ab11 100644
+--- a/arch/riscv/mm/pgtable.c
++++ b/arch/riscv/mm/pgtable.c
+@@ -154,6 +154,7 @@ pmd_t pmdp_collapse_flush(struct vm_area_struct *vma,
+ 	return pmd;
+ }
+ 
++#ifdef CONFIG_HAVE_ARCH_TRANSPARENT_HUGEPAGE_PUD
+ pud_t pudp_invalidate(struct vm_area_struct *vma, unsigned long address,
+ 		      pud_t *pudp)
+ {
+@@ -163,6 +164,7 @@ pud_t pudp_invalidate(struct vm_area_struct *vma, unsigned long address,
+ 	flush_pud_tlb_range(vma, address, address + HPAGE_PUD_SIZE);
+ 	return old;
+ }
++#endif
+ #endif /* CONFIG_TRANSPARENT_HUGEPAGE */
+ 
+ pte_t pte_mkwrite(pte_t pte, struct vm_area_struct *vma)
+diff --git a/fs/Makefile b/fs/Makefile
+index ae1b07f9c..1272cdfcf 100644
+--- a/fs/Makefile
++++ b/fs/Makefile
+@@ -36,6 +36,9 @@ obj-$(CONFIG_FILE_LOCKING)      += locks.o
+ obj-$(CONFIG_BINFMT_MISC)	+= binfmt_misc.o
+ obj-$(CONFIG_BINFMT_SCRIPT)	+= binfmt_script.o
+ obj-$(CONFIG_BINFMT_ELF)	+= binfmt_elf.o
++ifdef CONFIG_CHERI_PURECAP_UABI
++obj-$(CONFIG_BINFMT_ELF)	+= cheri_relocated.o
++endif
+ obj-$(CONFIG_COMPAT_BINFMT_ELF)	+= compat_binfmt_elf.o
+ obj-$(CONFIG_BINFMT_ELF_FDPIC)	+= binfmt_elf_fdpic.o
+ obj-$(CONFIG_BINFMT_FLAT)	+= binfmt_flat.o
+diff --git a/fs/binfmt_elf.c b/fs/binfmt_elf.c
+index 135f5622b..2fd3ab405 100644
+--- a/fs/binfmt_elf.c
++++ b/fs/binfmt_elf.c
+@@ -49,6 +49,7 @@
+ #include <uapi/linux/rseq.h>
+ #include <linux/rseq.h>
+ #include <linux/cheri.h>
++#include <linux/cheri_relocated.h>
+ #include <linux/mm_reserv.h>
+ #include <asm/param.h>
+ #include <asm/page.h>
+@@ -206,6 +207,8 @@ struct elf_load_info {
+ 	unsigned long end_elf_rw;
+ 
+ 	unsigned long entry;
++	/* The data came with its capabilities: see cheri_relocated.c. */
++	bool relocated;
+ };
+ 
+ #if defined(CONFIG_CHERI_PURECAP_UABI) && (ELF_COMPAT == 0)
+@@ -307,6 +310,34 @@ static void __user *make_elf_rx_cap(const struct elf_load_info *load_info)
+ 						   len, perms);
+ }
+ 
++/* The data of a program with its capabilities in place, if there is such a thing. */
++static struct file *relocated_data(struct file *exe, const struct elfhdr *ex,
++				   const struct elf_phdr *phdrs, unsigned long *base)
++{
++	struct elf_load_info info = { .start_elf_rx = ~0UL, .start_elf_rw = ~0UL };
++	int i;
++
++	/* What load_elf_binary() is going to find out, too. */
++	for (i = 0; i < ex->e_phnum; i++) {
++		unsigned long start = phdrs[i].p_vaddr, end = start + phdrs[i].p_memsz;
++
++		if (phdrs[i].p_type != PT_LOAD)
++			continue;
++		if (BAD_ADDR(start) || phdrs[i].p_memsz > TASK_SIZE - start)
++			return NULL;
++		if (phdrs[i].p_flags & PF_W) {
++			info.start_elf_rw = min(start, info.start_elf_rw);
++			info.end_elf_rw = max(end, info.end_elf_rw);
++		}
++		info.start_elf_rx = min(start, info.start_elf_rx);
++		info.end_elf_rx = max(end, info.end_elf_rx);
++	}
++	if (info.start_elf_rw == ~0UL)
++		return NULL;
++	return cheri_relocated_data(exe, ex, phdrs, make_elf_rw_cap(&info),
++				    make_elf_rx_cap(&info), base);
++}
++
+ static void __user *make_root_stack_cap(struct linux_binprm *bprm)
+ {
+ 	return (void __user *)reserv_vma_make_user_ptr_owning(bprm->vma);
+@@ -340,6 +371,12 @@ static void set_bprm_stack_caps(struct linux_binprm *bprm, void __user *sp,
+ 	bprm->pcuabi.auxv = cheri_bounds_set(p, len);
+ }
+ #else /* CONFIG_CHERI_PURECAP_UABI && ELF_COMPAT == 0 */
++
++static struct file *relocated_data(struct file *exe, const struct elfhdr *ex,
++				   const struct elf_phdr *phdrs, unsigned long *base)
++{
++	return NULL;
++}
+ static void __user *make_user_sp(struct linux_binprm *bprm, unsigned long p)
+ {
+ 	return uaddr_to_user_ptr_safe(p);
+@@ -464,6 +501,8 @@ create_elf_tables(struct linux_binprm *bprm, const struct elfhdr *exec,
+ 	NEW_AUX_ENT(AT_BASE, __c_fakeu(interp_load_addr));
+ 	if (bprm->interp_flags & BINPRM_FLAGS_PRESERVE_ARGV0)
+ 		flags |= AT_FLAGS_PRESERVE_ARGV0;
++	if (exec_load_info->relocated)
++		flags |= AT_FLAGS_CHERI_RELOCATED;
+ 	NEW_AUX_ENT(AT_FLAGS, __c_fakeu(flags));
+ 	NEW_AUX_ENT(AT_ENTRY, make_at_entry(exec_load_info));
+ 	NEW_AUX_ENT(AT_UID, from_kuid_munged(cred->user_ns, cred->uid));
+@@ -1122,6 +1161,8 @@ static int load_elf_binary(struct linux_binprm *bprm)
+ 	struct mm_struct *mm;
+ 	struct pt_regs *regs;
+ 	struct elf_load_info exec_load_info, interp_load_info;
++	struct file *data = NULL;
++	unsigned long data_base = 0;
+ 
+ 	retval = -ENOEXEC;
+ 	/* First of all, some simple consistency checks */
+@@ -1277,6 +1318,9 @@ static int load_elf_binary(struct linux_binprm *bprm)
+ 	if (retval)
+ 		goto out_free_dentry;
+ 
++	if (elf_ex->e_type == ET_EXEC && !interpreter)
++		data = relocated_data(bprm->file, elf_ex, elf_phdata, &data_base);
++
+ 	/* Flush all traces of the currently running executable */
+ 	retval = begin_new_exec(bprm);
+ 	if (retval)
+@@ -1473,8 +1517,17 @@ static int load_elf_binary(struct linux_binprm *bprm)
+ 			load_bias = ELF_PAGESTART(load_bias - vaddr);
+ 		}
+ 
+-		error = elf_load(bprm->file, load_bias + vaddr, elf_ppnt,
+-				elf_prot, elf_flags, total_size);
++		if (data && elf_ppnt->p_flags & PF_W) {
++			struct elf_phdr ph = *elf_ppnt;
++
++			/* The last page of it is zero to its end. */
++			ph.p_offset = vaddr - data_base;
++			ph.p_filesz = min_t(unsigned long, ph.p_memsz,
++					    ELF_PAGEALIGN(vaddr + ph.p_filesz) - vaddr);
++			error = elf_load(data, vaddr, &ph, elf_prot, elf_flags, total_size);
++		} else
++			error = elf_load(bprm->file, load_bias + vaddr, elf_ppnt,
++					elf_prot, elf_flags, total_size);
+ 		if (BAD_ADDR(error)) {
+ 			retval = IS_ERR_VALUE(error) ?
+ 				PTR_ERR(__c_fakep(error)) : -EINVAL;
+@@ -1537,6 +1590,7 @@ static int load_elf_binary(struct linux_binprm *bprm)
+ 	}
+ 
+ 	exec_load_info.entry = elf_ex->e_entry + load_bias;
++	exec_load_info.relocated = data;
+ 	phdr_addr += load_bias;
+ 	elf_brk += load_bias;
+ 	start_code += load_bias;
+@@ -1586,6 +1640,8 @@ static int load_elf_binary(struct linux_binprm *bprm)
+ 	}
+ 
+ 	kfree(elf_phdata);
++	if (data)
++		fput(data);
+ 
+ 	set_binfmt(&elf_format);
+ 
+@@ -1693,6 +1749,8 @@ static int load_elf_binary(struct linux_binprm *bprm)
+ 		fput(interpreter);
+ out_free_ph:
+ 	kfree(elf_phdata);
++	if (data)
++		fput(data);
+ 	goto out;
+ }
+ 
+diff --git a/fs/cheri_relocated.c b/fs/cheri_relocated.c
+new file mode 100644
+index 000000000..fca3876ce
+--- /dev/null
++++ b/fs/cheri_relocated.c
+@@ -0,0 +1,369 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * The writable segments of programs, with their capabilities in place.
++ *
++ * A purecap program that is linked statically comes with a list, __cap_relocs, of the
++ * capabilities that its data starts out with, since a file has no tags. Each process of it
++ * makes them all, and by that gets its own copy of nearly all of its data. For a large
++ * program, that is most of what it takes to start one.
++ *
++ * All of them come out the same, because such a program is always at the same address. So
++ * for programs on disks that never change, make them once, in the pages of an unlinked
++ * file in memory. load_elf_binary() maps that in place of the segments, privately, as it
++ * does the program itself. So processes share what none of them writes to, and one that
++ * writes to a page gets its own, as after a fork. The capabilities are made from the same two that
++ * the process gets for its image, so they allow nothing that it could not do anyway.
++ *
++ * Whatever is odd about a program, it does without this and does the work itself.
++ */
++#include <linux/cheri.h>
++#include <linux/cheri_relocated.h>
++#include <linux/dcache.h>
++#include <linux/fs.h>
++#include <linux/list.h>
++#include <linux/magic.h>
++#include <linux/mm.h>
++#include <linux/mutex.h>
++#include <linux/pagemap.h>
++#include <linux/shmem_fs.h>
++#include <linux/shrinker.h>
++#include <linux/slab.h>
++#include <linux/workqueue.h>
++
++/* As in the compiler's cheri_init_globals.h. */
++struct capreloc {
++	u32 location;
++	u32 object;
++	u32 offset;
++	u32 size;
++	u32 permissions;
++};
++#define RELOC_FUNCTION	BIT(31)
++#define RELOC_CONSTANT	BIT(30)
++#define RELOC_CODE	BIT(28)
++#define RELOC_DONT_SEAL	BIT(27)
++
++#define NOT_CONSTANT (__CHERI_CAP_PERMISSION_WRITE__ | __CHERI_CAP_PERMISSION_EXECUTE__)
++
++#define MAX_DATA SZ_64M
++
++struct relocated {
++	struct list_head list;		/* in programs, the last used first */
++	struct inode *inode;		/* the program */
++	struct file *file;		/* its data */
++	unsigned long base;		/* where that starts */
++	unsigned long pages;
++};
++
++static DEFINE_MUTEX(relocated_lock);
++static LIST_HEAD(programs);
++static LIST_HEAD(unwanted);
++
++static void drop_unwanted(struct work_struct *work)
++{
++	struct relocated *r, *next;
++	LIST_HEAD(list);
++
++	mutex_lock(&relocated_lock);
++	list_splice_init(&unwanted, &list);
++	mutex_unlock(&relocated_lock);
++	list_for_each_entry_safe(r, next, &list, list) {
++		struct super_block *sb = r->inode->i_sb;
++
++		fput(r->file);
++		iput(r->inode);
++		deactivate_super(sb);
++		kfree(r);
++	}
++}
++static DECLARE_WORK(drop_work, drop_unwanted);
++
++/* Nothing else can be done with these pages when memory runs out, as there is no swap. */
++static unsigned long relocated_count(struct shrinker *s, struct shrink_control *sc)
++{
++	struct relocated *r;
++	unsigned long n = 0;
++
++	if (!mutex_trylock(&relocated_lock))
++		return 0;
++	list_for_each_entry(r, &programs, list)
++		if (file_count(r->file) == 1)
++			n += r->pages;
++	mutex_unlock(&relocated_lock);
++	return n ?: SHRINK_EMPTY;
++}
++
++static unsigned long relocated_scan(struct shrinker *s, struct shrink_control *sc)
++{
++	struct relocated *r, *next;
++	unsigned long n = 0;
++
++	if (!mutex_trylock(&relocated_lock))
++		return SHRINK_STOP;
++	list_for_each_entry_safe_reverse(r, next, &programs, list) {
++		if (n >= sc->nr_to_scan)
++			break;
++		/* Whoever runs it has the file mapped. */
++		if (file_count(r->file) != 1)
++			continue;
++		n += r->pages;
++		list_move(&r->list, &unwanted);
++	}
++	mutex_unlock(&relocated_lock);
++	if (n)
++		schedule_work(&drop_work);
++	return n ?: SHRINK_STOP;
++}
++
++static int __init relocated_init(void)
++{
++	struct shrinker *s = shrinker_alloc(0, "cheri-relocated");
++
++	if (!s)
++		return -ENOMEM;
++	s->count_objects = relocated_count;
++	s->scan_objects = relocated_scan;
++	shrinker_register(s);
++	return 0;
++}
++fs_initcall(relocated_init);
++
++/* The inode on a disk that nobody can write to, or NULL. */
++static struct inode *disk_inode(struct file *exe)
++{
++	struct inode *inode = d_real_inode(exe->f_path.dentry);
++
++	return inode && inode->i_sb->s_magic == EROFS_SUPER_MAGIC_V1 ? inode : NULL;
++}
++
++static bool read_all(struct file *exe, void *to, size_t len, loff_t at)
++{
++	return kernel_read(exe, to, len, &at) == len;
++}
++
++/* Where in the file __cap_relocs is, and how long. */
++static bool find_relocs(struct file *exe, const struct elfhdr *ex, u32 *at, u32 *len)
++{
++	static const char name[] = "__cap_relocs";
++	struct elf_shdr *sh, names;
++	size_t size = ex->e_shnum * sizeof(*sh);
++	bool found = false;
++	char this[sizeof(name)];
++	int i;
++
++	if (!ex->e_shnum || ex->e_shentsize != sizeof(*sh) || ex->e_shstrndx >= ex->e_shnum)
++		return false;
++	sh = kvmalloc(size, GFP_KERNEL);
++	if (!sh)
++		return false;
++	if (!read_all(exe, sh, size, ex->e_shoff))
++		goto out;
++	names = sh[ex->e_shstrndx];
++	for (i = 0; i < ex->e_shnum && !found; i++) {
++		if (sh[i].sh_type != SHT_PROGBITS || sh[i].sh_size % sizeof(struct capreloc))
++			continue;
++		if (!read_all(exe, this, sizeof(this), (loff_t)names.sh_offset + sh[i].sh_name) ||
++		    memcmp(this, name, sizeof(name)))
++			continue;
++		*at = sh[i].sh_offset;
++		*len = sh[i].sh_size;
++		found = true;
++	}
++out:
++	kvfree(sh);
++	return found;
++}
++
++static void *page_of(struct file *file, unsigned long index)
++{
++	struct page *page = shmem_read_mapping_page(file->f_mapping, index);
++	void *at;
++
++	if (IS_ERR(page))
++		return NULL;
++	at = page_address(page);
++	/*
++	 * It stays, since nobody can truncate that file, it is not clean, and there is no
++	 * swap.
++	 */
++	set_page_dirty(page);
++	put_page(page);
++	return at;
++}
++
++/* What a segment starts with, as it is in the file. */
++static bool copy_segment(struct file *exe, const struct elf_phdr *ph, struct file *file,
++			 unsigned long base)
++{
++	unsigned long va = PAGE_ALIGN_DOWN(ph->p_vaddr), end = ph->p_vaddr + ph->p_filesz;
++	loff_t at = (loff_t)ph->p_offset - offset_in_page(ph->p_vaddr);
++
++	for (; va < end; va += PAGE_SIZE, at += PAGE_SIZE) {
++		void *to = page_of(file, (va - base) >> PAGE_SHIFT);
++
++		if (!to || fatal_signal_pending(current) ||
++		    !read_all(exe, to, min(end - va, PAGE_SIZE), at))
++			return false;
++		cond_resched();
++	}
++	return true;
++}
++
++/* This does what cheri_init_globals_impl() does in the program. */
++static bool relocate(struct file *exe, u32 at, u32 len, struct file *file,
++		     const struct relocated *r, void __user *rw, void __user *rx)
++{
++	void __user *data = cheri_perms_and(rw, ~(size_t)__CHERI_CAP_PERMISSION_EXECUTE__);
++	void __user *constant = cheri_perms_and(rx, ~(size_t)NOT_CONSTANT);
++	const u32 many = PAGE_SIZE / sizeof(struct capreloc);
++	struct capreloc *list = kmalloc_array(many, sizeof(*list), GFP_KERNEL);
++	unsigned long last = ~0UL;
++	void *page = NULL;
++	bool ok = false;
++
++	if (!list)
++		return false;
++	while (len) {
++		u32 n = min(len / sizeof(*list), many), i;
++
++		if (fatal_signal_pending(current) || !read_all(exe, list, n * sizeof(*list), at))
++			goto out;
++		for (i = 0; i < n; i++) {
++			const struct capreloc *c = &list[i];
++			unsigned long to = c->location - r->base;
++			void __user *cap;
++
++			if (c->location < r->base || to >> PAGE_SHIFT >= r->pages ||
++			    to % sizeof(cap))
++				goto out;
++			switch (c->permissions & ~RELOC_DONT_SEAL) {
++			case RELOC_FUNCTION:
++			case RELOC_FUNCTION | RELOC_CODE:
++				/* Functions have the bounds of the program. */
++				cap = cheri_address_set(rx, c->object) + c->offset;
++				if (!(c->permissions & RELOC_DONT_SEAL))
++					cap = cheri_sentry_create(cap);
++				break;
++			case RELOC_CONSTANT:
++			case 0:
++				if (c->permissions & RELOC_DONT_SEAL)
++					goto out;
++				cap = cheri_address_set(c->permissions ? constant : data, c->object);
++				if (c->size)
++					cap = cheri_bounds_set(cap, c->size);
++				cap += c->offset;
++				break;
++			default:
++				goto out;
++			}
++			if (to >> PAGE_SHIFT != last) {
++				last = to >> PAGE_SHIFT;
++				page = page_of(file, last);
++				if (!page)
++					goto out;
++			}
++			*(uintcap_t *)(page + offset_in_page(to)) = (uintcap_t)cap;
++		}
++		at += n * sizeof(*list);
++		len -= n * sizeof(*list);
++		cond_resched();
++	}
++	ok = true;
++out:
++	kfree(list);
++	return ok;
++}
++
++static struct relocated *make(struct file *exe, struct inode *inode, const struct elfhdr *ex,
++			      const struct elf_phdr *phdrs, void __user *rw, void __user *rx)
++{
++	unsigned long base = ~0UL, end = 0;
++	struct relocated *r;
++	u32 at, len;
++	int i;
++
++	for (i = 0; i < ex->e_phnum; i++) {
++		const struct elf_phdr *ph = &phdrs[i];
++
++		if (ph->p_type != PT_LOAD || !(ph->p_flags & PF_W))
++			continue;
++		/* In order, each on pages of its own, and in one piece. */
++		if (ph->p_filesz > ph->p_memsz || ph->p_filesz > MAX_DATA || !ph->p_filesz ||
++		    offset_in_page(ph->p_vaddr) != offset_in_page(ph->p_offset) ||
++		    PAGE_ALIGN_DOWN(ph->p_vaddr) < end)
++			return NULL;
++		base = min(base, PAGE_ALIGN_DOWN(ph->p_vaddr));
++		end = PAGE_ALIGN(ph->p_vaddr + ph->p_filesz);
++		if (end - base > MAX_DATA)
++			return NULL;
++	}
++	if (!end || !find_relocs(exe, ex, &at, &len))
++		return NULL;
++
++	r = kzalloc_obj(*r);
++	if (!r)
++		return NULL;
++	r->base = base;
++	r->pages = (end - base) >> PAGE_SHIFT;
++	r->file = shmem_kernel_file_setup("relocated data", end - base, EMPTY_VMA_FLAGS);
++	if (IS_ERR(r->file))
++		goto free;
++	for (i = 0; i < ex->e_phnum; i++)
++		if (phdrs[i].p_type == PT_LOAD && phdrs[i].p_flags & PF_W &&
++		    !copy_segment(exe, &phdrs[i], r->file, base))
++			goto put;
++	if (!relocate(exe, at, len, r->file, r, rw, rx))
++		goto put;
++	/*
++	 * If somebody was about to change the program, there is a copy of it on another
++	 * file system by now, and this may have read some of that.
++	 */
++	if (disk_inode(exe) != inode)
++		goto put;
++	ihold(inode);
++	atomic_inc(&inode->i_sb->s_active);
++	r->inode = inode;
++	return r;
++put:
++	fput(r->file);
++free:
++	kfree(r);
++	return NULL;
++}
++
++/**
++ * cheri_relocated_data() - The writable segments of a program with their capabilities
++ * @exe: the program, which has no interpreter and is not position-independent
++ * @ex: its header
++ * @phdrs: its program headers
++ * @rw: what it gets as AT_CHERI_EXEC_RW_CAP
++ * @rx: what it gets as AT_CHERI_EXEC_RX_CAP
++ * @base: gets the address that belongs at the start of the file
++ *
++ * Return: a file to map privately in place of @exe, or NULL.
++ */
++struct file *cheri_relocated_data(struct file *exe, const struct elfhdr *ex,
++				  const struct elf_phdr *phdrs, void __user *rw,
++				  void __user *rx, unsigned long *base)
++{
++	struct inode *inode = disk_inode(exe);
++	struct file *file = NULL;
++	struct relocated *r;
++
++	if (!inode || mutex_lock_killable(&relocated_lock))
++		return NULL;
++	list_for_each_entry(r, &programs, list)
++		if (r->inode == inode)
++			goto found;
++	r = make(exe, inode, ex, phdrs, rw, rx);
++	if (!r)
++		goto out;
++	list_add(&r->list, &programs);
++found:
++	list_move(&r->list, &programs);
++	file = get_file(r->file);
++	*base = r->base;
++out:
++	mutex_unlock(&relocated_lock);
++	return file;
++}
+diff --git a/fs/coredump.c b/fs/coredump.c
+index 9f115208a..841c7f9e8 100644
+--- a/fs/coredump.c
++++ b/fs/coredump.c
+@@ -4,6 +4,7 @@
+ #include <linux/fdtable.h>
+ #include <linux/freezer.h>
+ #include <linux/mm.h>
++#include <linux/shmem_fs.h>
+ #include <linux/stat.h>
+ #include <linux/fcntl.h>
+ #include <linux/swap.h>
+@@ -1647,6 +1648,11 @@ static unsigned long vma_dump_size(struct vm_area_struct *vma,
+ 	if (FILTER(MAPPED_PRIVATE))
+ 		goto whole;
+ 
++	/* The data of a program from cheri_relocated.c, which is on no disk. */
++	if (IS_ENABLED(CONFIG_CHERI_PURECAP_UABI) && FILTER(ANON_PRIVATE) &&
++	    shmem_file(vma->vm_file) && !file_inode(vma->vm_file)->i_nlink)
++		goto whole;
++
+ 	/*
+ 	 * If this is the beginning of an executable file mapping,
+ 	 * dump the first page to aid in determining what was mapped here.
+diff --git a/include/linux/cheri_relocated.h b/include/linux/cheri_relocated.h
+new file mode 100644
+index 000000000..949b153e8
+--- /dev/null
++++ b/include/linux/cheri_relocated.h
+@@ -0,0 +1,15 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _LINUX_CHERI_RELOCATED_H
++#define _LINUX_CHERI_RELOCATED_H
++
++#include <linux/elf.h>
++#include <linux/fs.h>
++
++/* Set in AT_FLAGS if __cap_relocs is done. To do it again is no harm. */
++#define AT_FLAGS_CHERI_RELOCATED (1 << 16)
++
++struct file *cheri_relocated_data(struct file *exe, const struct elfhdr *ex,
++				  const struct elf_phdr *phdrs, void __user *rw,
++				  void __user *rx, unsigned long *base);
++
++#endif
+diff --git a/mm/memory.c b/mm/memory.c
+index 70ce26faa..378afd6cf 100644
+--- a/mm/memory.c
++++ b/mm/memory.c
+@@ -1220,6 +1220,25 @@ static inline struct folio *folio_prealloc(struct mm_struct *src_mm,
+ 	return new_folio;
+ }
+ 
++/*
++ * How many of the next @max entries are empty, given that the first one is. Often that is
++ * nearly all of a page table, so this looks at eight at a time.
++ */
++static inline unsigned int none_ptes(pte_t *pte, unsigned int max)
++{
++	unsigned int n = 1;
++
++	for (; n + 8 <= max; n += 8)
++		if (pte_val(ptep_get(pte + n)) | pte_val(ptep_get(pte + n + 1)) |
++		    pte_val(ptep_get(pte + n + 2)) | pte_val(ptep_get(pte + n + 3)) |
++		    pte_val(ptep_get(pte + n + 4)) | pte_val(ptep_get(pte + n + 5)) |
++		    pte_val(ptep_get(pte + n + 6)) | pte_val(ptep_get(pte + n + 7)))
++			break;
++	while (n < max && pte_none(ptep_get(pte + n)))
++		n++;
++	return n;
++}
++
+ static int
+ copy_pte_range(struct vm_area_struct *dst_vma, struct vm_area_struct *src_vma,
+ 	       pmd_t *dst_pmd, pmd_t *src_pmd, unsigned long addr,
+@@ -1289,7 +1308,8 @@ copy_pte_range(struct vm_area_struct *dst_vma, struct vm_area_struct *src_vma,
+ 		}
+ 		ptent = ptep_get(src_pte);
+ 		if (pte_none(ptent)) {
+-			progress++;
++			nr = none_ptes(src_pte, (end - addr) / PAGE_SIZE);
++			progress += DIV_ROUND_UP(nr, 8);
+ 			continue;
+ 		}
+ 		if (unlikely(!pte_present(ptent))) {
+@@ -1816,15 +1836,12 @@ static inline int do_zap_pte_range(struct mmu_gather *tlb,
+ 
+ 	/* Skip all consecutive none ptes */
+ 	if (pte_none(ptent)) {
+-		for (nr = 1; nr < max_nr; nr++) {
+-			ptent = ptep_get(pte + nr);
+-			if (!pte_none(ptent))
+-				break;
+-		}
++		nr = none_ptes(pte, max_nr);
+ 		max_nr -= nr;
+ 		if (!max_nr)
+ 			return nr;
+ 		pte += nr;
++		ptent = ptep_get(pte);
+ 		addr += nr * PAGE_SIZE;
+ 	}
+ 

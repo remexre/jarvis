@@ -45,6 +45,9 @@ gdb() {
   cp linux/gdb/check.sh "$d/bin/gdbcheck"
   chmod +x "$d/bin/gdbcheck"
   "$sys/cc" -O2 -Wall -Wno-cheri-capability-misuse -o "$d/bin/ptracetest" linux/gdb/ptracetest.c
+  # This one has to be on a disk, and here is where the disk for tests is.
+  "$sys/cc" -O2 -Wall -Wno-cheri-capability-misuse -o "$d/bin/starttest" linux/cheri/starttest.c
+  "$bin/llvm-strip" "$d/bin/starttest"
   # A program to try it on, with its source.
   cp linux/gdb/list.c "$d/${ex#/usr/}/"
   (cd linux/gdb && "$sys/cc" -g -O0 -Wall -ffile-prefix-map="$PWD=$ex" -o "$d/${ex#/usr/}/list" list.c)
