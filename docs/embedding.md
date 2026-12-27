@@ -5,6 +5,7 @@ gives those programs things of the page's. It comes with types, and with no depe
 
 - [In another project](#in-another-project): how to get at it
 - [Running programs](#running-programs), with their output and exit status, from outside
+- [More terminals](#more-terminals), each with a shell or another program of its own
 - [Many machines](#many-machines), for environments and evals
 - [`boot(options)`](#bootoptions) and all that a machine can do
 - [What a page needs](#what-a-page-needs)
@@ -106,17 +107,66 @@ program and its arguments, and no shell sees those.
 `exec()` fails if there is no such program, directory or user, or if the machine stops. The last
 four options are only `exec()`'s.
 
-- **There is no terminal.** Programs that want one, such as vim, need the console: `type()` and
-  `onConsole`, or [tmux](userland.md) in the guest.
+- **There is no terminal.** For programs that want one, such as vim, see
+  [below](#more-terminals).
 - **It ends when the program does.** What the program left in the background goes on, and its
   output from then on is lost. A timeout ends that too, unless it has made a session of its own.
-- **Up to 48 run at once.** More wait for their turn.
+- **Up to 48 run at once,** with those in terminals. More wait for their turn.
 - **They are at the same machine** as whoever sits at the console: the same files, processes and
   memory.
 
 This is `/bin/pageexec` (`linux/js/pageexec.c`), which `/init` starts as root, and
 `web/jarvis/exec.js`. They talk over [`/page`](#how-it-works), so it needs no network, no console
 and no change to the disks. In the guest, only root can see it.
+
+## More terminals
+
+The console is one terminal, and a machine can have as many others as you like, or only others:
+
+```js
+const left = await Terminal.create(document.querySelector("#left"));
+const right = await Terminal.create(document.querySelector("#right"));
+const machine = await boot({ images });
+await machine.openTerminal(left);
+const vim = await machine.openTerminal(right, { command: "vim notes.txt", cwd: "/home/user" });
+await vim.exited;
+```
+
+`openTerminal(terminal, options)` starts a program in a terminal device of its own, and resolves
+when it runs. The program has the terminal's size and hears when that changes, ^C and job control
+work, and what happens in one terminal is nothing to the others. When its program ends, the
+terminal keeps what it shows, and may be given to `openTerminal()` again.
+
+| Option | |
+|---|---|
+| `command` | a string for the shell or an array, as for `exec()`. If left out, a login shell, with the environment that the console's has |
+| `cwd`, `env`, `user` | as for `exec()`. `TERM` is the console's, so `env` has to say if the terminal is not like xterm |
+
+| What it resolves to | |
+|---|---|
+| `exited` | a promise of `{ code, signal }`, once the program has ended and the terminal has all that it wrote. It fails if the machine stops |
+| `close()` | hangs up, as closing a terminal's window does. The program gets SIGHUP, which ends a shell and what runs in it. A program that goes on after that still counts as one of the 48. Do this before `terminal.dispose()` |
+| `type(data)` | types something, and resolves when the guest has taken it |
+| `resize({ cols, rows })`, `kill(signal)` | for a terminal that does not say its size by itself, and a signal |
+
+**The terminal** is the same as for `boot()`: the one of `term.js`, or any object with
+`write(bytes)`, and with `onData(f)`, `size` and `onResize(f)` as far as it has them. So a program
+can be at a terminal that nobody sees, under Node too, for an environment that offers one:
+
+```js
+let screen = "";
+const decoder = new TextDecoder();
+const size = { cols: 100, rows: 30 };
+const write = (bytes) => void (screen += decoder.decode(bytes, { stream: true }));
+const gdb = await machine.openTerminal({ size, write }, { command: ["gdb", "-q", "./a.out"] });
+await gdb.type("break main\r");
+```
+
+That gets all that the program sends, escape sequences too. To know how the screen looks, pass the
+bytes on to a terminal emulator, such as `@xterm/headless`.
+
+**If `write()` returns a promise,** the next bytes come when that resolves. A program that is more
+than about 128 KiB ahead of its terminal waits, and ^C reaches it all the same.
 
 ## Many machines
 
@@ -160,7 +210,7 @@ cross-origin isolated.
 |---|---|
 | `images` | the directory, relative to the page, or what `loadImages()` returned. `"images"` if left out |
 | `wasm` | the hart, if `jarvis_wasm.wasm` is not beside the library's other files: its address, or a `WebAssembly.Module` |
-| `terminal` | [Ghostty](terminal.md): `await Terminal.create(element)` from `jarvis/term.js`. Or any object with `write(bytes)` and `onData(f)`, where `f` takes text or bytes, such as one from xterm.js. If it has `size` and `onResize(f)` too, the guest follows its size. Leave it out for a machine without a console to look at |
+| `terminal` | for the console, [Ghostty](terminal.md): `await Terminal.create(element)` from `jarvis/term.js`. Or any object with `write(bytes)` and `onData(f)`, where `f` takes text or bytes, such as one from xterm.js. If it has `size` and `onResize(f)` too, the guest follows its size. Leave it out for a machine without a console to look at. When the console's shell ends, the machine powers off, which is not so for [other terminals](#more-terminals) |
 | `page` | what to offer: an object of names and things |
 | `ramMiB`, `args` | 256, and more kernel arguments, such as `"quiet"` |
 | `disks` | read-only disks, if not those in `images/disks`. See `web/jarvis/disk.js` |
@@ -174,6 +224,7 @@ cross-origin isolated.
 | `Machine` | |
 |---|---|
 | `exec()`, `spawn()`, `readFile()`, `writeFile()`, `ready` | [above](#running-programs) |
+| `openTerminal()` | [above](#more-terminals) |
 | `expose(path, thing)` | offers something more, in place of what was at that path. Returns a function that takes it back |
 | `expose({ name: thing })` | the same for several |
 | `withdraw(path)` | takes back a file or a whole directory |
@@ -398,7 +449,7 @@ canvas.
 | The process is killed | `signal` fires. A write that the page has already been given is not taken back |
 | The page takes something back | Whoever has it open gets `ENODEV`, from calls that wait too, and `signal` fires. New ones find nothing |
 | The page navigates away or is closed | The machine goes with it, like all workers of a page |
-| Too much at once | An open file of `/page`, a command that runs and a JavaScript process take one channel each, and `/page` itself and `/bin/pageexec` take one each. There are 64, and then opening fails with `EAGAIN` |
+| Too much at once | An open file of `/page`, a command that runs, a terminal but the console and a JavaScript process take one channel each, and `/page` itself and `/bin/pageexec` take one each. There are 64, and then opening fails with `EAGAIN` |
 
 ## How it works
 
@@ -445,13 +496,16 @@ that offers what `web/pagetest.js` does, and then the demo, where it types comma
 looks at the page after each. Without `firefox`, it runs the first part under Node.
 
 `web/check-exec.js` does what [Running programs](#running-programs) says with three machines under
-Node, and in Firefox: failures, timeouts, 5 MiB both ways, 100 at once. And `examples/env` is
+Node, and in Firefox: failures, timeouts, 5 MiB both ways, 100 at once. It does the same for
+[More terminals](#more-terminals), with objects that keep what they are told to show: sizes, ^C, ^Z
+and `fg`, vim twice, tmux twice, gdb, a slow terminal, hanging up, 30 at once. With real ones, that
+is in [terminal.md](terminal.md#results-2026-12-27). And `examples/env` is
 built, type-checked and run, under Node and in Firefox. Those are the checks `exec`,
 `exec-firefox`, `example` and `example-firefox`.
 
 Vite 7.3 was tried by hand, its server and what it builds.
 
-Not tested: other browsers, other bundlers, `boot()` in a page that is itself in a frame, and a
+Not tested: other browsers, other bundlers, xterm.js, `boot()` in a page that is itself in a frame, and a
 stream that runs for hours.
 
 ## Provisional choices
@@ -471,3 +525,5 @@ These are the ones that would be hard to change once pages and scripts depend on
    `onResize()` if it can.
 7. **`exec()` is `user`'s, and `readFile()` is root's.** The first is what somebody at the console
    would do, and the second what somebody with the disk in hand would.
+8. **A login shell in `openTerminal()`** if nothing else is said, and `close()` is a hangup and
+   not a kill.

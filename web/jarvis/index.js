@@ -39,7 +39,7 @@ export async function boot({ images = "images", wasm, terminal, onConsole, disks
       onConsole?.(data);
     },
   });
-  terminal?.onData((data) => machine.type(data));
+  terminal?.onData?.((data) => machine.type(data));
   terminal?.onResize?.((size) => machine.resize(size));
   return machine;
 }

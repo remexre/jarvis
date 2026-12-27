@@ -1,4 +1,4 @@
-// Runs programs in the guest from outside, for Machine.exec() and Machine.spawn():
+// Runs programs in the guest from outside, for Machine.exec(), spawn() and openTerminal():
 // docs/embedding.md. /bin/pageexec (linux/js/pageexec.c) is the other end. It reads the numbers of
 // jobs from one file of /page/.exec, and for each has a channel, on which it says
 //
@@ -10,26 +10,41 @@
 //
 // and hears
 //
-//   R user \0 directory \0 shell? \0 count \0 arguments... environment...
+//   R size \0 user \0 directory \0 shell? \0 count \0 arguments... environment...
+//                 with a size, such as "80 24", in a terminal of its own, and without arguments,
+//                 a login shell
 //   0 bytes       a piece of input, or its end if there is nothing in it
 //   k number      a signal
+//   z size        that the terminal has another size
+//   s number      that so many more bytes of a terminal's output have been shown
+//   h             that the terminal is gone
 //   x             that the last message has arrived
-/** @import { ExecOptions, ExecResult, GuestProcess, SpawnOptions } from "./types.js" */
+/** @import { ConsoleSize, ExecOptions, ExecResult, GuestProcess, GuestTerminal, SpawnOptions, TerminalLike, TerminalOptions } from "./types.js" */
 import { SIGNALS } from "./numbers.js";
 import { bytesOf, channel, privately } from "./page.js";
 
 /** The most of one message. */
 const PIECE = 31 << 10;
+/** Say what a terminal has shown when it is this much. The guest waits at four times that. */
+const SHOWN = 32 << 10;
 /** Each job takes a channel, of which the machine has 64. */
 const AT_ONCE = 48;
 const NAMES = Object.fromEntries(Object.entries(SIGNALS).map(([name, n]) => [n, name]));
 const encoder = new TextEncoder();
+
+/** @param {ConsoleSize} size */
+const sizeOf = ({ cols, rows }) => `${cols} ${rows}`;
 
 /** A stream of bytes that keeps what nobody has read yet. */
 class Output {
   #parts = /** @type {Uint8Array[]} */ ([]);
   #wake = () => {};
   #over = false;
+  #taken;
+  /** @param {(length: number) => void} [taken] hears of what has been read, once more is wanted */
+  constructor(taken = () => {}) {
+    this.#taken = taken;
+  }
   /** @param {Uint8Array} bytes */
   push(bytes) {
     this.#parts.push(bytes);
@@ -42,8 +57,10 @@ class Output {
   async *[Symbol.asyncIterator]() {
     for (;;) {
       const next = this.#parts.shift();
-      if (next) yield next;
-      else if (this.#over) return;
+      if (next) {
+        yield next;
+        this.#taken(next.length);
+      } else if (this.#over) return;
       else await new Promise((f) => (this.#wake = () => f(undefined)));
     }
   }
@@ -51,22 +68,30 @@ class Output {
 
 /** @implements {GuestProcess} */
 class Job {
-  stdout = new Output();
+  stdout = new Output((n) => this.#shown(n));
   stderr = new Output();
   /** @type {GuestProcess["exited"]} */
   exited;
+  /** Resolves when it runs. @type {Promise<void>} */
+  started;
   message; // what to run
   #send; // to the guest, once it has asked
   #early = /** @type {Uint8Array[]} */ ([]); // what there was to say before that
   #input = /** @type {{ bytes: Uint8Array, taken: () => void }[]} */ ([]);
   #wanted = false; // the guest can take a piece
   #closed = false;
+  #over = false;
+  #terminal;
+  #unsaid = 0; // bytes that a terminal has shown
+  #runs;
   #done;
   #fail;
 
-  /** @param {Uint8Array} message */
-  constructor(message) {
+  /** @param {Uint8Array} message @param {boolean} terminal */
+  constructor(message, terminal) {
     this.message = message;
+    this.#terminal = terminal;
+    this.started = new Promise((runs) => (this.#runs = runs));
     this.exited = new Promise((done, fail) => ((this.#done = done), (this.#fail = fail)));
     this.exited.catch(() => {}); // it is no news to somebody who does not wait for it
   }
@@ -93,6 +118,7 @@ class Job {
     taken();
   }
   #say(type, bytes = new Uint8Array()) {
+    if (this.#over) return;
     const m = new Uint8Array(1 + bytes.length);
     m[0] = type.charCodeAt(0);
     m.set(bytes, 1);
@@ -106,6 +132,16 @@ class Job {
     this.#say("k", new Uint8Array([n]));
   };
 
+  /** @param {number} n */
+  #shown(n) {
+    if (!this.#terminal || (this.#unsaid += n) < SHOWN) return;
+    this.#say("s", encoder.encode(String(this.#unsaid)));
+    this.#unsaid = 0;
+  }
+  /** @param {ConsoleSize} size */
+  resize = (size) => this.#say("z", encoder.encode(sizeOf(size)));
+  hangUp = () => this.#say("h");
+
   /** The guest has asked for this job. */
   start(send) {
     this.#send = send;
@@ -118,7 +154,7 @@ class Job {
     switch (String.fromCharCode(m[0])) {
       case "1": return this.stdout.push(rest);
       case "2": return this.stderr.push(rest);
-      case "0": return (this.#wanted = true), this.#feed();
+      case "0": return (this.#wanted = true), this.#runs(), this.#feed();
       case "c": return this.#noInput();
       case "x":
         this.#say("x");
@@ -133,6 +169,7 @@ class Job {
     for (const { taken } of this.#input.splice(0)) taken();
   }
   end(result, error) {
+    this.#over = true;
     this.#noInput();
     this.stdout.end();
     this.stderr.end();
@@ -190,16 +227,20 @@ export class Jobs {
   }
 
   /** @type {(command: string | string[], options?: SpawnOptions) => Job} */
-  spawn(command, { cwd = "", env = {}, user = "" } = {}) {
+  spawn(command, options) {
+    if (!command.length) throw new TypeError("there is no program to run");
+    return this.#start(command, options);
+  }
+  /** @type {(command: string | string[], options?: SpawnOptions, size?: ConsoleSize) => Job} */
+  #start(command, { cwd = "", env = {}, user = "" } = {}, size) {
     if (this.#over) throw this.#over;
     const shell = typeof command === "string";
     const argv = shell ? [command] : command;
-    if (!argv.length) throw new TypeError("there is no program to run");
-    const words = [user, cwd, shell ? "1" : "0", String(argv.length), ...argv, ...Object.entries(env).map(([k, v]) => `${k}=${v}`)];
+    const words = [size ? sizeOf(size) : "", user, cwd, shell ? "1" : "0", String(argv.length), ...argv, ...Object.entries(env).map(([k, v]) => `${k}=${v}`)];
     if (words.some((w) => w.includes("\0"))) throw new TypeError("an argument cannot have a zero byte in it");
     const message = encoder.encode(`R${words.map((w) => `${w}\0`).join("")}`);
     if (message.length > PIECE) throw new RangeError("the command and its environment are too long: put some of it into standard input or a file");
-    const job = new Job(message);
+    const job = new Job(message, size !== undefined);
     this.#jobs.set(String(++this.#next), job);
     this.#waiting.push(this.#next);
     this.#wake();
@@ -236,6 +277,26 @@ export class Jobs {
       clearTimeout(timer);
       signal?.removeEventListener("abort", kill);
     }
+  }
+
+  /** @type {(terminal: TerminalLike, options?: TerminalOptions) => Promise<GuestTerminal>} */
+  async openTerminal(terminal, { command = [], ...options } = {}) {
+    const job = this.#start(command, options, terminal.size ?? { cols: 80, rows: 24 });
+    let closed = false;
+    const type = job.stdin.write;
+    terminal.onData?.((data) => void type(data));
+    terminal.onResize?.(job.resize);
+    const show = async () => {
+      for await (const part of job.stdout) if (!closed) await terminal.write(part);
+    };
+    const shown = show();
+    // Whoever waits for its end then has all that it wrote.
+    const exited = job.exited.then((how) => shown.then(() => how));
+    exited.catch(() => {});
+    const close = () => ((closed = true), job.hangUp());
+    shown.catch(close);
+    await Promise.race([job.started, exited]);
+    return { exited, type, resize: job.resize, kill: job.kill, close };
   }
 
   /** The machine has stopped. */

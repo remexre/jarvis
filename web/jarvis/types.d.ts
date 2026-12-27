@@ -40,10 +40,15 @@ export interface ConsoleSize {
   rows: number;
 }
 
-/** What boot() needs of a terminal: the one of term.js, or xterm.js's, or one's own. */
+/**
+ * What boot() and Machine.openTerminal() need of a terminal: the one of term.js, or xterm.js's, or
+ * one's own.
+ */
 export interface TerminalLike {
-  write(data: Uint8Array): void;
-  onData(listener: (data: string | Uint8Array) => void): unknown;
+  /** openTerminal() waits for a promise, and then so does a program that has more to write. */
+  write(data: Uint8Array): unknown;
+  onData?(listener: (data: string | Uint8Array) => void): unknown;
+  /** 80 by 24, if left out. */
   size?: ConsoleSize;
   onResize?(listener: (size: ConsoleSize) => void): unknown;
 }
@@ -148,6 +153,28 @@ export interface GuestProcess {
   exited: Promise<Ended>;
   /** Sends a signal, by name or number, to it and all that it has started. SIGTERM if left out. */
   kill(signal?: string | number): void;
+}
+
+export interface TerminalOptions extends SpawnOptions {
+  /** As for exec(): text for the shell, or a program and its arguments. A login shell if left out. */
+  command?: string | string[];
+}
+
+/** A program in a terminal of its own: see Machine.openTerminal(). */
+export interface GuestTerminal {
+  /** Resolves when the program has ended and the terminal has got all that it wrote. */
+  exited: Promise<Ended>;
+  /** Types something, and resolves when the guest has taken it. */
+  type(data: string | ArrayBuffer | ArrayBufferView): Promise<void>;
+  /** For a terminal without onResize(). */
+  resize(size: ConsoleSize): void;
+  /** Sends the program a signal, SIGTERM if nothing else is said. ^C is `type("\x03")`. */
+  kill(signal?: string | number): void;
+  /**
+   * Hangs up, as closing a terminal's window does. The program gets SIGHUP, which ends a shell and
+   * what runs in it, and nothing is written to the terminal any more.
+   */
+  close(): void;
 }
 
 // --- what a page offers to programs ----------------------------------------------

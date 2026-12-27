@@ -21,6 +21,11 @@ xterm.js's, for everything else. The colors are xterm's, with other blues: `THEM
 machine nothing of it: `boot()` in `web/jarvis/index.js` joins them, as above. See
 [embedding.md](embedding.md).
 
+A page may have several, which share Ghostty and the font, and one machine can serve them all:
+`machine.openTerminal(term)` gives each a shell of its own
+([embedding.md](embedding.md#more-terminals)). Keys go to the one that was clicked, or that
+`term.focus()` was called for.
+
 ## The pieces
 
 `scripts/build-terminal.sh`, or `nix build .#jarvis-terminal`, makes one directory. The
@@ -74,6 +79,11 @@ The firmware and the first kernel messages still come through the serial port. T
 native runner, `web/run-linux.js` and the comparison with Sail have only that one, and
 `linux/init` opens whichever console the kernel was told to use.
 
+Terminals besides the console are the kernel's pseudo-terminals, as under tmux or ssh.
+`/bin/pageexec` has the other end of each, and passes on what goes both ways and the size, for which
+the kernel sends `SIGWINCH` too. On a shared 4-core cloud machine, under Node, a key's echo takes
+3 ms at either kind, and much output is faster than at the console: 8 ms and not 26 for `seq 2000`.
+
 `TERM` is `xterm-256color`, since programs are more likely to know it than
 `xterm-ghostty`, and `COLORTERM` is `truecolor`.
 
@@ -88,16 +98,18 @@ As in Ghostty, which encodes them. Some that differ from habit:
 - Browsers keep a few for themselves, such as Ctrl-W, Ctrl-T and Ctrl-N in a window
   with tabs. A page cannot have them.
 
-## Results, 2026-12-25
+## Results, 2026-12-27
 
 `scripts/check-terminal.sh` uses the page as a person would, in a headless Firefox 162
 on Linux: it types, edits with the arrows, presses ^C, ^W and Alt-b, pastes two lines,
 selects with the mouse, scrolls back, resizes the page under a program that waits for
 that, under `vi` and under tmux with two halves, and looks at what the terminal shows, what the clipboard holds and
 which pieces of the font were fetched. It also reads the canvas's pixels for each of the
-256 colors, bold text, the cursor and a selection.
+256 colors, bold text, the cursor and a selection. At the end, it adds two more terminals to the
+page, types in each after a click, runs `vi` in one and tmux in the other, makes one narrower and
+the other wider, leaves one shell, closes the other terminal with `vi` in it, and opens another.
 
-By hand, once: colors, bold, italic, underlines, wide characters, combining marks,
+By hand, once, on December 25: colors, bold, italic, underlines, wide characters, combining marks,
 Braille, Powerline symbols and emoji, by looking at them, and the bytes that 28 keys
 send. ghostty-web took 5.5 MB of colored lines at 4 MB/s with nothing longer than 32 ms
 between frames, on a busy 4-core cloud machine without a GPU. The guest is far slower

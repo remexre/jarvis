@@ -68,6 +68,9 @@ export async function test(machine) {
   await new Promise((f) => setTimeout(f, 300));
   trap.kill();
   ok([await trap.exited, await out], [{ code: 5, signal: null }, "ready\ncaught\n"], "kill() is SIGTERM");
+  const sleeper = machine.spawn(["sleep", "1000"]);
+  sleeper.kill("SIGINT");
+  ok(await sleeper.exited, { code: null, signal: "SIGINT" }, "no signal is ignored");
   ok(await fails((async () => trap.kill("SIGNONE"))()), "no signal SIGNONE", "a signal that is not there");
 
   // Many at once: more than the machine has channels.

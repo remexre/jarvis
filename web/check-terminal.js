@@ -12,13 +12,14 @@ let failed = 0;
 let b;
 const shot = (name) => o.shots && b.screenshot(`${o.shots}/${name}.png`);
 
-/** The rows that show, without the empty ones at the end. */
-const rows = () => b.js(`
-  if (!globalThis.term) return [];
+/** The rows that show, without the empty ones at the end, of the console or of terminal number `n` below. */
+const rows = (n) => b.js(`
+  const term = arguments[0] === null ? globalThis.term : more[arguments[0]].term;
+  if (!term) return [];
   const { ghostty: t, size } = term, { active } = t.buffer, all = [];
   for (let y = 0; y < size.rows; y++) all.push(active.getLine(active.viewportY + y)?.translateToString().trimEnd() ?? "");
   while (all.at(-1) === "") all.pop();
-  return all;`);
+  return all;`, n ?? null);
 /**
  * Waits until what `get` gets passes a check, and complains if it does not. The limit is only
  * for what never comes: other tests may keep every processor here busy.
@@ -26,12 +27,13 @@ const rows = () => b.js(`
 async function wait(what, get, check, seconds = 60) {
   let got;
   for (const end = Date.now() + 1000 * seconds; Date.now() < end; await new Promise((r) => setTimeout(r, 30)))
-    if (check((got = await get()))) return console.log(`ok    ${what}`), true;
+    if (await check((got = await get()))) return console.log(`ok    ${what}`), true;
   failed++;
   console.log(`FAIL  ${what}. There is:\n${got.slice(-12).join("\n")}`);
   return false;
 }
-const see = (what, check, seconds) => wait(what, rows, check, seconds);
+const see = (what, check, seconds) => wait(what, () => rows(), check, seconds);
+const seeIn = (n, what, check) => wait(what, () => rows(n), check);
 const same = (what, get, ...want) => wait(what, get, (got) => got.join() === want.join());
 const PROMPT = "user@jarvis ~ $";
 /** The rows from the last command that starts like this, once it has ended. */
@@ -166,6 +168,66 @@ try {
   await b.drag(await point(4, 16), await point(6.4, 16));
   await same("a selection", () => pixels([4, 16], [5, 16]), "ffffff", "000000");
   await shot("colors");
+  // More terminals below that one, which are typed into where one clicks.
+  await run("clear");
+  await b.js(`
+    window.more = [];
+    const row = document.createElement("div");
+    row.style.cssText = "display: flex; height: 55%";
+    document.body.append(row);
+    return import("./jarvis/term.js").then(async ({ Terminal }) => {
+      window.openMore = async (width, options) => {
+        const element = document.createElement("div");
+        element.style.width = width;
+        row.append(element);
+        const term = await Terminal.create(element);
+        const shell = await machine.openTerminal(term, options);
+        const m = { element, term, shell };
+        shell.exited.then((how) => (m.how = how), (e) => (m.how = e.message));
+        return more.push(m) - 1;
+      };
+      await openMore("60%");
+      await openMore("30%", { command: "bash", cwd: "/tmp" });
+    });`);
+  const clickOn = async (n) => {
+    const at = await b.js("const r = more[arguments[0]].element.getBoundingClientRect(); return [r.left + 60, r.top + 60]", n);
+    await b.drag(at, at);
+  };
+  const type = async (n, line) => (await clickOn(n), await run(line));
+  const sizeIn = (n) => b.js("const { cols, rows } = more[arguments[0]].term.size; return `${rows} ${cols}`", n);
+  await seeIn(0, "another terminal, with a login shell", (all) => all.at(-1) === PROMPT);
+  await seeIn(1, "and one with a command", (all) => all.at(-1) === "user@jarvis /tmp $");
+  const prints = (n, what, ...want) => seeIn(n, what, (all) => all.slice(-1 - want.length, -1).join("\n") === want.join("\n"));
+  await type(0, "tty; stty size");
+  await type(1, "tty; stty size");
+  await prints(0, "keys go where one has clicked", "/dev/pts/0", await sizeIn(0));
+  await prints(1, "and to the other after another click, which has its own size", "/dev/pts/1", await sizeIn(1));
+  await see("and none to the console", (all) => all.join() === PROMPT);
+  await type(0, "vi /init");
+  await seeIn(0, "vi in one", (all) => /^"\/init" (\[readonly\] )?\d+L/.test(all.at(-1)));
+  await type(1, "tmux");
+  await seeIn(1, "and tmux in the other", (all) => all.at(-1)?.startsWith("[0] 0:"));
+  await shot("terminals");
+  await b.js("more[0].element.style.width = '30%'; more[1].element.style.width = '60%'");
+  const columns = async (n) => Number((await sizeIn(n)).split(" ")[1]);
+  await wait("each follows its element", async () => [await columns(0), await columns(1)], ([left, right]) => left < right);
+  await type(0, ":echo &lines &columns");
+  await seeIn(0, "vi hears of its new size", async (all) => all.at(-1).startsWith(await sizeIn(0)));
+  await type(1, "stty size");
+  const [high, wide] = (await sizeIn(1)).split(" ");
+  await seeIn(1, "and tmux of its own", (all) => all.includes(`${high - 1} ${wide}`));
+  await run("tmux kill-server");
+  await seeIn(1, "the end of that", (all) => all.at(-1) === "user@jarvis /tmp $" && all.at(-2) === "[server exited]");
+  await run("exit 7");
+  await same("leaving a shell", async () => [await b.js("return more[1].how?.code")], 7);
+  await b.js("more[0].shell.close(); more[0].term.dispose(); more[0].element.remove()");
+  await same("closing one with vi in it", async () => [await b.js("return more[0].how?.signal")], "SIGHUP");
+  await b.js("return openMore('30%')");
+  await type(2, "echo again");
+  await prints(2, "and opening another", "again");
+  await b.drag(await point(3, 3), await point(3, 3));
+  await run("while pidof vim; do sleep 0.1; done; ls /dev/pts");
+  await see("the console goes on, and nothing is left of the others", (all) => all.at(-1) === PROMPT && /^\d+ +ptmx$/.test(all.at(-2)));
   await same("the machine still runs", async () => [await b.js("return document.getElementById('status').textContent")], "running");
 } catch (e) {
   console.error(e);

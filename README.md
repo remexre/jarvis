@@ -27,7 +27,7 @@ browser or under Node, JavaScript programs run as processes.
 - [docs/js-processes.md](docs/js-processes.md): JavaScript processes: how they
   work, what a program can call, and what they cost
 - [docs/embedding.md](docs/embedding.md): **jarvis in a project of your own**, in a page or under
-  Node: how to import it, run programs in it, and offer those files and commands
+  Node: how to import it, run programs in it, open terminals, and offer files and commands
 - [docs/packages.md](docs/packages.md): **the guest's programs as Nix packages**, how to put the ones
   that you want on disks, and how to add yours
 - [docs/terminal.md](docs/terminal.md): Ghostty in the page, its font, and the
@@ -53,7 +53,7 @@ browser or under Node, JavaScript programs run as processes.
 | `guest/` | bare-metal test programs |
 | `linux/` | kernel and BusyBox configs, `/init`, and a self-test to run in the guest |
 | `linux/cheri/` | patches, config and tests for the CHERI kernel |
-| `linux/js/` | the guest's half of JavaScript processes, of `/page` and of `exec()`: drivers, `/bin/js`, `/bin/page`, `/bin/pageexec`, examples and tests |
+| `linux/js/` | the guest's half of JavaScript processes, of `/page`, and of `exec()` and `openTerminal()`: drivers, `/bin/js`, `/bin/page`, `/bin/pageexec`, examples and tests |
 | `linux/checks/` | tests of the programs on the disks, to run in the guest |
 | `pkgs/` | those programs, a package each, with our patches |
 | `linux/etc/` | the guest's `/etc`, with Gentoo's bashrc |
@@ -145,7 +145,7 @@ scripts/check-js.sh               # the tests, under Node
 scripts/check-js.sh firefox       # and in Firefox; needs geckodriver
 scripts/check-page.sh             # the same for what the page offers its programs
 scripts/check-page.sh firefox     # and for the demo
-node web/check-exec.js            # running programs from outside; --page in Firefox
+node web/check-exec.js            # running programs and terminals from outside; --page in Firefox
 tsc -p web/jarvis                 # the library's types, into target/types
 scripts/check-terminal.sh         # the page's terminal, in Firefox
 node scripts/build-static.mjs     # the page for any web server, in target/static

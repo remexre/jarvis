@@ -7,7 +7,7 @@ import { PageServer } from "./page.js";
 import { Jobs } from "./exec.js";
 import { isNode, listen, Worker } from "./platform.js";
 
-/** @import { ConsoleSize, ExecOptions, ExecResult, GuestProcess, MachineOptions, Offered, SpawnOptions, Stopped } from "./types.js" */
+/** @import { ConsoleSize, ExecOptions, ExecResult, GuestProcess, GuestTerminal, MachineOptions, Offered, SpawnOptions, Stopped, TerminalLike, TerminalOptions } from "./types.js" */
 
 /** All of a stream. @returns {Promise<Uint8Array<ArrayBuffer>>} */
 async function bytesOfStream(stream) {
@@ -114,6 +114,16 @@ export class Machine {
    */
   spawn(command, options) {
     return this.#jobs.spawn(command, options);
+  }
+  /**
+   * Runs a program in a terminal of its own, beside the console and all others: the user's login
+   * shell, if nothing else is said. Resolves when it runs, and fails if it cannot start.
+   * @param {TerminalLike} terminal where it is to show, and what types at it
+   * @param {TerminalOptions} [options]
+   * @returns {Promise<GuestTerminal>}
+   */
+  openTerminal(terminal, options) {
+    return this.#jobs.openTerminal(terminal, options);
   }
   /**
    * What is in a file of the guest.

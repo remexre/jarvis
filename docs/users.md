@@ -65,8 +65,9 @@ root, with a color in between.
 
 ## How it is made
 
-`/init` sets up the home and runs `login -f user`. `linux/etc` has the files of `/etc`, and
-`pkgs/shadow` and `pkgs/opendoas` are the programs, which are on the disk `base`. Nix lets nobody
+`/init` sets up the home and runs `login -f user` at the console.
+[More terminals](embedding.md#more-terminals) get their login shell from `/bin/pageexec`, without
+`login`. `linux/etc` has the files of `/etc`, and `pkgs/shadow` and `pkgs/opendoas` are the programs, which are on the disk `base`. Nix lets nobody
 make a set-user-id file, so `mkDisk` sets that bit when it packs the image.
 
 `usercheck` in the guest checks all this, `scripts/check-sets.sh` runs it, and

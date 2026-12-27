@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { boot, loadImages } from "./jarvis/index.js";
 import { test } from "./exectest.js";
+import { test as testTerminals, testEnd } from "./openterminaltest.js";
 import { Browser, endAll } from "./webdriver.js";
 import { guest } from "./check-page.js";
 
@@ -14,7 +15,7 @@ if (o.page) {
   const b = await Browser.launch({ dir: o.dir });
   await b.open("/?log");
   await guest(b).until("the machine", async () => /^running/.test(await guest(b).status()));
-  lines = await b.js('return import("/exectest.js").then(({ test }) => test(machine))');
+  lines = await b.js('return Promise.all(["/openterminaltest.js", "/exectest.js"].map((f) => import(f))).then(async ([t, e]) => [...(await t.test(machine)), ...(await e.test(machine))])');
   await b.close();
   endAll();
 } else {
@@ -33,8 +34,10 @@ if (o.page) {
   const js = await plain.exec(["js", "-e", "console.log('here')"]);
   lines.push(`${js.code !== 0 && !js.stdout && /no JavaScript processes/.test(js.stderr) ? "ok  " : "FAIL"} without JavaScript processes, starting one fails: ${js.stderr.trim()}`);
   plain.terminate();
-  machines[2].stop();
-  await Promise.all([machines[1].stopped, machines[2].stopped]);
+  // These have no console that anybody looks at.
+  const terminals = await testTerminals(machines[0]);
+  lines.push(...terminals, await testEnd(machines[2], () => (machines[2].stop(), machines[2].stopped)));
+  await machines[1].stopped;
   lines.push(...(await test(machines[0])));
 }
 console.log(lines.join("\n"));
