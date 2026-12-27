@@ -1,0 +1,18 @@
+name: Nix
+description: Nix, with the binary cache to read from, and room for its store
+runs:
+  using: composite
+  steps:
+    # 14 GB are free, and these are another 20 that nothing here uses.
+    - shell: bash
+      run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/hostedtoolcache/CodeQL /usr/local/.ghcup
+    - uses: cachix/install-nix-action@v31
+      with:
+        extra_nix_config: |
+          accept-flake-config = true
+          max-jobs = 2
+    - uses: cachix/cachix-action@v17
+      with:
+        name: ${{ env.CACHE }}
+        authToken: ${{ env.CACHIX_AUTH_TOKEN }}
+        skipPush: true # .github/cache.sh chooses

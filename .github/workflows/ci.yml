@@ -1,0 +1,28 @@
+# Builds and tests everything, and keeps it in the binary cache that flake.nix names: README.md,
+# "CI". Pushing to that takes the secret CACHIX_AUTH_TOKEN. Pull requests from forks do not get
+# it, and only read from the cache.
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+# A compiler takes hours, so do not throw one away for the next commit.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  CACHE: jarvis
+  CACHIX_AUTH_TOKEN: ${{ github.event_name != 'pull_request' && secrets.CACHIX_AUTH_TOKEN || '' }}
+
+jobs:
+  # Each in a job of its own, since a job may take six hours. A few seconds if the cache has them.
+  cheri-llvm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/nix
+      - run: .github/cache.sh build cheri-llvm
