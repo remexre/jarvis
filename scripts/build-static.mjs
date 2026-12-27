@@ -6,7 +6,7 @@
 //
 // What is large and not a disk is packed with zstd, under the same name: few servers compress
 // such files, and web/jarvis/unpack.js looks at what is in them. Needs Node 22.15 or later.
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { constants, zstdCompressSync } from "node:zlib";
 
@@ -25,7 +25,7 @@ rmSync(out, { recursive: true, force: true });
 mkdirSync(`${out}/images`, { recursive: true });
 
 const web = new URL("../web/", import.meta.url);
-const copy = (from, to) => cpSync(from, `${out}/${to}`, { dereference: true });
+const copy = (from, to) => copyFileSync(from, `${out}/${to}`);
 // The pages, and what they import, and so on, but the library whole.
 const files = new Set([...readdirSync(web).filter((f) => f.endsWith(".html")), "isolate-worker.js"]);
 for (const f of files) {

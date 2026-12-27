@@ -52,8 +52,8 @@ const loads = (s, path) => s.requests.filter((r) => r.path === path).length;
 
 const HTML = (script, before = "") => `<!doctype html><title>x</title>${before}<div id="status">loading</div><div id="screen" style="height: 20em"></div>
 <script type="module">
-  import { boot, isolate } from "./jarvis/index.js";
-  import { Terminal } from "./jarvis/term.js";
+  import { boot, isolate } from "./jarvis/jarvis/index.js";
+  import { Terminal } from "./jarvis/jarvis/term.js";
   const say = (s) => (document.getElementById("status").textContent = s);
   try {
     ${script}
@@ -144,7 +144,7 @@ const parts = {
     await has(pathToFileURL(`${o.site}/index.html`).href, /They have to come from a web server/, "a page from a file says so");
   },
 
-  // A page of one's own, above jarvis's directory.
+  // A page of one's own, above the site's directory.
   async own() {
     const at = "/blog/jarvis/";
     const isolating = (worker) => HTML(`await isolate({ worker: ${JSON.stringify(worker)} });`);
@@ -153,7 +153,7 @@ const parts = {
       "/blog/below.html": isolating("jarvis/isolate-worker.js"),
       "/blog/absent.html": isolating("absent.js"),
       "/blog/good.html": isolating("sw.js"),
-      "/blog/sw.js": 'importScripts("jarvis/isolate-worker.js");',
+      "/blog/sw.js": 'importScripts("jarvis/jarvis/isolate-worker.js");',
       "/blog/theirs.js": "addEventListener('fetch', () => {});",
     };
     const s = await serve({ at, pages });

@@ -26,3 +26,25 @@ jobs:
       - uses: actions/checkout@v6
       - uses: ./.github/nix
       - run: .github/cache.sh build cheri-llvm
+  guest-llvm:
+    needs: cheri-llvm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/nix
+      - run: .github/cache.sh build guest-llvm
+
+  check:
+    needs: guest-llvm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/nix
+      - run: nix flake check -L --keep-going
+      - run: nix build -L --keep-going --no-link .#all
+        if: ${{ !cancelled() }}
+      # Also what passed beside something that failed, so that it is not done again.
+      - run: .github/cache.sh push
+        if: ${{ !cancelled() }}

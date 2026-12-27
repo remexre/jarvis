@@ -133,10 +133,10 @@ On one shared 4-core cloud machine, under Node 22, with the default 256 MiB of R
 
 | | |
 |---|---|
-| From `boot()` to the end of a first `exec("true")` | @BOOT1@ s, or @BOOTN@ s for each of @N@ at once |
-| `exec(["true"])`, and `exec("true")`, which starts bash | @EXEC@ ms and @EXECSH@ ms |
-| Memory for each, when it has just booted | @MEM@ MB. It grows with what the guest uses, up to its RAM and that |
-| A machine with nothing to do | under 1% of a processor |
+| From `boot()` to the end of a first `exec("true")` | 1.5 s, or 2.9 s for each of 4 at once |
+| `exec(["true"])`, and `exec("true")`, which starts bash | 10 ms and 30 ms |
+| Memory for each, when it has just booted | about 160 MB. It grows with what the guest uses, up to its RAM and that |
+| A machine with nothing to do | about 1% of a processor |
 
 What they do not have, and an environment may want:
 
