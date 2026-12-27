@@ -1,4 +1,4 @@
-# The tools to build and run jarvis. flake.nix is what calls this.
+# The tools to build and run jarvis, for `nix develop`.
 {
   pkgs,
   # The Sail compiler, and what else scripts/build-sail.sh needs. x86-64 only.

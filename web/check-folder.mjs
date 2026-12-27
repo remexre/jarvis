@@ -84,7 +84,7 @@ try {
   const saved = () => until("everything to be saved", () => b.js("return files.mounts.at(-1).unsaved === 0"));
   await saved();
   ok(await outside.read("a"), "one\ntwo\n", "and it is in the folder");
-  ok(await sh("filetest 1 300 t && filetest 2 300 t", 300), "filetest: seed 1 passed\nfiletest: seed 2 passed", "random reads and writes");
+  ok(await sh("filetest 1 300 t && filetest 2 300 t"), "filetest: seed 1 passed\nfiletest: seed 2 passed", "random reads and writes");
   ok(await sh("mkdir -p d/e; echo x >d/e/f; mv d g; find g; mv a g/b; cat g/b; ls"), "g\ng/e\ng/e/f\none\ntwo\ng      hello  t", "directories, and moving things");
   ok(await sh("echo new >c; echo old >c2; mv c c2; cat c2; ls c; rm c2 t; rm -r g; ls"), "new\nls: c: No such file or directory\nhello", "replacing and removing");
   ok(await sh("exec 3<>u; echo kept >&3; rm u; cat /proc/self/fd/3; exec 3>&-; ls"), "kept\nhello", "an open file outlives its name");
@@ -110,7 +110,7 @@ try {
 
   // Closing the page: what a program has closed a while ago is there, and files are whole.
   await sh("seq 1 20000 >big; sleep 2; echo last >fresh");
-  await until("a question before leaving", () => b.js("return files.mounts.at(-1).unsaved > 0")).catch(() => {});
+  await until("a question before leaving", () => b.js("return files.mounts.at(-1).unsaved > 0"), 60).catch(() => {});
   await saved();
   await start();
   await openMenu();

@@ -29,11 +29,11 @@ try {
   console.log(`     ${b.name}`);
   ok(await sh("pwd; id -un"), "/home/user\nuser", "the shell starts in /home/user");
   const t0 = performance.now();
-  const check = await sh(`SEEDS=${o.seeds} doas filecheck ~`, 600);
+  const check = await sh(`SEEDS=${o.seeds} doas filecheck ~`, 1800);
   console.log(check.replace(/^/gm, "     "));
   ok(/filecheck: 0 failed$/.test(check), true, `a Linux file system, in ${((performance.now() - t0) / 1000).toFixed(1)}s`);
   await start();
-  ok(await sh("doas filecheck ~ again", 60), await sh("echo 'ok   everything is as it was'; echo 'filecheck: 0 failed'"), "and after a reload");
+  ok(await sh("doas filecheck ~ again"), await sh("echo 'ok   everything is as it was'; echo 'filecheck: 0 failed'"), "and after a reload");
 
   // The archive, against what the guest says of the same files.
   await sh("doas chown -R user:user ~; mkdir -p 'dir/\u00fcber' && echo hello >'dir/\u00fcber/file' && ln dir/*/file dir/hard && rm -f p null suid");
@@ -75,7 +75,7 @@ try {
 
   // No more space.
   if (/firefox/.test(b.name)) {
-    ok(/No space left/.test(await sh("dd if=/dev/zero of=big bs=1M count=200", 120)), true, "a full disk says so");
+    ok(/No space left/.test(await sh("dd if=/dev/zero of=big bs=1M count=200")), true, "a full disk says so");
     ok(await sh("wc -l <log"), await sh("tail -n 1 log | cut -d' ' -f2"), "and leaves other files alone");
     ok(await sh("rm big && echo x >small && cat small"), "x", "removing something helps");
     await start();

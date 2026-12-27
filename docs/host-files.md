@@ -153,7 +153,7 @@ the price of seeing the host's changes that much later. Nobody has built that. W
 
 `scripts/check-files.sh [node|firefox]` runs `linux/files/check.sh` in the guest and
 compares both sides afterwards. `web/check-serve.mjs` is about who the page's server
-refuses. `nix build .#checks` has both. By hand, on scratch directories:
+refuses. `nix flake check` has both. By hand, on scratch directories:
 
 - 60 runs of 400 random system calls gave the same results on the mount as on tmpfs,
   but for holes and the end of a directory in `lseek()`.

@@ -246,12 +246,14 @@ let
     musl = sources.cheri-musl;
   };
 in
-packages // {
-  # What linux/sets/llvm.prof.xz and then llvm.order.xz are copies of, for when the guest's clang
-  # has changed: see scripts/build-pgo.sh. The first compiles it once more.
-  guest-llvm-prof = pgo "prof" cheri.sets.guest-llvm.for-pgo;
-  guest-llvm-order = pgo "order" cheri.sets.guest-llvm;
-  # Everything but the tests, and the tests. Each piece is a link in the result.
-  all = linkFarm "jarvis" packages;
-  checks = linkFarm "jarvis-checks" checks // checks // { each = checks; };
+{
+  inherit checks;
+  packages = packages // {
+    # What linux/sets/llvm.prof.xz and then llvm.order.xz are copies of, for when the guest's clang
+    # has changed: see scripts/build-pgo.sh. The first compiles it once more.
+    guest-llvm-prof = pgo "prof" cheri.sets.guest-llvm.for-pgo;
+    guest-llvm-order = pgo "order" cheri.sets.guest-llvm;
+    # Everything else, as links in the result.
+    all = linkFarm "jarvis" packages;
+  };
 }

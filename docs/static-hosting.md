@@ -136,7 +136,7 @@ JavaScript process, with files in `/home` from one visit to the next:
 - in a page above jarvis's directory, with a service worker beside it.
 
 It also checks each of the messages above, that nothing touches a service worker that is not
-ours, and that ours leaves. `nix build .#checks.static-firefox` is the same, and with
+ours, and that ours leaves. `nix build .#checks.x86_64-linux.static-firefox` is the same, and with
 `$CHROMIUM` it passes in Chromium 159.
 
 The other tests of the page can use the directory too: with `SITE=target/static`,

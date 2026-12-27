@@ -9,7 +9,7 @@
 # from LLVM's releases.
 #
 # Needs: clang and lld 15 or later, a C compiler for the host as `cc`, flex,
-# bison, bc, perl, rsync, curl, bzip2 and xz. shell.nix has them.
+# bison, bc, perl, rsync, curl, bzip2 and xz. nix/shell.nix has them.
 # Usage: scripts/build-linux.sh [firmware|kernel|rootfs]...   (default: all)
 set -euo pipefail
 cd "$(dirname "$0")/.."

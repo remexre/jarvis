@@ -54,18 +54,17 @@ browser or under Node, JavaScript programs run as processes.
 | `linux/gdb/` | what the kernel does for a debugger, its test, and the example to debug |
 | `linux/bench/` | what `scripts/bench.sh` times in the guest |
 | `linux/files/` | fixes to the kernel's 9p client, and tests, for directories of the host |
-| `flake.nix`, `nix/` | the shell, and a [Nix package](#nix-packages) for each piece; `default.nix` and `shell.nix` are the same without flakes |
+| `flake.nix`, `nix/` | the shell, and a [Nix package](#nix-packages) for each piece |
 
 ## Build and test
 
 Rust 1.82 or later, and Node 18 or later for the wasm runners, 22.15 for
 `scripts/build-static.mjs`.
 
-With Nix, no rustup needed, either of these gives a shell with everything below:
+With Nix, no rustup needed, this gives a shell with everything below:
 
 ```sh
 nix develop                       # nix develop .#sail adds what build-sail.sh needs
-nix-shell                         # or nix-shell --arg sail true
 ```
 
 With direnv, `direnv allow` once does the same whenever you are in the
@@ -174,7 +173,8 @@ into `target/`.
 ```sh
 nix build .#cheri-images          # one piece, by name
 nix build .#all                   # every piece; result/ has a link to each
-nix build .#checks                # all the tests, or one: .#checks.js
+nix flake check -L                # all the tests
+nix build -L .#checks.x86_64-linux.js    # one of them
 nix run                           # serves the page, with CHERI Linux: .#jarvis-web
 nix run .#jarvis-run -- linux --dir "$(nix build .#cheri-images --no-link --print-out-paths)"
 ```
@@ -183,9 +183,11 @@ The page is on port 8000. For another, `nix run . -- --port 8001`; the `.` is ne
 before `--`. To keep files, `nix run . -- --mount ~/jarvis-home`, and they are on
 `/mnt`.
 
-A flake sees only what git tracks, so `git add` a new file first. Without flakes, it
-is `nix build -f . cheri-images` or `nix-build -A cheri-images`, for the same
-packages.
+A flake sees only what git tracks, so `git add` a new file first.
+
+Nix asks whether to trust `jarvis.cachix.org`, where [CI](#ci) puts what it has built. If you
+say yes, nothing that is there is built again. That takes a trusted user: where Nix ignores the
+setting instead, add the two lines of `nixConfig` in `flake.nix` to the system's configuration.
 
 | Package | What | Built from |
 |---|---|---|
@@ -216,16 +218,20 @@ and `js-firefox` (`scripts/check-js.sh`), `page` and `page-firefox`
 (`scripts/check-terminal.sh`), `static-firefox` (`scripts/check-static.sh`), `gdb` and
 `gdb-firefox` (`scripts/check-gdb.sh`), and `sail` (5000 random programs in lockstep).
 
-In CI:
+A check that fails ends with the lines that say what did, and one that has passed is not run
+again until something that it uses changes. Its transcript is `log` in the result.
 
-- `nix build .#all .#checks` is the whole job. It needs a binary cache to push to,
-  or LLVM is built every time.
-- Push what `nix build .#all .#checks --no-link --print-out-paths` prints. `all`
-  links to every package, so the cache gets `cheri-llvm` too, and not only what the
-  images refer to. A check that is in the cache is not run again.
-- `cheri-llvm` wants a builder with the `big-parallel` feature, which Nix gives any
-  Linux machine unless told otherwise. To have it as a job of its own, build it
-  first by name.
+### CI
+
+`.github/workflows/ci.yml` builds and checks every commit on `main`, and pushes the results to
+the cache, for which the repository has a secret, `CACHIX_AUTH_TOKEN`. Without it, or in a pull
+request from a fork, it only reads from the cache.
+
+- `cheri-llvm` and `guest-llvm`, which take hours on GitHub's machines, have jobs of their own,
+  which end at once if the cache has them. They are pinned there, since what is used least
+  goes first when a cache is full, and nothing asks for a compiler while its results are there.
+- Only results are pushed, with what they need to run. Sources are not: LLVM's alone would fill
+  a small cache in a few versions.
 - Only `linux/cheri/llvm.patch`, the commit in `nix/packages/sources.nix` or a new
   `flake.lock` rebuilds `cheri-llvm`. A new lock file rebuilds everything.
 

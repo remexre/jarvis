@@ -27,7 +27,7 @@ const statusNow = () => b.js("return document.getElementById('status')?.textCont
 async function has(url, want, what) {
   await b.open(url);
   let got;
-  for (const end = Date.now() + 10_000; Date.now() < end && !want.test(got); await sleep(50)) got = await statusNow();
+  for (const end = Date.now() + 120_000; Date.now() < end && !want.test(got); await sleep(50)) got = await statusNow();
   ok(want.test(got) || got, true, what);
 }
 /** Uses the machine: a disk, a JavaScript process and /home. Without a URL, in the page that is open. */
@@ -91,7 +91,7 @@ const parts = {
     if (firefox) clean(s, "nobody asked for a part of a file");
     s.gone.add("/foo/bar/isolate-worker.js");
     await b.open(`${s.url}mounts.json`);
-    await guest(b).until("the service worker to leave", async () => !(await workers()).length, 10);
+    await guest(b).until("the service worker to leave", async () => !(await workers()).length);
     ok(true, true, "the service worker leaves when it is gone from the server");
   },
 
@@ -104,10 +104,10 @@ const parts = {
       await b.open(`${s.url}?log`);
       await prompt();
       const before = pieces();
-      const functions = await b.js("return Promise.race([machine.compiled, new Promise((f) => setTimeout(f, 90000, 'too slow'))])");
+      const functions = await b.js("return Promise.race([machine.compiled, new Promise((f) => setTimeout(f, 900000, 'too slow'))])");
       return { functions, fetched: pieces() - before, args: /ahead=\S*/.exec(await sh("cat /proc/cmdline"))?.[0] };
     };
-    const cc = () => sh("echo 'int main() { return 7; }' >/tmp/a.c && cc /tmp/a.c -o /tmp/a && /tmp/a; echo $?", 120);
+    const cc = () => sh("echo 'int main() { return 7; }' >/tmp/a.c && cc /tmp/a.c -o /tmp/a && /tmp/a; echo $?");
     const first = await visit();
     ok([first.fetched, first.functions < 1000, first.args], [0, true, undefined], `at first there is little to compile ahead (${first.functions} functions), and nothing is fetched for it`);
     ok(await cc(), "7", "the compiler works");

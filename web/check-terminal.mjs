@@ -19,15 +19,19 @@ const rows = () => b.js(`
   for (let y = 0; y < size.rows; y++) all.push(active.getLine(active.viewportY + y)?.translateToString().trimEnd() ?? "");
   while (all.at(-1) === "") all.pop();
   return all;`);
-/** Waits until what `get` gets passes a check, and complains if it does not. */
-async function wait(what, get, check) {
+/**
+ * Waits until what `get` gets passes a check, and complains if it does not. The limit is only
+ * for what never comes: other tests may keep every processor here busy.
+ */
+async function wait(what, get, check, seconds = 60) {
   let got;
-  for (const end = Date.now() + 10_000; Date.now() < end; await new Promise((r) => setTimeout(r, 30)))
-    if (check((got = await get()))) return console.log(`ok    ${what}`);
+  for (const end = Date.now() + 1000 * seconds; Date.now() < end; await new Promise((r) => setTimeout(r, 30)))
+    if (check((got = await get()))) return console.log(`ok    ${what}`), true;
   failed++;
   console.log(`FAIL  ${what}. There is:\n${got.slice(-12).join("\n")}`);
+  return false;
 }
-const see = (what, check) => wait(what, rows, check);
+const see = (what, check, seconds) => wait(what, rows, check, seconds);
 const same = (what, get, ...want) => wait(what, get, (got) => got.join() === want.join());
 const PROMPT = "user@jarvis ~ $";
 /** The rows from the last command that starts like this, once it has ended. */
@@ -48,7 +52,7 @@ try {
   const prefs = { "dom.events.testing.asyncClipboard": true };
   b = await Browser.launch({ dir: o.dir, terminal: o.terminal, prefs });
   await b.open("/");
-  await see("a prompt", (all) => all.at(-1) === PROMPT);
+  if (!(await see("a prompt", (all) => all.at(-1) === PROMPT, 600))) throw new Error("nothing else can work");
 
   await run(`echo helo wrld${KEY.Left.repeat(3)}o`);
   await see("typing, and editing with the arrows", says("echo helo world", "helo world"));
@@ -58,11 +62,11 @@ try {
   // The line is drawn, not a character of the font, which has no Chinese either.
   await same("their pieces came when they showed", pieces, "bold-latin", "regular-greek", "regular-latin");
 
-  await run("sleep 100");
-  // Before sleep has the terminal, ^C would go to the shell, which ignores it.
-  await new Promise((r) => setTimeout(r, 500));
+  // Before a program has the terminal, keys like ^C go to the shell.
+  const ready = (program) => run(`sh -c 'echo ready; exec ${program}'`).then(() => see(`${program} runs`, (all) => all.at(-1) === "ready"));
+  await ready("sleep 1000");
   await b.keys("c", "Control");
-  await see("^C", says("sleep 100", "^C"));
+  await see("^C", says("sh -c", "ready", "^C"));
   await b.keys("echo one two three");
   await b.keys("b", "Alt");
   await b.keys("w", "Control");
@@ -79,13 +83,12 @@ try {
 
   // The clipboard is full, but this has to reach od, by way of a terminal that takes
   // ^V for "the next key as it is", so twice.
-  await run("od -c");
-  await new Promise((r) => setTimeout(r, 500));
+  await ready("od -c");
   await b.keys("v", "Control");
   await b.keys("v", "Control");
   await run("");
   await b.keys("d", "Control");
-  await see("^V goes to the program", (all) => after(all, "od")?.some((l) => /^0000000 +026 +\\n$/.test(l)));
+  await see("^V goes to the program", (all) => after(all, "sh -c")?.some((l) => /^0000000 +026 +\\n$/.test(l)));
 
   await run("echo pick this one");
   await see("a line to select", says("echo pick", "pick this one"));
@@ -108,8 +111,10 @@ try {
   const large = await size();
   await run("stty size");
   await see("the guest has the size", says("stty size", large));
-  await run("sh -c 'trap \"stty size; exit\" WINCH; while :; do sleep 1; done'");
+  await run("sh -c 'trap \"stty size; exit\" WINCH; echo ready; while :; do sleep 1; done'");
+  await see("a program that waits for that", (all) => all.at(-1) === "ready");
   await b.js("document.body.style.width = '600px'; document.body.style.height = '400px'");
+  await wait("the terminal gets smaller", async () => [await size()], ([now]) => now !== large);
   await new Promise((r) => setTimeout(r, 500));
   const small = await size();
   await see("programs hear of a new one", (all) => all.at(-2) === small);
@@ -162,11 +167,11 @@ try {
   await same("a selection", () => pixels([4, 16], [5, 16]), "ffffff", "000000");
   await shot("colors");
   await same("the machine still runs", async () => [await b.js("return document.getElementById('status').textContent")], "running");
-  console.log(`terminal: ${failed} failed, in ${b.name}`);
 } catch (e) {
   console.error(e);
   failed++;
 }
 await b?.close();
 endAll();
+console.log(`terminal: ${failed} failed, in ${b?.name}`);
 process.exit(failed ? 1 : 0);

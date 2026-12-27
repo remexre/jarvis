@@ -59,7 +59,7 @@ export class Browser {
     driver.on("error", () => {}); // said below
     kids.push(driver);
     for (let i = 0; !(await b.#wd("GET", "/status").catch(() => false)); i++) {
-      if (i === 100) throw new Error(`${program} does not answer. Is it on PATH?`);
+      if (i === 1200) throw new Error(`${program} does not answer. Is it on PATH?`);
       await new Promise((r) => setTimeout(r, 100));
     }
     const wanted = CHROMIUM

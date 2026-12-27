@@ -17,7 +17,8 @@ export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export function guest(b) {
   const log = () => b.js("return globalThis.term?.log ?? ''");
   const status = () => b.js("return document.getElementById('status').textContent");
-  async function until(what, f, seconds = 60) {
+  // The limits are only for what never comes: other tests may keep every processor here busy.
+  async function until(what, f, seconds = 600) {
     for (const end = Date.now() + 1000 * seconds; ; await sleep(30)) {
       const r = await f();
       if (r) return r;
@@ -30,9 +31,12 @@ export function guest(b) {
     await until("the machine", async () => /^(running|Error|.*damaged)/.test(await status()));
     await prompt();
     // The same shell and programs whether or not there are disks with others.
+    const { length } = await log();
     await type("export PATH=/bin:$PATH; exec sh");
-    await sleep(300);
-    await prompt();
+    await until("another shell", async () => {
+      const [, after] = (await log()).slice(length).split("exec sh");
+      return after && PROMPT.test(after);
+    });
   }
   const type = (line) => b.js("machine.type(new TextEncoder().encode(arguments[0] + '\\r'))", line);
   /**
