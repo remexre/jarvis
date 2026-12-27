@@ -278,6 +278,23 @@ index dd0aad05e3ffa149fd84804f6378c076f2da950b..98ce485e299025c74b7515280ef15c10
                    DiagnosticsEngine::ak_attr_info);
    return DB;
  }
+diff --git a/clang/include/clang/Basic/Builtins.h b/clang/include/clang/Basic/Builtins.h
+index 3a5e31de2bc507833b2cba321632daae6d2fba2b..e4ce8c4a9fd5dfc4d5e23e96a17d9cb3b311b50c 100644
+--- a/clang/include/clang/Basic/Builtins.h
++++ b/clang/include/clang/Basic/Builtins.h
+@@ -246,6 +246,12 @@ public:
+   /// such.
+   void initializeBuiltins(IdentifierTable &Table, const LangOptions& LangOpts);
+ 
++  /// The ID of a builtin that initializeBuiltins() left out, or 0. Those of the
++  /// target that have a prefix of their own are most of all builtins, such as
++  /// the thousands for vectors on RISC-V, and few files have any.
++  unsigned findLateBuiltin(llvm::StringRef Name,
++                           const LangOptions &LangOpts) const;
++
+   /// Return the identifier name for the specified builtin,
+   /// e.g. "__builtin_abs".
+   std::string getName(unsigned ID) const;
 diff --git a/clang/include/clang/Basic/Diagnostic.h b/clang/include/clang/Basic/Diagnostic.h
 index c7a627600f3ccb81a0d5fcede01cd16d60dcabdd..1468aa1e8d722927dd928f56b779168832346d96 100644
 --- a/clang/include/clang/Basic/Diagnostic.h
@@ -375,6 +392,50 @@ index c7a627600f3ccb81a0d5fcede01cd16d60dcabdd..1468aa1e8d722927dd928f56b7791688
      assert(getArgKind(Idx) != DiagnosticsEngine::ak_std_string &&
             "invalid argument accessor!");
      return DiagStorage.DiagArgumentsVal[Idx];
+diff --git a/clang/include/clang/Basic/IdentifierTable.h b/clang/include/clang/Basic/IdentifierTable.h
+index e4044bcdfcc60fcb3dc2bc5216dcdce417c2923d..89937b94ea3fc93be9f2298072254bee7bfe8c0c 100644
+--- a/clang/include/clang/Basic/IdentifierTable.h
++++ b/clang/include/clang/Basic/IdentifierTable.h
+@@ -39,6 +39,10 @@
+ 
+ namespace clang {
+ 
++namespace Builtin {
++class Context;
++}
++
+ class DeclarationName;
+ class DeclarationNameTable;
+ class IdentifierInfo;
+@@ -668,7 +672,18 @@ class IdentifierTable {
+ 
+   IdentifierInfoLookup* ExternalLookup;
+ 
++  /// Builtins of the target that get their ID when their name comes up.
++  const Builtin::Context *LateBuiltins = nullptr;
++  const LangOptions *LateBuiltinOpts = nullptr;
++  void addLateBuiltin(IdentifierInfo &II, StringRef Name);
++
+ public:
++  void setLateBuiltins(const Builtin::Context &Builtins,
++                       const LangOptions &LangOpts) {
++    LateBuiltins = &Builtins;
++    LateBuiltinOpts = &LangOpts;
++  }
++
+   /// Create the identifier table.
+   explicit IdentifierTable(IdentifierInfoLookup *ExternalLookup = nullptr);
+ 
+@@ -714,6 +729,9 @@ public:
+     // contents.
+     II->Entry = &Entry;
+ 
++    if (LateBuiltins && Name.starts_with("__builtin_"))
++      addLateBuiltin(*II, Name);
++
+     return *II;
+   }
+ 
 diff --git a/clang/include/clang/Lex/ExternalPreprocessorSource.h b/clang/include/clang/Lex/ExternalPreprocessorSource.h
 index 51c11c3adf6e73b12b0cd2324a033e5ae9590075..b2db8a47298557779f6f056d804a6cedfcc5a2ba 100644
 --- a/clang/include/clang/Lex/ExternalPreprocessorSource.h
@@ -573,6 +634,53 @@ index db1ad8956518956fe9b7a97cce9d8b33b82c56b7..3460a6377f64530ffcb1166f29ffc1ad
    }
  }
  
+diff --git a/clang/lib/Basic/Builtins.cpp b/clang/lib/Basic/Builtins.cpp
+index 885abdc152e3a55c2c1309552e5788225568656d..6aef9ecaa17ecc8b7e51c28593ce44177114fce9 100644
+--- a/clang/lib/Basic/Builtins.cpp
++++ b/clang/lib/Basic/Builtins.cpp
+@@ -197,6 +197,22 @@ static bool builtinIsSupported(const llvm::StringTable &Strings,
+   return true;
+ }
+ 
++unsigned
++Builtin::Context::findLateBuiltin(llvm::StringRef Name,
++                                  const LangOptions &LangOpts) const {
++  unsigned ID = FirstTSBuiltin;
++  for (const auto &Shard : TargetShards) {
++    llvm::StringRef Rest = Name;
++    if (!Shard.NamePrefix.empty() && Rest.consume_front(Shard.NamePrefix))
++      for (const auto &[N, I] : llvm::enumerate(Shard.Infos))
++        if ((*Shard.Strings)[I.Offsets.Name] == Rest &&
++            builtinIsSupported(*Shard.Strings, I, LangOpts))
++          return ID + N;
++    ID += Shard.Infos.size();
++  }
++  return NotBuiltin;
++}
++
+ /// initializeBuiltins - Mark the identifiers for all the builtins with their
+ /// appropriate builtin ID # and mark any non-portable builtin identifiers as
+ /// such.
+@@ -215,12 +231,18 @@ void Builtin::Context::initializeBuiltins(IdentifierTable &Table,
+     assert(ID == FirstTSBuiltin && "Should have added all non-target IDs!");
+ 
+     // Step #2: Register target-specific builtins.
+-    for (const auto &Shard : TargetShards)
++    for (const auto &Shard : TargetShards) {
++      // These wait for findLateBuiltin().
++      if (!Shard.NamePrefix.empty()) {
++        ID += Shard.Infos.size();
++        continue;
++      }
+       for (const auto &I : Shard.Infos) {
+         if (builtinIsSupported(*Shard.Strings, I, LangOpts))
+           Table.get(I.getName(Shard)).setBuiltinID(ID);
+         ++ID;
+       }
++    }
+ 
+     // Step #3: Register target-specific builtins for AuxTarget.
+     for (const auto &Shard : AuxTargetShards)
 diff --git a/clang/lib/Basic/Diagnostic.cpp b/clang/lib/Basic/Diagnostic.cpp
 index e33e843db6a44c52f8db5c421a68741a21a577a8..228513eee3b0ef2d4ade08a491228090e34e4549 100644
 --- a/clang/lib/Basic/Diagnostic.cpp
@@ -595,6 +703,22 @@ index e33e843db6a44c52f8db5c421a68741a21a577a8..228513eee3b0ef2d4ade08a491228090
      else
        FormattedArgs.push_back(
            std::make_pair(DiagnosticsEngine::ak_c_string,
+diff --git a/clang/lib/Basic/IdentifierTable.cpp b/clang/lib/Basic/IdentifierTable.cpp
+index 953bbe93d72902a96f127bd12c9c8ba406e657ae..ac49ed578c041421d4edf6a1abe0667ab74f247e 100644
+--- a/clang/lib/Basic/IdentifierTable.cpp
++++ b/clang/lib/Basic/IdentifierTable.cpp
+@@ -61,6 +61,11 @@ IdentifierIterator *IdentifierInfoLookup::getIdentifiers() {
+   return new EmptyLookupIterator();
+ }
+ 
++void IdentifierTable::addLateBuiltin(IdentifierInfo &II, StringRef Name) {
++  if (unsigned ID = LateBuiltins->findLateBuiltin(Name, *LateBuiltinOpts))
++    II.setBuiltinID(ID);
++}
++
+ IdentifierTable::IdentifierTable(IdentifierInfoLookup *ExternalLookup)
+     : HashTable(8192), // Start with space for 8K identifiers.
+       ExternalLookup(ExternalLookup) {}
 diff --git a/clang/lib/Basic/Stack.cpp b/clang/lib/Basic/Stack.cpp
 index 8cbb84943f8d3e3697f1a8f2a2f0a98eb2fb6d64..174a6cb9e410a1d07d0f2dd387684b8486201412 100644
 --- a/clang/lib/Basic/Stack.cpp
@@ -610,6 +734,18 @@ index 8cbb84943f8d3e3697f1a8f2a2f0a98eb2fb6d64..174a6cb9e410a1d07d0f2dd387684b84
    size_t StackUsage = (size_t)std::abs(StackDiff);
  
    // If the stack pointer has a surprising value, we do not understand this
+diff --git a/clang/lib/Lex/Preprocessor.cpp b/clang/lib/Lex/Preprocessor.cpp
+index bcd3ea60ce3da66e9197d8f664a255ff774b00a5..8b3d593ef604ccea6d6032a08ad36649eeb4e35b 100644
+--- a/clang/lib/Lex/Preprocessor.cpp
++++ b/clang/lib/Lex/Preprocessor.cpp
+@@ -198,6 +198,7 @@ void Preprocessor::Initialize(const TargetInfo &Target,
+ 
+   // Initialize information about built-ins.
+   BuiltinInfo->InitializeTarget(Target, AuxTarget);
++  Identifiers.setLateBuiltins(*BuiltinInfo, LangOpts);
+   HeaderInfo.setTarget(Target);
+ 
+   // Populate the identifier table with info about keywords for the current language.
 diff --git a/clang/lib/Serialization/ASTReader.cpp b/clang/lib/Serialization/ASTReader.cpp
 index d75174a4455dfc287265e29d6028183eacb52d39..c322d1f941648c79ce7a37210d380e26bf594ad0 100644
 --- a/clang/lib/Serialization/ASTReader.cpp
@@ -1282,6 +1418,29 @@ index 2de26c0c1f7c7c76ea975871f6d86ac44cf641c5..ac5af30cc0722d0c0b7277e98797cfd7
      size_t IsResizable : 1;
      size_t IsLarge : 1;
      size_t SmallSize : 4;
+diff --git a/llvm/include/llvm/Object/Archive.h b/llvm/include/llvm/Object/Archive.h
+index 9a4311993acd268692e6d7df96023bcdf846a532..857ebc618030cdb424931d897c42e8165e1af821 100644
+--- a/llvm/include/llvm/Object/Archive.h
++++ b/llvm/include/llvm/Object/Archive.h
+@@ -25,6 +25,7 @@
+ #include <cassert>
+ #include <cstdint>
+ #include <memory>
++#include <optional>
+ #include <string>
+ #include <vector>
+ 
+@@ -117,6 +118,10 @@ public:
+   Expected<uint64_t> getSize() const override;
+   Expected<const char *> getNextChildLoc() const override;
+   Expected<bool> isThin() const override;
++
++private:
++  /// What getSize() found.
++  mutable std::optional<uint64_t> Size;
+ };
+ 
+ // File Member Header
 diff --git a/llvm/include/llvm/ProfileData/MemProf.h b/llvm/include/llvm/ProfileData/MemProf.h
 index 9df4efd8e0853b729f530ff54f88bb391a5430e1..dc0c2129199df9a881052800ce519d9415a43313 100644
 --- a/llvm/include/llvm/ProfileData/MemProf.h
@@ -1311,6 +1470,24 @@ index 61f8febe882fd179f8291cf836d3abed1ad4c8a0..d5580ba0fba7decd7347e7f4cc9e2627
  }
  
  /// Returns the offset to the next integer (mod 2**64) that is greater than
+diff --git a/llvm/include/llvm/Support/Program.h b/llvm/include/llvm/Support/Program.h
+index da5685dd0b8b5082de0b0e6734b5a49520cf51c0..7b2f15dc5774705e42adcba650ad11235f524a1d 100644
+--- a/llvm/include/llvm/Support/Program.h
++++ b/llvm/include/llvm/Support/Program.h
+@@ -142,6 +142,13 @@ LLVM_ABI int ExecuteAndWait(
+                                       /// program shall run on.
+ );
+ 
++/// If a program sets this, to what its main() does, then the functions here
++/// call it in a fork of the process in place of executing the same file again.
++/// That saves its start: static constructors, and reading in the program. What
++/// the child gets to see is the process as it is, so this must be fine with
++/// having run already. Unix only.
++LLVM_ABI extern int (*MainForFork)(int Argc, char **Argv);
++
+ /// Similar to \ref ExecuteAndWait, but returns immediately.
+ /// \returns The \ref ProcessInfo of the newly launched process.
+ /// \note On Microsoft Windows systems, users will need to either call
 diff --git a/llvm/include/llvm/Support/SwapByteOrder.h b/llvm/include/llvm/Support/SwapByteOrder.h
 index e6d4c26838c6a79e909ec19952ba36c665cc7bff..9336102d4114a52b38768222d78a294a2429c23d 100644
 --- a/llvm/include/llvm/Support/SwapByteOrder.h
@@ -1373,6 +1550,86 @@ index 0134d68b9f0a51df799ba42e12cf857987e95138..efa9f8b5a13e644adb08e3cb9f3ccdd9
    assert(Val.getValueType().isInteger() && "Invalid AssertAlign!");
  
    // There's no need to assert on a byte-aligned pointer. All pointers are at
+diff --git a/llvm/lib/MC/MCSubtargetInfo.cpp b/llvm/lib/MC/MCSubtargetInfo.cpp
+index 3ddf4bd494f7e6c460b44d04711a00b1baf89c23..7b887f241b16e39c68c61c49f9792f8f09907f39 100644
+--- a/llvm/lib/MC/MCSubtargetInfo.cpp
++++ b/llvm/lib/MC/MCSubtargetInfo.cpp
+@@ -82,6 +82,10 @@ static void ApplyFeatureFlag(FeatureBitset &Bits, StringRef Feature,
+       // For each feature that this implies, set it.
+       SetImpliedBits(Bits, FeatureEntry->Implies.getAsBitset(), FeatureTable);
+     } else {
++      // Whatever implies a feature is only set along with it. So if it is not set, there is
++      // nothing to clear, which is so for nearly all of the 200 features that clang names.
++      if (!Bits.test(FeatureEntry->Value))
++        return;
+       Bits.reset(FeatureEntry->Value);
+ 
+       // For each feature that implies this, clear it.
+diff --git a/llvm/lib/Object/Archive.cpp b/llvm/lib/Object/Archive.cpp
+index 92f31c909efd478d307595f9a5bc1507d9dff5a0..3f69a837cce974530b8ff604d9be5d91f04cce81 100644
+--- a/llvm/lib/Object/Archive.cpp
++++ b/llvm/lib/Object/Archive.cpp
+@@ -354,8 +354,13 @@ Expected<StringRef> BigArchiveMemberHeader::getName(uint64_t Size) const {
+ }
+ 
+ Expected<uint64_t> ArchiveMemberHeader::getSize() const {
+-  return getArchiveMemberDecField("size", getFieldRawString(ArMemHdr->Size),
+-                                  Parent, this);
++  if (Size)
++    return *Size;
++  Expected<uint64_t> SizeOrErr = getArchiveMemberDecField(
++      "size", getFieldRawString(ArMemHdr->Size), Parent, this);
++  if (SizeOrErr)
++    Size = *SizeOrErr;
++  return SizeOrErr;
+ }
+ 
+ Expected<uint64_t> BigArchiveMemberHeader::getSize() const {
+@@ -415,11 +420,14 @@ Expected<unsigned> AbstractArchiveMemberHeader::getGID() const {
+ }
+ 
+ Expected<bool> ArchiveMemberHeader::isThin() const {
++  // Most are not, and this gets called several times for each member.
++  if (!Parent->isThin())
++    return false;
+   Expected<StringRef> NameOrErr = getRawName();
+   if (!NameOrErr)
+     return NameOrErr.takeError();
+   StringRef Name = NameOrErr.get();
+-  return Parent->isThin() && Name != "/" && Name != "//" && Name != "/SYM64/";
++  return Name != "/" && Name != "//" && Name != "/SYM64/";
+ }
+ 
+ Expected<const char *> ArchiveMemberHeader::getNextChildLoc() const {
+diff --git a/llvm/lib/Support/Program.cpp b/llvm/lib/Support/Program.cpp
+index 23de621c6cb73bd62f4e240734d2c6f06cdae9bb..4125b06aa10d23643bc422d7702672adc7c572a2 100644
+--- a/llvm/lib/Support/Program.cpp
++++ b/llvm/lib/Support/Program.cpp
+@@ -22,6 +22,8 @@ using namespace sys;
+ //===          independent code.
+ //===----------------------------------------------------------------------===//
+ 
++int (*sys::MainForFork)(int, char **) = nullptr;
++
+ static bool Execute(ProcessInfo &PI, StringRef Program,
+                     ArrayRef<StringRef> Args,
+                     std::optional<ArrayRef<StringRef>> Env,
+diff --git a/llvm/lib/Support/RISCVISAUtils.cpp b/llvm/lib/Support/RISCVISAUtils.cpp
+index dcccd489ad0f4ee2a8dd62f4f401e9e5e850743a..b80ce0cceacb5bc18486b2627abfe97baf72b629 100644
+--- a/llvm/lib/Support/RISCVISAUtils.cpp
++++ b/llvm/lib/Support/RISCVISAUtils.cpp
+@@ -82,6 +82,11 @@ static unsigned getExtensionRank(const std::string &ExtName) {
+ // Only compare the extension name, ignore version comparison.
+ bool llvm::RISCVISAUtils::compareExtension(const std::string &LHS,
+                                            const std::string &RHS) {
++  // Two that start the same way have the same rank.
++  if (LHS.size() > 1 && RHS.size() > 1 && LHS[0] == RHS[0] &&
++      (LHS[0] != 'z' || LHS[1] == RHS[1]))
++    return LHS < RHS;
++
+   unsigned LHSRank = getExtensionRank(LHS);
+   unsigned RHSRank = getExtensionRank(RHS);
+ 
 diff --git a/llvm/lib/Support/SmallVector.cpp b/llvm/lib/Support/SmallVector.cpp
 index 3fbe436dfafede95d4e0db54a9477a9ca5f9c1c2..0ceae094d0b42da7e1a146c79c1de561973e393b 100644
 --- a/llvm/lib/Support/SmallVector.cpp
@@ -1389,6 +1646,123 @@ index 3fbe436dfafede95d4e0db54a9477a9ca5f9c1c2..0ceae094d0b42da7e1a146c79c1de561
  
  /// Report that MinSize doesn't fit into this vector's size type. Throws
  /// std::length_error or calls report_fatal_error.
+diff --git a/llvm/lib/Support/StringMap.cpp b/llvm/lib/Support/StringMap.cpp
+index 432e1fc343f1f03a46b77d72a8e510da8e1fa328..571c3989e9e9d8c14e206cb71c9829ae28e4a910 100644
+--- a/llvm/lib/Support/StringMap.cpp
++++ b/llvm/lib/Support/StringMap.cpp
+@@ -11,6 +11,7 @@
+ //===----------------------------------------------------------------------===//
+ 
+ #include "llvm/ADT/StringMap.h"
++#include "llvm/Support/Endian.h"
+ #include "llvm/Support/MathExtras.h"
+ #include "llvm/Support/ReverseIteration.h"
+ #include "llvm/Support/xxhash.h"
+@@ -43,7 +44,36 @@ static inline unsigned *getHashTable(StringMapEntryBase **TheTable,
+   return reinterpret_cast<unsigned *>(TheTable + NumBuckets + 1);
+ }
+ 
+-uint32_t StringMapImpl::hash(StringRef Key) { return xxh3_64bits(Key); }
++// xxh3 multiplies 64-bit numbers, which takes a 32-bit processor over 250
++// instructions even for a short string. This is after wyhash32, by Wang Yi.
++static uint32_t hash32(StringRef Key) {
++  const char *P = Key.data();
++  size_t Left = Key.size();
++  uint32_t A = Left, B = 0x9e3779b9;
++  auto Mix = [&] {
++    uint64_t M = uint64_t(A ^ 0x53c5ca59) * (B ^ 0x74743c1b);
++    A = uint32_t(M);
++    B = uint32_t(M >> 32);
++  };
++  for (; Left > 8; Left -= 8, P += 8) {
++    A ^= support::endian::read32le(P);
++    B ^= support::endian::read32le(P + 4);
++    Mix();
++  }
++  if (Left >= 4) {
++    A ^= support::endian::read32le(P);
++    B ^= support::endian::read32le(P + Left - 4);
++  } else if (Left) {
++    A ^= uint8_t(P[0]) << 16 | uint8_t(P[Left / 2]) << 8 | uint8_t(P[Left - 1]);
++  }
++  Mix();
++  Mix();
++  return A ^ B;
++}
++
++uint32_t StringMapImpl::hash(StringRef Key) {
++  return sizeof(size_t) == 4 ? hash32(Key) : xxh3_64bits(Key);
++}
+ 
+ StringMapImpl::StringMapImpl(unsigned InitSize, unsigned itemSize) {
+   ItemSize = itemSize;
+diff --git a/llvm/lib/Support/StringRef.cpp b/llvm/lib/Support/StringRef.cpp
+index dc758785e40d5f3954ef9806389ac3dd5670f06a..988864f774ede3078e33920d081f0416fb9ef46d 100644
+--- a/llvm/lib/Support/StringRef.cpp
++++ b/llvm/lib/Support/StringRef.cpp
+@@ -418,6 +418,9 @@ bool llvm::consumeUnsignedInteger(StringRef &Str, unsigned Radix,
+   // Parse all the bytes of the string given this radix.  Watch for overflow.
+   StringRef Str2 = Str;
+   Result = 0;
++  // No number of up to 12 digits overflows, whatever the radix, and division
++  // takes long on a 32-bit processor.
++  const bool Short = Str.size() <= 12;
+   while (!Str2.empty()) {
+     unsigned CharVal;
+     if (Str2[0] >= '0' && Str2[0] <= '9')
+@@ -439,7 +442,7 @@ bool llvm::consumeUnsignedInteger(StringRef &Str, unsigned Radix,
+     Result = Result * Radix + CharVal;
+ 
+     // Check for overflow by shifting back and seeing if bits were lost.
+-    if (Result / Radix < PrevResult)
++    if (!Short && Result / Radix < PrevResult)
+       return true;
+ 
+     Str2 = Str2.substr(1);
+diff --git a/llvm/lib/Support/Unix/Program.inc b/llvm/lib/Support/Unix/Program.inc
+index 4f17b2257a756e6fc67ea01a8cad85bd42696118..f168203138d330965c86439ad68c35428222958a 100644
+--- a/llvm/lib/Support/Unix/Program.inc
++++ b/llvm/lib/Support/Unix/Program.inc
+@@ -183,11 +183,23 @@ static bool Execute(ProcessInfo &PI, StringRef Program,
+     Envp = EnvVector.data();
+   }
+ 
++  // For one more process of this program, a fork will do.
++  bool Self = false;
++  if (MainForFork && MemoryLimit == 0 && !DetachProcess &&
++      !fs::equivalent(Program, "/proc/self/exe", Self) && Self) {
++    // Nothing of what is still to be written may be written twice.
++    outs().flush();
++    errs().flush();
++    ::fflush(nullptr);
++  } else {
++    Self = false;
++  }
++
+   // If this OS has posix_spawn and there is no memory limit being implied, use
+   // posix_spawn.  It is more efficient than fork/exec.
+ #ifdef HAVE_POSIX_SPAWN
+   // Cannot use posix_spawn if you would like to detach the process
+-  if (MemoryLimit == 0 && !DetachProcess) {
++  if (MemoryLimit == 0 && !DetachProcess && !Self) {
+     posix_spawn_file_actions_t FileActionsStore;
+     posix_spawn_file_actions_t *FileActions = nullptr;
+ 
+@@ -305,6 +317,14 @@ static bool Execute(ProcessInfo &PI, StringRef Program,
+       SetMemoryLimits(MemoryLimit);
+     }
+ 
++    if (Self) {
++      if (Envp)
++        environ = const_cast<char **>(Envp);
++      // As in a new process, this runs the destructors of static objects, but
++      // not of what is on the parent's stack.
++      exit(MainForFork(ArgVector.size() - 1, const_cast<char **>(Argv)));
++    }
++
+     // Execute!
+     std::string PathStr = std::string(Program);
+     if (Envp != nullptr)
 diff --git a/llvm/lib/Support/Unix/Signals.inc b/llvm/lib/Support/Unix/Signals.inc
 index 0c819f4a399af2edf4cfb12b2fe7a8011a01514a..977b97b156518b1cc29cdd466cfe3149c18a54fb 100644
 --- a/llvm/lib/Support/Unix/Signals.inc
@@ -1459,3 +1833,37 @@ index 4ad10c171208f0fb31bf1ebc624e292df1b3b6a0..79d93e0f6d0ff0ec89a88a7da7f0ae95
  };
  static_assert(sizeof(SelectHandSpeculativity) == sizeof(unsigned char));
  
+diff --git a/llvm/tools/llvm-driver/llvm-driver.cpp b/llvm/tools/llvm-driver/llvm-driver.cpp
+index 14ce162faee46c1ee94217be03cc8a8d6a87cd60..12a09647df327275e58e24e56a0a550a6471d1fe 100644
+--- a/llvm/tools/llvm-driver/llvm-driver.cpp
++++ b/llvm/tools/llvm-driver/llvm-driver.cpp
+@@ -10,9 +10,12 @@
+ #include "llvm/ADT/StringRef.h"
+ #include "llvm/Support/CommandLine.h"
+ #include "llvm/Support/ErrorHandling.h"
++#include "llvm/Support/CrashRecoveryContext.h"
+ #include "llvm/Support/InitLLVM.h"
+ #include "llvm/Support/LLVMDriver.h"
+ #include "llvm/Support/Path.h"
++#include "llvm/Support/PrettyStackTrace.h"
++#include "llvm/Support/Program.h"
+ #include "llvm/Support/WithColor.h"
+ 
+ using namespace llvm;
+@@ -80,7 +83,16 @@ static int findTool(int Argc, char **Argv, const char *Argv0) {
+   return 1;
+ }
+ 
++// What clang starts is mostly this program again: its -cc1, and lld.
++static int runInFork(int Argc, char **Argv) {
++  // The driver was ready to go on after a crash in its own process.
++  CrashRecoveryContext::Disable();
++  PrettyStackTraceProgram X(Argc, const_cast<const char **>(Argv));
++  return findTool(Argc, Argv, Argv[0]);
++}
++
+ int main(int Argc, char **Argv) {
+   llvm::InitLLVM X(Argc, Argv);
++  sys::MainForFork = runInFork;
+   return findTool(Argc, Argv, Argv[0]);
+ }

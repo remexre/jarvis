@@ -77,7 +77,8 @@ let
       patches = [ ../../linux/cheri/opensbi.patch ];
       llvm = cheri-llvm;
     };
-    # With the drivers of /dev/js and /page, fixes for 9p, and one for debuggers.
+    # With the drivers of /dev/js and /page, fixes for 9p, one for debuggers, and faster
+    # starts of programs.
     cheri-kernel = callPackage ./kernel.nix {
       name = "cheri-kernel-7.1";
       src = sources.cheri-linux;
@@ -239,8 +240,17 @@ let
     inherit (jarvis) jarvis-run jarvis-static jarvis-terminal jarvis-wasm jarvis-jitcheck jarvis-cosim guest-programs;
     sail-stock = sail.sail-stock or null;
   });
+  pgo = what: clang: callPackage ./pgo.nix {
+    inherit rust what clang;
+    inherit (cheri) cheri-images cheri-llvm;
+    musl = sources.cheri-musl;
+  };
 in
 packages // {
+  # What linux/sets/llvm.prof.xz and then llvm.order.xz are copies of, for when the guest's clang
+  # has changed: see scripts/build-pgo.sh. The first compiles it once more.
+  guest-llvm-prof = pgo "prof" cheri.sets.guest-llvm.for-pgo;
+  guest-llvm-order = pgo "order" cheri.sets.guest-llvm;
   # Everything but the tests, and the tests. Each piece is a link in the result.
   all = linkFarm "jarvis" packages;
   checks = linkFarm "jarvis-checks" checks // checks // { each = checks; };

@@ -2,7 +2,7 @@
 # scripts/build-sets.sh, which has the versions, the flags and the reasons.
 {
   lib, stdenv, runCommand, fetchurl, applyPatches, bison, flex, cmake, ninja, python3, perl, tcl, zlib, zstd,
-  erofs-utils, ncurses, nodejs-slim,
+  erofs-utils, ncurses, nodejs-slim, llvmPackages,
   llvm, sysroot, llvm-source, gdb-source,
 }:
 
@@ -158,15 +158,20 @@ rec {
     cp -r $OUT/sets/gdb $out/set
   '';
   # clang and lld that run in the guest. As much work as cheri-llvm.
-  guest-llvm = step "compiler" [ ] {
+  compile = files: attrs: step "compiler" files ({
     LLVM_GUEST = guest-llvm-source;
     requiredSystemFeatures = [ "big-parallel" ];
-  } ''
+  } // attrs) ''
     ln -s ${cheri-cxx} $OUT/cxx
     export NATIVE_TBLGEN=${tblgen}/bin
-  '' "install -D $OUT/sets-build/compiler/bin/llvm -t $out/bin";
+  '' "install -D $OUT/sets-build/compiler*/bin/llvm -t $out/bin";
+  guest-llvm = compile [ ../../linux/sets/llvm.prof.xz ../../linux/sets/llvm.order.xz ] {
+    nativeBuildInputs = [ cmake ninja python3 llvmPackages.llvm ];
+    # The one that `guest-llvm-prof` is made with.
+    passthru.for-pgo = compile [ ] { FOR_PGO = 1; };
+  };
   # The same with headers and libraries.
-  guest-dev = step "dev" [ ../../linux/sets/clang.cfg (../../linux/sets + "/clang++.cfg") ] { LLVM_GUEST = guest-llvm-source; } ''
+  guest-dev = step "dev" [ ../../linux/sets/llvm.order.xz ../../linux/sets/clang.cfg (../../linux/sets + "/clang++.cfg") ] { LLVM_GUEST = guest-llvm-source; } ''
     ln -s ${cheri-cxx} $OUT/cxx
     mkdir -p $OUT/sets-build/{compiler/bin,ncurses}
     ln -s ${guest-llvm}/bin/llvm $OUT/sets-build/compiler/bin/

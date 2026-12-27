@@ -6,6 +6,17 @@ dev() {
   rm -rf "$d"
   mkdir -p "$d/bin" "$d/lib/clang/21/include" "$d/lib/clang/21/lib/linux"
   "$bin/llvm-strip" -o "$d/bin/llvm" "$work/compiler/bin/llvm"
+  # What of it a page reads early if it has run before, in blocks of 64 KiB: linux/init. That is
+  # all but the functions that a hello.c does not need, which are behind the others.
+  local hot data text
+  read -r text data < <("$bin/llvm-readelf" -SW "$d/bin/llvm" | awk '
+    { sub(/^ *\[ *[0-9]+\] /, "") } $1 == ".text" { t = $3 "," $4 } $1 == ".got" { print t, $4 }')
+  hot=$("$bin/llvm-nm" "$work/compiler/bin/llvm" | awk 'NR == FNR { at[$3] = $1; next }
+    $1 == "#ahead" { exit } $1 in at { last = at[$1] } END { print last }' - <(xz -dc linux/sets/llvm.order.xz))
+  hot=$((0x$hot - 0x${text%,*} + 0x${text#*,}))
+  mkdir -p "$d/share"
+  printf 'bin/llvm %d %d\n' 0 $((hot / 65536 + 1)) $((0x$data / 65536)) \
+    $((($(stat -c %s "$d/bin/llvm") - 1) / 65536 - 0x$data / 65536 + 1)) >"$d/share/ahead"
   # The program goes by the name that it is called by.
   for l in cc c++ clang clang++ clang-cpp ld ld.lld lld ar ranlib nm objcopy objdump strip readelf \
     size addr2line c++filt llvm-{ar,ranlib,nm,objcopy,objdump,strip,readelf,readobj,size,symbolizer}; do

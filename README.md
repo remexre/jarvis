@@ -197,6 +197,8 @@ packages.
 | `cheri-profile` | which code on the disks to compile first (docs/speed.md). Two minutes, again after any change to those or to the hart | `linux/profile.txt`, `jarvis-run` |
 | `cheri-images` | firmware, kernel, initramfs, disks and profile, for `--dir` | |
 | `guest-accounts` | doas and shadow for the guest | `linux/sets/{accounts,gnu}.sh`, `linux/sets/shadow.patch` |
+| `guest-llvm` | clang and lld for the guest. **Slow, like `cheri-llvm`** | `linux/sets/compiler.sh`, `linux/sets/llvm.{patch,prof.xz,order.xz}`, `linux/cheri/llvm.patch`, `cheri-cxx` |
+| `guest-llvm-prof`, `guest-llvm-order` | what those two `.xz` are copies of (docs/speed.md). The first compiles it once more. Not in `all` | `linux/sets/pgo/`, `scripts/build-pgo.sh`, `cheri-images` |
 | `guest-gdb` | gdb for the guest | `linux/sets/gdb.{sh,patch}`, `cheri-cxx`, `guest-base` |
 | `linux-firmware`, `linux-kernel`, `linux-sysroot`, `linux-busybox`, `linux-rootfs`, `linux-images` | the same for the stock kernel, with nixpkgs' clang | |
 | `jarvis-run`, `jarvis-wasm`, `jarvis-cosim`, `jarvis-jitcheck` | the native runner, the wasm module, the comparison with Sail, that of compiled code | `crates/core` and their own crate; `crates/9p` for the first, `crates/cosim` and `crates/wasm` for the last |
