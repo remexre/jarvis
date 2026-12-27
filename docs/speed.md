@@ -55,7 +55,7 @@ time, about as before.
 
 The wasm build turns code of the guest that ran a lot into WebAssembly while the guest runs,
 and the browser turns that into machine code. `crates/core/src/jit/` does it, and
-`crates/wasm` and `web/jarvis.mjs` load the result. The native hart does not: it would take
+`crates/wasm` and `web/jarvis/hart.js` load the result. The native hart does not: it would take
 a generator of machine code of its own.
 
 - **What.** A function of the guest becomes one function of WebAssembly, with up to 2,000
@@ -178,13 +178,13 @@ of three runs in Firefox 162 and one in Chromium 159:
 - **Compiling.** `profile` also says where its pages are on the disks. When the guest has
   had nothing to do for a second, the page reads some of them and compiles the functions there
   that have hot code, 16 at a time, which takes about 10 ms, and then rests for twice as long
-  (`web/machine.mjs`, `crates/core/src/jit/ahead.rs`). A key that is pressed meanwhile shows after 5 to
+  (`web/jarvis/machine.js`, `crates/core/src/jit/ahead.rs`). A key that is pressed meanwhile shows after 5 to
   14 ms, where it is 4 to 8 ms otherwise. Clang's 3,800 functions take 12 s in Firefox and 24 s in Chromium. Whenever the guest
   does something, this waits.
 - **Reading.** If the browser has what is a quarter into a disk, the kernel gets `ahead=NAME`. If
   that disk has a list `share/ahead`, `/init` reads the parts of files on it two
   seconds after the shell starts and with the lowest priority. `dev` lists the parts of
-  clang that every compile needs, 32 MB of its 98 (`linux/sets/dev.sh`). It stays in the guest's page
+  clang that every compile needs, 32 MB of its 98 (`pkgs/clang`). It stays in the guest's page
   cache, which gives way to anything that needs the memory.
 - **Memory.** Firefox takes 1.1 GB in place of 0.6 GB once all of that is done. After a `cc`, it is
   the same 1.1 GB either way.
@@ -255,7 +255,7 @@ longer, 3.5 s, probably because the hello.c before it no longer reads the parts 
 - **Copying.** musl's `memcpy` went byte by byte if the two sides were not equally
   aligned, and `memcmp` always. Now both go by words, but never read past what they were
   given, since the bounds may be exact.
-- **Clang** (`linux/sets/llvm.patch`): it turned off 200 processor features that were not
+- **Clang** (`pkgs/llvm/llvm.patch`): it turned off 200 processor features that were not
   on, by going through a table of all of them for each. It put thousands of `__builtin_rvv_` names
   into a table for each file, which now happens when one comes up. Its hash of short strings multiplied 64-bit
   numbers. To run itself, as the compiler proper or as the linker, it started its own file again. Now it
@@ -265,7 +265,7 @@ What did not help: mapping 32 or 64 pages for each fault in place of 16.
 
 ### Clang with a profile
 
-The guest's clang is compiled with a profile of itself (`linux/sets/llvm.prof.xz`), so
+The guest's clang is compiled with a profile of itself (`pkgs/llvm/llvm.prof.xz`), so
 that its code is inlined, laid out and optimized for what it mostly does. The usual ways to make one
 don't work here: the cross compiler crashes when it is to put counters into a purecap program.
 But the emulator can count every instruction, without any change to the program. Clang
@@ -273,12 +273,12 @@ then only has to say where its blocks went, with `-fpseudo-probe-for-profiling`,
 `crates/run/examples/profile/probes.rs` makes a profile out of the two that `-fprofile-sample-use` takes.
 
 The same runs, with the clang that comes out of this, say which functions get called at all
-(`linux/sets/llvm.order.xz`), about a quarter of them. The linker puts those first: what every use
+(`pkgs/llvm/llvm.order.xz`), about a quarter of them. The linker puts those first: what every use
 of clang needs, then what compiling one line adds, then linking, and so on. So an empty file
 takes 190 page faults for code where it took 433, and the first hello.c in a new browser downloads 21 MB of the disks where it was 39.
 
-`scripts/build-pgo.sh prof` and then `order`, or `nix build .#guest-llvm-prof` and `.#guest-llvm-order`, do
-all of it, on the programs in `linux/sets/pgo/` and some of musl. That takes two clang builds and ten
+`nix build .#guest-llvm-prof` and then `.#guest-llvm-order` do
+all of it, on the programs in `pkgs/llvm/pgo/` and some of musl. That takes two clang builds and ten
 minutes. The results are in the repository, so that a normal build compiles clang once, as before. It should be made again after a change to LLVM's version. If
 it isn't, clang ignores what it says about functions that are not the same any more.
 

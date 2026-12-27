@@ -45,7 +45,7 @@ nothing is copied into it.
 
 ## What accounts protect, and what not
 
-They work as on any Linux, setuid programs included. `linux/sets/disks.sh` lists those. But
+They work as on any Linux, setuid programs included. their packages list those, in `setuid`. But
 a [JavaScript process](js-processes.md) of anybody has the page's own powers, and anybody may
 start one. So accounts are no wall against a program that you would not run in the page.
 
@@ -60,17 +60,17 @@ start one. So accounts are no wall against a program that you would not run in t
 
 Without the disks (`--no-disks`), and with the stock kernel, there is no `doas`, so you are
 root there, in BusyBox's shell. A script that types at the console finds the prompt with
-`web/prompt.mjs` or `jarvis_core::boot::at_prompt`: it ends in `$ ` for `user` and in `# ` for
+`web/prompt.js` or `jarvis_core::boot::at_prompt`: it ends in `$ ` for `user` and in `# ` for
 root, with a color in between.
 
 ## How it is made
 
 `/init` sets up the home and runs `login -f user`. `linux/etc` has the files of `/etc`, and
-`linux/sets/accounts.sh` builds the programs, which are on the disk `base`. Nix lets nobody
-make a set-user-id file, so `disks.sh` sets that bit when it packs the image.
+`pkgs/shadow` and `pkgs/opendoas` are the programs, which are on the disk `base`. Nix lets nobody
+make a set-user-id file, so `mkDisk` sets that bit when it packs the image.
 
 `usercheck` in the guest checks all this, `scripts/check-sets.sh` runs it, and
 `scripts/check-files.sh store` checks the move from an old `/home`, also when it is cut short.
 
-With shadow: `linux/sets/shadow.patch` puts `login` and `su` into `/usr` too, and has it run
+With shadow: `pkgs/shadow/shadow.patch` puts `login` and `su` into `/usr` too, and has it run
 the guest's shell and not that of the machine that it was built on.

@@ -132,16 +132,16 @@ let
           ../../linux/js/pagecheck.sh
           ../../linux/files/rootfs.list
           ../../linux/files/check.sh
-          ../../linux/sets/rootfs.list
-          ../../linux/sets/check.sh
-          ../../linux/sets/toolcheck.sh
-          ../../linux/sets/usercheck.sh
-          ../../linux/sets/morecheck.sh
+          ../../linux/checks/rootfs.list
+          ../../linux/checks/setcheck.sh
+          ../../linux/checks/toolcheck.sh
+          ../../linux/checks/usercheck.sh
+          ../../linux/checks/morecheck.sh
           ../../linux/etc
           (lib.fileset.fileFilter (f: f.hasExt "js") ../../linux/js)
         ];
       };
-      lists = [ "rootfs.list" "cheri/rootfs.list" "js/rootfs.list" "files/rootfs.list" "sets/rootfs.list" ];
+      lists = [ "rootfs.list" "cheri/rootfs.list" "js/rootfs.list" "files/rootfs.list" "checks/rootfs.list" ];
       programs = {
         busybox = "${cheri-busybox}/busybox";
         js = js-stub;
@@ -155,23 +155,20 @@ let
         selftest = cheri-program ../../linux/selftest.c;
       };
     };
-    cheri-images = cheri-with { profile = "${cheri-profile}/profile"; };
-    cheri-with = more: images "cheri-images" cheri-kernel cheri-firmware cheri-rootfs ({
-      disks = sets.cheri-disks;
-    } // more);
-    # Of what runs in those: see scripts/build-profile.sh.
-    cheri-profile = callPackage ./profile.nix {
-      inherit (jarvis) jarvis-run;
-      images = cheri-with { };
-    };
-    # Programs that run in the guest from disks: see scripts/build-sets.sh.
-    sets = callPackage ./sets.nix {
-      llvm = cheri-llvm;
-      sysroot = cheri-sysroot;
-      llvm-source = sources.guest-llvm;
-      gdb-source = sources.guest-gdb;
-    };
+    # With the usual disks. nix/guest/ is for others.
+    cheri-images = guest.mkImages { name = "cheri-images"; };
     cheri-program = program cheri-sysroot "-Wno-cheri-capability-misuse";
+  };
+
+  # The programs on the disks: pkgs/.
+  guest = callPackage ../guest {
+    inherit pkgs sources;
+    inherit (jarvis) jarvis-run;
+    toolchain = cheri.cheri-llvm;
+    sysroot = cheri.cheri-sysroot;
+    kernel = cheri.cheri-kernel;
+    firmware = cheri.cheri-firmware;
+    rootfs = cheri.cheri-rootfs;
   };
 
   rust = callPackage ./rust.nix { };
@@ -231,8 +228,7 @@ let
       purecap = profile ++ [ ../../crates/cosim/sail/no-zyhybrid.patch ];
     });
 
-  packages = linux // removeAttrs cheri [ "cheri-program" "cheri-with" "sets" ] //
-    lib.filterAttrs (_: lib.isDerivation) cheri.sets // jarvis // sail;
+  packages = linux // removeAttrs cheri [ "cheri-program" ] // jarvis // sail;
   checks = lib.filterAttrs (_: lib.isDerivation) (callPackage ./checks.nix {
     inherit rust;
     inherit (linux) linux-images;
@@ -240,20 +236,25 @@ let
     inherit (jarvis) jarvis-run jarvis-static jarvis-terminal jarvis-wasm jarvis-jitcheck jarvis-cosim guest-programs;
     sail-stock = sail.sail-stock or null;
   });
-  pgo = what: clang: callPackage ./pgo.nix {
+  # What pkgs/llvm/llvm.prof.xz and then llvm.order.xz are copies of, for when the guest's clang
+  # has changed: see pkgs/llvm/pgo.sh. The first compiles it once more.
+  pgo = what: clang: callPackage ../../pkgs/llvm/pgo.nix {
     inherit rust what clang;
     inherit (cheri) cheri-images cheri-llvm;
     musl = sources.cheri-musl;
   };
 in
 {
-  inherit checks;
+  inherit checks guest;
   packages = packages // {
-    # What linux/sets/llvm.prof.xz and then llvm.order.xz are copies of, for when the guest's clang
-    # has changed: see scripts/build-pgo.sh. The first compiles it once more.
-    guest-llvm-prof = pgo "prof" cheri.sets.guest-llvm.for-pgo;
-    guest-llvm-order = pgo "order" cheri.sets.guest-llvm;
-    # Everything else, as links in the result.
-    all = linkFarm "jarvis" packages;
+    guest-llvm = guest.llvm;
+    guest-llvm-prof = pgo "prof" guest.llvm.probes;
+    guest-llvm-order = pgo "order" guest.llvm;
+    # Everything but those, as links in the result. Of the guest's packages, all outputs.
+    all = linkFarm "jarvis" (packages // lib.concatMapAttrs
+      (name: _: lib.listToAttrs (map
+        (output: lib.nameValuePair "guest-${name}${lib.optionalString (output != "out") ".${output}"}" guest.${name}.${output})
+        guest.${name}.outputs))
+      (builtins.readDir ../../pkgs));
   };
 }

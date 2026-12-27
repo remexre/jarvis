@@ -88,7 +88,7 @@ this; more is `--ram` or `?ram=`.
 ## Disks
 
 A disk is an EROFS image, `DIR/disks/NAME.img`, where DIR has the kernel. `jarvis-run
-linux`, `web/run-linux.mjs` and `web/run-js.mjs` attach every one that is there, and
+linux`, `web/run-linux.js` and `web/run-js.js` attach every one that is there, and
 `--disk FILE` adds others. `--no-disks` leaves them out: then the shell is BusyBox's.
 
 The page can't read an image a little at a time from a server that knows nothing of
@@ -103,9 +103,9 @@ the table of files of each, 1.3 MB. The first `cc` fetches most of the compiler,
 `/usr`. The top layer is in memory, so `/usr` can be written to, until the machine
 stops. A program is found in `/usr/bin` first and then in `/bin`, which is BusyBox's.
 
-To make another disk, put what is to be in `/usr` into a directory and run
-`mkfs.erofs NAME.img DIRECTORY`. No compression: the kernel is built without it, since
-the pieces are packed already. There can be eight.
+[packages.md](packages.md) is about making disks with other programs. By hand: put what is to be
+in `/usr` into a directory and run `mkfs.erofs NAME.img DIRECTORY`. No compression: the kernel is
+built without it, since the pieces are packed already. There can be eight.
 
 The device is virtio-blk, read-only, `crates/core/src/disk.rs`. The host answers a
 request when it can, and the guest runs on meanwhile.
@@ -136,23 +136,17 @@ And of the smaller ones, for the first of these:
 
 ## Building them
 
-```sh
-scripts/build-cheri.sh            # the cross compiler, the kernel and the sysroot
-scripts/build-sets.sh             # all steps; or name some: base, tools, man, util-linux ...
-scripts/check-sets.sh             # tests them natively; or: node, firefox
-```
-
-With Nix: `guest-base`, `guest-accounts`, `guest-tools`, `guest-man`, `guest-util-linux`,
-`guest-iproute2`, `guest-curl`, `guest-sqlite`, `guest-file`, `guest-gdb`, `guest-llvm`,
-`guest-dev`, `cheri-cxx` and `cheri-disks`, all in `cheri-images`.
+`nix build .#cheri-images` has them all, `nix build -L .#guest.vim` is one, and
+[packages.md](packages.md) says how to choose others or add your own. Each is a directory of `pkgs/`,
+with its patches. `scripts/check-sets.sh` tests them natively, and with `node` or `firefox` there.
 
 The guest's clang is as much work to build as the one that builds it. It is compiled with a
-profile of what it does in the guest, `linux/sets/llvm.prof.xz`
+profile of what it does in the guest, `pkgs/llvm/llvm.prof.xz`
 ([speed.md](speed.md#clang-with-a-profile)).
 
 ## What had to change
 
-- **LLVM** to run purecap: `linux/sets/llvm.patch`. Nearly all of it is pointers that
+- **LLVM** to run purecap: `pkgs/llvm/llvm.patch`. Nearly all of it is pointers that
   lose their tag: they were kept in integers of another type, such as the arguments of
   clang's messages, which are `uint64_t`, or at unaligned addresses, or in an array of
   bytes. That last one is subtle. An array of 8 aligned bytes can hold a capability, and
@@ -176,12 +170,12 @@ profile of what it does in the guest, `linux/sets/llvm.prof.xz`
   The second crashed `grep` for some patterns such as `left +│`. musl's own look at the
   bounds.
 - **bash** kept saved variables, pointers and `jmp_buf`s among them, at an address where no
-  capability can be stored. An error after an `eval` crashed it (`linux/sets/bash.patch`).
+  capability can be stored. An error after an `eval` crashed it (`pkgs/bash/bash.patch`).
 - **Vim's older regular expression engine** keeps records of several kinds on one stack. One
   of them had a size that is no multiple of 8, which put the pointers of the next where no
   capability can be stored.
-- **Vim and tmux** are patched to start faster too, in `linux/sets/vim.patch` and
-  `tmux.patch`. Vim allocated and freed two large lists for each match of a pattern, which
+- **Vim and tmux** are patched to start faster too, in `pkgs/vim/vim.patch` and
+  `pkgs/tmux/tmux.patch`. Vim allocated and freed two large lists for each match of a pattern, which
   with musl is four system calls. tmux wrote out all its key bindings for a log that is off.
 - **Vim could stop until the next key** after several arrived at once, about 1 time in 20
   right after it started. A look at whether there is more to read became a wait without
@@ -191,7 +185,7 @@ profile of what it does in the guest, `linux/sets/llvm.prof.xz`
 - **iproute2** stepped outside of its arrays in two places, which goes unnoticed elsewhere:
   `genl ctrl list` wrote a pointer past the end of one, and `ip addr show type dummy` read what
   is before a word shorter than `_slave`. And `ss` kept a pointer among numbers, where it lost
-  its tag (`linux/sets/iproute2.patch`).
+  its tag (`pkgs/iproute2/iproute2.patch`).
 - **gawk's persistent memory** is off. It needs 64-bit pointers.
 - **The device tree has an `rng-seed`.** Nothing in the machine is unpredictable, so
   `getrandom()` waited forever, and `sort -R` with it. Runs with `--counted` have a

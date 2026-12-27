@@ -1,0 +1,24 @@
+file /bin/setcheck linux/checks/setcheck.sh 0755 0 0
+file /bin/toolcheck linux/checks/toolcheck.sh 0755 0 0
+file /bin/usercheck linux/checks/usercheck.sh 0755 0 0
+file /bin/morecheck linux/checks/morecheck.sh 0755 0 0
+dir /etc 0755 0 0
+file /etc/passwd linux/etc/passwd 0644 0 0
+file /etc/group linux/etc/group 0644 0 0
+file /etc/shadow linux/etc/shadow 0600 0 0
+file /etc/gshadow linux/etc/gshadow 0600 0 0
+file /etc/doas.conf linux/etc/doas.conf 0600 0 0
+file /etc/login.defs linux/etc/login.defs 0644 0 0
+file /etc/shells linux/etc/shells 0644 0 0
+file /etc/profile linux/etc/profile 0644 0 0
+dir /etc/default 0755 0 0
+file /etc/default/useradd linux/etc/default/useradd 0644 0 0
+dir /etc/bash 0755 0 0
+file /etc/bash/bashrc linux/etc/bash/bashrc 0644 0 0
+file /etc/bash/bash_logout linux/etc/bash/bash_logout 0644 0 0
+dir /etc/bash/bashrc.d 0755 0 0
+file /etc/bash/bashrc.d/10-gentoo-color.bash linux/etc/bash/bashrc.d/10-gentoo-color.bash 0644 0 0
+file /etc/bash/bashrc.d/10-gentoo-title.bash linux/etc/bash/bashrc.d/10-gentoo-title.bash 0644 0 0
+dir /etc/skel 0755 0 0
+file /etc/skel/.bashrc linux/etc/skel/bashrc 0644 0 0
+file /etc/skel/.bash_profile linux/etc/skel/bash_profile 0644 0 0

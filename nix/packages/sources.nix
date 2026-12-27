@@ -8,12 +8,12 @@ let
       "${toString script} does not have ${pin}, which nix/packages/sources.nix pins" value;
 
   # A commit of one of the CHERI Alliance's trees.
-  cheri = script: repo: rev: hash: extra:
-    pinned script rev (fetchFromGitHub ({
-      name = "cheri-${repo}-${builtins.substring 0 7 rev}";
-      owner = "CHERI-Alliance";
-      inherit repo rev hash;
-    } // extra));
+  alliance = repo: rev: hash: extra: fetchFromGitHub ({
+    name = "cheri-${repo}-${builtins.substring 0 7 rev}";
+    owner = "CHERI-Alliance";
+    inherit repo rev hash;
+  } // extra);
+  cheri = script: repo: rev: hash: extra: pinned script rev (alliance repo rev hash extra);
   build-cheri = cheri ../../scripts/build-cheri.sh;
 
   # A release, which build-linux.sh gets from the same place.
@@ -39,7 +39,7 @@ in
         rm -r {clang,compiler-rt,lld,llvm}/test {clang,lld,llvm}/unittests
       '';
     };
-  # The same commit with more of its projects, for scripts/build-sets.sh. Apart, so
+  # The same commit with more of its projects, for the guest's own. Apart, so
   # that cheri-llvm does not depend on them.
   guest-llvm = build-cheri "llvm-project" "e439afcfca6fad6f02bc59dc736c52e29152e951"
     "sha256-h+1Ft6jRYV9V3oz7nNW9Obqd4Ohl+h4wIsshlPfV9ps="
@@ -64,7 +64,7 @@ in
   cheri-busybox = build-cheri "busybox" "33383d196512cb40d8fe4a3bda8793651b5647dc"
     "sha256-X/x5aljU+OGiu4vrqef9GKtM6dEtQBATRRho+SAlg5o=" { };
   # gdb without the rest of binutils, for the guest.
-  guest-gdb = cheri ../../linux/sets/gdb.sh "gdb" "84174c23d9efe48e69c7aefb2b0c9a3250ceec4b"
+  guest-gdb = alliance "gdb" "84174c23d9efe48e69c7aefb2b0c9a3250ceec4b"
     "sha256-n5eF6ved2pmM+W5njaI+LlffC+0tjMYZd88Pjcp9EVs="
     {
       postFetch = ''

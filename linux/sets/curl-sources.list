@@ -1,4 +1,0 @@
-zlib 60dd315c07f616887caa029408308a018ace66e3d142726a97db164b3b8f69fb main/z/zlib/zlib_1.3.dfsg+really1.3.1.orig.tar.gz
-mbedtls 4a11f1777bb95bf4ad96721cac945a26e04bf19f57d905f241fe77ebeddf46d8 universe/m/mbedtls/mbedtls_3.6.5.orig.tar.bz2
-curl e9274a5f8ab5271c0e0e6762d2fce194d5f98acc568e4ce816845b2dcc0cf88f main/c/curl/curl_8.18.0.orig.tar.gz
-ca-certificates f7025ab9b24cd73215510931037b02d6960d89584d0d00afba81851abdbe6ef1 main/c/ca-certificates/ca-certificates_20260223_all.deb

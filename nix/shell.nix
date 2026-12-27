@@ -27,15 +27,11 @@ pkgs.mkShell {
     (python3.withPackages (p: [ p.brotli p.fonttools ]))
     rsync
 
-    # scripts/build-sets.sh
-    erofs-utils
-    ncurses
-    tcl
-    zlib
-    zstd
-
     # scripts/build-terminal.sh
     esbuild
+
+    # `tsc -p web/jarvis`
+    typescript
   ] ++ lib.optionals sail [
     dtc
     gmp

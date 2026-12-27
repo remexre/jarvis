@@ -19,6 +19,9 @@
     {
       # Each piece by name, and `all`, which links to the others.
       packages = eachSystem (pkgs: (jarvis pkgs).packages);
+      # `guest` has the programs for the guest, such as guest.bash, and the functions that put
+      # them on disks: docs/packages.md
+      legacyPackages = eachSystem (pkgs: { inherit (jarvis pkgs) guest; });
       # `nix flake check -L`, or one: `nix build -L .#checks.x86_64-linux.js`
       checks = eachSystem (pkgs: (jarvis pkgs).checks);
 

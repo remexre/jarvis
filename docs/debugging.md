@@ -124,11 +124,10 @@ and C++, compiles them with `cc -g` and debugs those, which takes two or three m
 From outside, natively and in wasm:
 
 ```sh
-SETS="base gdb" scripts/build-sets.sh base accounts cxx gdb disks
 scripts/check-gdb.sh              # or: node, firefox
 ```
 
-With Nix: `guest-gdb`, and the checks `gdb` and `gdb-firefox`.
+With Nix: `nix build -L .#guest.gdb`, and the checks `gdb` and `gdb-firefox`.
 
 The disassembler was compared with LLVM's over bash and gawk, 468,371 instructions. They
 differ in how they write 22 fences. Its decoding of capabilities was compared with the
@@ -138,7 +137,7 @@ hart's, for 2 million random ones, with no difference in base, top or permission
 
 The CHERI Alliance's gdb 14.1, branch `codasip-cheri-riscv`, which reads RVY capabilities
 of 64 and 128 bits. Built for a 32-bit machine it did not start, and it did not know this kernel.
-`linux/sets/gdb.patch` begins with a list of what we changed.
+`pkgs/gdb/gdb.patch` begins with a list of what we changed.
 
 gdb is larger than 8 MB, and at that size bounds come in steps of 128 KiB. lld puts a
 static program at 0x10000, where the kernel cannot give it a capability to exactly
