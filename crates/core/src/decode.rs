@@ -7,6 +7,7 @@
 
 use crate::jit::Units;
 use crate::profile::{Profile, Recorder, Warm};
+use std::collections::BTreeMap;
 
 /// What to do. The common instructions have one each, with their operands in the
 /// [`Op`]. The others keep the instruction word in `imm`.
@@ -280,6 +281,9 @@ pub(crate) const JUMPS: usize = 1 << 15;
 const SOONER: u32 = 20;
 const CALLS: u32 = 5000;
 
+/// How many places it notes that one jump went to.
+const MOST_TARGETS: usize = 256;
+
 /// How much of `cold` has to be gone for a block to be warm.
 fn warm_after(cold: u32) -> u32 {
     (cold / 16).max(1)
@@ -300,6 +304,12 @@ pub(crate) struct Block {
     pub link: [u32; 2],
     /// Whether it ends in a jump to an address in a register.
     pub indirect: bool,
+    /// Whether something has called it.
+    pub called: bool,
+    /// Whether it ends in a jump to a register that is neither a call nor a return.
+    pub switch: bool,
+    /// The slot of its page.
+    pub slot: u16,
     /// How often it still has to run before it gets compiled.
     pub cold: u32,
     pub code: Compiled,
@@ -367,6 +377,8 @@ pub(crate) struct CodeCache {
     after: u32,
     profile: Profile,
     pub units: Units,
+    /// Where jumps to a register went, by slot and place on the page, while they were cold.
+    went: BTreeMap<(usize, u32), Vec<i32>>,
     pub recorder: Option<Box<Recorder>>,
 }
 
@@ -388,6 +400,7 @@ impl CodeCache {
             after: 0,
             profile: Profile::default(),
             units: Units::default(),
+            went: BTreeMap::new(),
             recorder: None,
         };
         c.flush();
@@ -406,6 +419,7 @@ impl CodeCache {
         self.blocks.clear();
         self.blocks.push(Block::default());
         self.units.flush();
+        self.went.clear();
         self.free.clear();
         self.next = 0;
         if let Some(r) = &mut self.recorder {
@@ -441,6 +455,7 @@ impl CodeCache {
             self.keys[s as usize - 1] = 0;
             self.turns[s as usize - 1] += 1;
             self.free.push(s as usize - 1);
+            self.went.retain(|k, _| k.0 != s as usize - 1);
             self.forget_jumps();
         }
     }
@@ -500,6 +515,10 @@ impl CodeCache {
     pub fn head(&self, slot: usize, pc: u32) -> u32 {
         self.heads[slot * HEADS + ((pc & 0xfff) >> 1) as usize]
     }
+    /// The last block at or before an address, on the page in a slot, that something has called.
+    pub fn function_before(&self, slot: usize, pc: u32) -> Option<u32> {
+        (0..=pc & 0xffe).rev().step_by(2).find(|&at| self.blocks[self.head(slot, at) as usize].called)
+    }
     /// Has blocks ask to be compiled after they took some number of steps, or never if that is
     /// 0. A profile may know better.
     pub fn compile_after(&mut self, steps: u32, profile: Profile) {
@@ -515,9 +534,25 @@ impl CodeCache {
     pub fn profiled(&self, slot: usize, pc: u32) -> Option<Warm> {
         self.profile.block(self.known[slot]?, pc)
     }
-    /// Where it says that the jump there goes, relative to that.
+    /// Where the jump there goes, relative to that: what the profile says, or else where it has
+    /// gone.
     pub fn jumps_from(&self, slot: usize, pc: u32) -> &[i32] {
-        self.known[slot].map_or(&[], |k| self.profile.jump(k, pc))
+        let known = self.known[slot].map_or(&[][..], |k| self.profile.jump(k, pc));
+        if known.is_empty() {
+            return self.went.get(&(slot, pc & 0xfff)).map_or(&[], |w| &w[..]);
+        }
+        known
+    }
+    /// Notes where a jump to a register went.
+    pub fn went(&mut self, block: u32, pc: u32, to: u32) {
+        let slot = self.blocks[block as usize].slot as usize;
+        let list = self.went.entry((slot, pc & 0xfff)).or_default();
+        let by = to.wrapping_sub(pc) as i32;
+        if let Err(i) = list.binary_search(&by) {
+            if list.len() < MOST_TARGETS {
+                list.insert(i, by);
+            }
+        }
     }
     /// Whether the block that starts there has run often enough to be compiled along with
     /// one that is to be.
@@ -542,7 +577,17 @@ impl CodeCache {
             Some(Warm { hot: true, .. }) => (self.cold(n) / SOONER).max(1),
             _ => self.cold(n),
         };
-        let b = Block { at: at as u32, n: n as u16, len: len as u16, indirect, cold, ..Block::default() };
+        let switches = |op: &Op| op.rd() % 32 == 0 && !matches!(op.rs1(), 0 | 1 | 5);
+        let b = Block {
+            at: at as u32,
+            n: n as u16,
+            len: len as u16,
+            indirect,
+            switch: self.after != 0 && indirect && switches(&self.ops[at + n - 1]),
+            slot: slot as u16,
+            cold,
+            ..Block::default()
+        };
         self.blocks.push(b);
         let id = self.blocks.len() as u32 - 1;
         self.heads[slot * HEADS + ((pc & 0xfff) >> 1) as usize] = id;

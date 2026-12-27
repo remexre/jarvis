@@ -97,8 +97,8 @@ pub struct Pace {
     pub after: u32,
     /// Every module costs browsers a few milliseconds, so functions wait until there are
     /// `BATCH` to compile at once, or until the first has been waiting for so many steps. With
-    /// more than one it is as many times shorter. One that a block has started that no profile
-    /// knows counts as `URGENT`.
+    /// more than one it is as many times shorter. What no profile knows is running a lot
+    /// already, so it counts as more: a function as `FUNCTION`, and a loop as `LOOP`.
     pub wait: u32,
     /// How many turns to warm a new function up for: see `WARM`. Firefox takes about 30,000
     /// until it optimizes one, and with 0 it is up to what the guest does.
@@ -112,12 +112,17 @@ impl Pace {
 }
 const BATCH: usize = 128;
 const STAMPS: usize = 256;
-const URGENT: u32 = 128;
+/// See `Pace::wait`.
+const FUNCTION: u32 = 4;
+const LOOP: u32 = 128;
 /// Pages that a function can have code on.
 const MAX_PAGES: usize = 64;
 const NEAR_PAGES: usize = 8;
 /// And how far they may be from its first one.
 const FAR: u32 = 1 << 22;
+fn near(by: u32) -> bool {
+    by.wrapping_add(FAR) < 2 * FAR
+}
 
 /// What compiled code shares with the hart.
 pub(crate) struct State {
@@ -131,6 +136,8 @@ pub(crate) struct State {
     /// The length of the instruction that `one` was last asked for, if it did not go on.
     len: u32,
     next_stamp: u32,
+    /// Whether compiled code is calling what is at pc.
+    pub calling: bool,
     /// For each function, the stamp for which it is good, and the page.
     valid: Box<[[u32; 2]]>,
     /// For each place where a capability is first used: the metadata of the last one there,
@@ -151,6 +158,7 @@ impl State {
             before: 0,
             len: 0,
             next_stamp: 1,
+            calling: false,
             valid: Box::new([]),
             sites: Box::new([]),
             depth: 0,
@@ -244,7 +252,7 @@ struct Code<'a, B: Bus> {
 impl<B: Bus> Code<'_, B> {
     fn page(&self, off: u32) -> Option<Page> {
         let by = off & !0xfff;
-        if by.wrapping_add(FAR) >= 2 * FAR {
+        if !near(by) {
             return None;
         }
         let page = self.pages.get(&by);
@@ -270,7 +278,10 @@ impl<B: Bus> Source for Code<'_, B> {
         self.page(off).is_some_and(|p| code.profiled(p.slot, off).is_some() || code.is_warm(p.slot, off))
     }
     fn called(&self, off: u32) -> bool {
-        self.page(off).is_some_and(|p| self.cpu.code_ref().profiled(p.slot, off).is_some_and(|w| w.function))
+        let code = self.cpu.code_ref();
+        self.page(off).is_some_and(|p| {
+            code.profiled(p.slot, off).is_some_and(|w| w.function) || code.blocks[code.head(p.slot, off) as usize].called
+        })
     }
     fn targets(&self, off: u32) -> Vec<u32> {
         let Some(p) = self.page(off) else { return vec![] };
@@ -329,13 +340,22 @@ impl<B: Bus> Cpu<B> {
     /// Compiles the block at pc, or has it wait for others.
     #[cold]
     pub(crate) fn compile<H: Host>(&mut self) {
-        let Some(page) = self.code_page(self.pcc.addr) else { return };
+        let pc = self.pcc.addr;
+        let Some(page) = self.code_page(pc) else { return };
         // This may be the middle of one, with a loop.
-        let known = self.code_ref().profiled(page.slot, self.pcc.addr).is_some();
-        let Some(w) = self.region(known) else { return };
+        let known = self.code_ref().profiled(page.slot, pc).is_some();
+        let (w, weight) = if known {
+            (self.region(pc, true), 1)
+        } else {
+            match self.region(pc, false) {
+                Some(w) if !w.region.is_a_loop() => (self.function_at(pc).or(Some(w)), FUNCTION),
+                w => (w, LOOP),
+            }
+        };
+        let Some(w) = w else { return };
         let most = BATCH.min(self.jit.valid.len() - 1);
         let units = &mut self.code().units;
-        units.wait_for(if known { 1 } else { URGENT });
+        units.wait_for(weight);
         units.waiting.push(w);
         if units.waiting.len() >= most {
             self.compile_waiting::<H>();
@@ -361,9 +381,27 @@ impl<B: Bus> Cpu<B> {
         self.compile_new::<H>(list);
     }
 
-    /// The function at pc if a profile knows that, or else what is around it.
-    fn region(&mut self, function: bool) -> Option<Waiting> {
-        let (pc, entry) = (self.pcc.addr & !0xfff, self.pcc.addr & 0xfff);
+    /// The function that has a block, going by what has been called nearby. If it takes blocks
+    /// that hardly ran to get there, it is the part of the function that comes after it.
+    fn function_at(&mut self, pc: u32) -> Option<Waiting> {
+        let mut page = pc & !0xfff;
+        let mut start = None;
+        for _ in 0..3 {
+            let from = if page == pc & !0xfff { pc } else { !0 };
+            let Some(p) = self.code_page(page) else { break };
+            start = self.code_ref().function_before(p.slot, from).map(|off| page | off);
+            if start.is_some() {
+                break;
+            }
+            page = page.wrapping_sub(0x1000);
+        }
+        let has = |w: &Waiting| w.region.bbs.iter().any(|b| b.start == pc.wrapping_sub(page));
+        let whole = start.and_then(|s| self.region(s, true)).filter(has);
+        whole.or_else(|| self.region(pc, true))
+    }
+    /// The function that starts at an address, or else what is around it.
+    fn region(&mut self, pc: u32, function: bool) -> Option<Waiting> {
+        let (pc, entry) = (pc & !0xfff, pc & 0xfff);
         // Which pages there are has to be known before anything borrows them.
         let mut pages = BTreeMap::new();
         let mut more = BTreeSet::from([0]);
@@ -380,6 +418,10 @@ impl<B: Bus> Cpu<B> {
                 break region?;
             }
         };
+        // Functions that it calls may be on others.
+        for by in region.calls().map(|to| to & !0xfff).filter(|&by| near(by)) {
+            pages.entry(by).or_insert_with(|| self.known_page(pc.wrapping_add(by)).map(|p| Page { by, ..p }));
+        }
         let own: BTreeSet<u32> = region
             .bbs
             .iter()
@@ -504,6 +546,17 @@ impl<B: Bus> Cpu<B> {
         page
     }
 
+    /// The same if there is some decoded code of it.
+    fn known_page(&mut self, va: u32) -> Option<Page> {
+        if !cap::in_bounds(self.pcc_bounds, va, 0x1000) {
+            return None;
+        }
+        let pa = self.translate(va, Acc::Fetch).ok()?;
+        let slot = self.code_ref().find_slot(pa, self.cheri_on as u32)?;
+        let at = self.bus.ram().offset(pa, 0x1000)?;
+        Some(Page { by: 0, slot, turn: self.code_ref().turn(slot), at })
+    }
+
     /// Finds out what the present stamp is.
     fn restamp(&mut self) {
         let key = self.jump_key(self.code_ref());
@@ -624,6 +677,7 @@ impl<B: Bus> Cpu<B> {
             return left;
         }
         self.sync_to(left);
+        self.jit.calling = true;
         self.nested::<H>(left, Some(until), how)
     }
     /// Settles the instruction at pc, which `one` has done and after which there are so many
@@ -653,6 +707,7 @@ impl<B: Bus> Cpu<B> {
             break;
         }
         self.jit.depth = depth;
+        self.jit.calling = false;
         left
     }
 

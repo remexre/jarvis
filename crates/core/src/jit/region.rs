@@ -368,6 +368,25 @@ impl Region {
         Region::finish(bbs, false)
     }
 
+    /// Where the functions are that it calls.
+    pub fn calls(&self) -> impl Iterator<Item = u32> + '_ {
+        self.bbs.iter().filter_map(|b| match b.last {
+            Last::Call(to, _) => Some(to),
+            _ => None,
+        })
+    }
+    /// Whether it has a loop, and nothing in it but returns goes where only registers say, or
+    /// to functions that are not in here.
+    pub fn is_a_loop(&self) -> bool {
+        let loops = self.bbs.iter().enumerate().any(|(i, b)| b.succs().iter().any(|&s| s <= i));
+        let odd = |b: &Bb| match b.last {
+            Last::Call(..) | Last::CallReg(_) | Last::Switch(_) => true,
+            Last::Jalr => b.ops.last().is_some_and(|(op, _)| !returns(op)),
+            _ => false,
+        };
+        loops && !self.bbs.iter().any(odd)
+    }
+
     /// Puts the blocks in order and works out the rest. With `returns`, the region can also
     /// be entered where its calls return to.
     fn finish(bbs: Vec<Bb>, returns: bool) -> Option<Region> {

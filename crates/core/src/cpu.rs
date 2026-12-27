@@ -411,8 +411,10 @@ impl<B: Bus> Cpu<B> {
             if H::COMPILES {
                 // Compiled code looks here for functions to call.
                 code.jumped(self.pcc.addr, self.pcc.meta, key, id);
+                code.blocks[id as usize].called |= self.jit.calling;
             }
         }
+        self.jit.calling = false;
         // Whether compiled code has just left something to the interpreter.
         let mut before = H::COMPILES && self.take_before();
         loop {
@@ -498,6 +500,12 @@ impl<B: Bus> Cpu<B> {
                     r.ran(id, ops[n as usize - 1], fall, next);
                 }
             }
+            let last = ops[n as usize - 1];
+            if H::COMPILES && b.switch {
+                // Compiling this needs to know where it goes.
+                code.went(id, fall.wrapping_sub(last.len()), next);
+            }
+            let b = &code.blocks[id as usize];
             let near = (pc ^ next) >> 12 == 0;
             let way = (next != fall) as usize;
             if near && b.link[way] != 0 {
@@ -510,6 +518,7 @@ impl<B: Bus> Cpu<B> {
                 return (max - left, End::Within(Ok(())));
             }
             let direct = !b.indirect;
+            let calls = matches!(last.kind, Kind::Jal | Kind::Jalr) && last.rd() % 32 != 0;
             self.pcc.addr = next;
             if let Some(to) = code.jump(next, self.pcc.meta, key) {
                 id = to.block;
@@ -520,6 +529,7 @@ impl<B: Bus> Cpu<B> {
                     Some(to) => id = to,
                     None => return (max - left, End::Between),
                 }
+                code.blocks[id as usize].called |= calls;
                 key = self.jump_key(code);
                 if self.cfg.tlb {
                     code.jumped(next, self.pcc.meta, key, id);

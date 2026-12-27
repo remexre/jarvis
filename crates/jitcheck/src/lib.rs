@@ -45,9 +45,10 @@ pub struct Check {
 /// What random programs hardly ever do, for the first seeds: instructions, by their offsets.
 /// x2 and x9 to x11 are pointers to data and to the pages with the code. x12 is a pointer to
 /// data that points 16 bytes below its bounds, x14 is one that lacks LM, and x20 is one to 0x40
-/// for code that ends with the first page. x21 is one to there that has lost its tag. Traps go to 0x100.
+/// for code that ends with the first page. x21 is one to there that has lost its tag, and x22
+/// one to the first page. Traps go to 0x100.
 #[rustfmt::skip]
-const PROGRAMS: [&[(u32, &[u32])]; 10] = [
+const PROGRAMS: [&[(u32, &[u32])]; 11] = [
     // A function that mostly returns to where another one was called from.
     &[
         (0x00, &[0x0400_00ef]),                 // jal   ra, 0x40
@@ -162,6 +163,17 @@ const PROGRAMS: [&[(u32, &[u32])]; 10] = [
         (0x58, &[0x0001_10fb, 0x0000_8067]),    // ly    ra, 0(sp); ret
         (0x100, &[0xf01f_f06f]),                // j     0x00
     ],
+    // A loop around a jump to one of four places, one of which calls a function.
+    &[
+        (0x00, &[0x0012_8293]),                 // addi  t0, t0, 1
+        (0x04, &[0x0032_fe13, 0x004e_1e13]),    // andi  t3, t0, 3; slli t3, t3, 4
+        (0x0c, &[0x07cb_0efb, 0x040e_8067]),    // cheri add t4, s6, t3; jr 0x40(t4)
+        (0x40, &[0x0013_8393, 0xfbdf_f06f]),    // addi  t2, t2, 1; j 0x00
+        (0x50, &[0x0051_2023, 0xfadf_f06f]),    // sw    t0, 0(sp); j 0x00
+        (0x60, &[0x7a10_00ef, 0xf9df_f06f]),    // jal   ra, 0x1000; j 0x00
+        (0x70, &[0x0001_2f03, 0xf8df_f06f]),    // lw    t5, 0(sp); j 0x00
+        (0x1000, &[0x0013_8393, 0x0000_8067]),  // addi  t2, t2, 1; ret
+    ],
 ];
 /// How many seeds each of them gets, for other numbers of steps and other profiles.
 const WAYS: usize = 32;
@@ -188,6 +200,7 @@ fn fixed(cpu: &mut Cpu<TestBus>, program: &[(u32, &[u32])]) {
     cpu.x[14] = cpu.fmt.ypermc(Cap { addr: RAM_BASE + 0x8800, ..root }, LM);
     let code = cpu.fmt.set_bounds(Cap { addr: RAM_BASE, ..cpu.pcc }, 0x1000, true);
     cpu.x[20] = cpu.fmt.yaddrw(code, RAM_BASE + 0x40, false);
+    cpu.x[22] = cpu.pcc;
     cpu.x[21] = Cap { addr: RAM_BASE + 0x40, tag: false, ..cpu.pcc };
     assert!([12, 14, 20].iter().all(|&r| cpu.x[r].tag));
     cpu.csr.mtvec = Cap { addr: RAM_BASE + 0x100, ..cpu.pcc };
