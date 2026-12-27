@@ -58,12 +58,15 @@ and the browser turns that into machine code. `crates/core/src/jit/` does it, an
 `crates/wasm` and `web/jarvis.mjs` load the result. The native hart does not: it would take
 a generator of machine code of its own.
 
-- **What.** For code that a [profile](#profiles) knows, a function of the guest becomes one
-  function of WebAssembly, with up to 2,000 blocks on up to 64 pages, and calls between them
-  are calls. For all other code, a block that took 50,000 steps gets compiled along with the
-  blocks around it that ran too: branches, loops and calls, one level deep, up to 40 blocks
-  on up to 8 pages. Up to 128 of these go into one module, since loading a module takes
-  time of its own.
+- **What.** A function of the guest becomes one function of WebAssembly, with up to 2,000
+  blocks on up to 64 pages, and calls between them are calls. A jump through a table goes
+  straight to the places where it went before. Up to 128 functions go into one module,
+  since loading a module takes time of its own.
+- **When.** What a [profile](#profiles) knows is compiled almost at once. Other code
+  has to show that it is worth it: a block that took 50,000 steps gets compiled, and with it
+  the function that it is in, or what comes after it there if the start hardly ran. If it is
+  in a small loop, that is compiled alone, with the functions that it calls inlined, one level
+  deep, up to 40 blocks.
 - **Registers** are locals. In a loop without calls they stay there. Elsewhere, each
   one that is written goes to memory too, so that a call or the interpreter finds it.
 - **How far.** Integer arithmetic, loads and stores, jumps, and the RVY instructions that
@@ -88,7 +91,7 @@ other threads. Without that, Firefox took 5.0 s in place of 4.0 s for a C file.
 ### Profiles
 
 Finding out what to compile takes most of the time that a short run of `cc` has. So the images
-come with a list: `profile`, 0.3 MB. It says for pages of code, by a hash
+come with a list: `profile`, 0.3 MB, or 0.2 MB packed. It says for pages of code, by a hash
 of what is on them, which blocks run at all, which take most of the time or start a function,
 and where jumps through tables go. The hart looks up each page that it decodes, and compiles
 what is on the list after a twentieth of the usual steps.
@@ -133,6 +136,26 @@ it, and small ones that start then are slower for a second.
 
 Waiting for 50,000 steps is a compromise. At 4,000, a boot with a run of vim was slower than
 the interpreter alone, for the reason above. At 200,000, shell loops gain less.
+
+### Programs without a profile
+
+Lua 5.4 stands for programs that you compile yourself. In milliseconds, each part for the
+third time in one run, in Firefox, a mean of two runs:
+
+| | blocks | loops | functions |
+|---|---|---|---|
+| `fib(24)`, recursively | 100 | 85 | 72 |
+| `table.sort` of 12,000 numbers | 114 | 98 | 74 |
+| formatting and matching strings | 296 | 207 | 176 |
+| a table with string keys | 219 | 193 | 160 |
+| 60,000 method calls | 109 | 94 | 105 |
+
+"Blocks" is the hart that compiled each hot block and what is around it. "Loops" still did that where
+no profile helped, but with better code, and "functions" is how it is now. The first time around, there is
+little difference: that is when all of it gets compiled.
+
+`cc` without a profile is a big program that nothing is known about. The C file of 60 lines takes it 4.1 s when
+repeated, and took 4.5 s with loops and 5.15 s with blocks. With the profile it is 3.75 s.
 
 ### What the checks cost
 

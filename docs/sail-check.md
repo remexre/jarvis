@@ -145,7 +145,7 @@ Compiled code now goes by [profiles](speed.md#profiles), has whole functions wit
 them, and decodes some bounds itself. So `crates/core/src/jit/` is mostly new. The random
 programs also have pointers a little outside of their bounds, odd lengths, integers in registers that had a
 capability, stacks of pointers, and pages that trade places. In half of the tests, the
-hart knows the program or part of it from a profile. The first 320 are ten programs that
+hart knows the program or part of it from a profile. The first 352 are eleven programs that
 no random one is like.
 
 | Run | Result |
@@ -171,6 +171,23 @@ Each has a program of its own now, or a planted bug.
 
 A random program may overwrite its own page tables without a fence. Then both results are
 right, so it is left out if they differ. That was 1 of 60,000.
+
+## Functions without a profile, 2026-12-27
+
+Now code that no profile knows is compiled as whole functions too, which is a change of
+what goes into one and not of how. One more program of its own has a jump through a table.
+
+| Run | Result |
+|---|---|
+| Compiled against interpreted | 700 million steps over 350,000 programs, 1.1 million functions compiled, no difference |
+| The same, where the browser refuses to compile after a while | no difference over 20,000 programs |
+| All of `linux/profile.txt` on CHERI Linux, `--counted` | the same 9,689,467,583 steps and RAM, with and without the profile |
+| Planted bugs in compiled code | 42 of 42 caught |
+
+At first, four of the planted bugs went unnoticed, all about pages that change. Functions no longer
+had code from two pages in these tests, and a function was only called directly by
+another one if both were on a page. They are now, wherever they are, and that is tested by the
+same programs.
 
 ## What was not checked against Sail
 
