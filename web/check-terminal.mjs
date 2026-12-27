@@ -102,6 +102,7 @@ try {
   await b.keys("#");
   await see("a key comes back to the end", (all) => all.at(-1) === `${PROMPT} #`);
   await run("");
+  await see("and enter gets another prompt", (all) => all.at(-1) === PROMPT);
 
   const size = async () => Object.values(await b.js("return term.size")).reverse().join(" ");
   const large = await size();
