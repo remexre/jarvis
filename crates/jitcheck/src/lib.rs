@@ -11,7 +11,7 @@ mod jit;
 #[path = "../../cosim/src/state.rs"]
 mod state;
 
-use jarvis_core::jit::{Host, Pace};
+use jarvis_core::jit::{Host, Pace, KEY};
 use jarvis_core::profile::Profile;
 use jarvis_core::cap::perm::LM;
 use jarvis_core::{Cap, Config, Cpu};
@@ -46,9 +46,9 @@ pub struct Check {
 /// x2 and x9 to x11 are pointers to data and to the pages with the code. x12 is a pointer to
 /// data that points 16 bytes below its bounds, x14 is one that lacks LM, and x20 is one to 0x40
 /// for code that ends with the first page. x21 is one to there that has lost its tag, and x22
-/// one to the first page. Traps go to 0x100.
+/// one to the first page. x23 reaches past the end of the address space. Traps go to 0x100.
 #[rustfmt::skip]
-const PROGRAMS: [&[(u32, &[u32])]; 11] = [
+const PROGRAMS: [&[(u32, &[u32])]; 12] = [
     // A function that mostly returns to where another one was called from.
     &[
         (0x00, &[0x0400_00ef]),                 // jal   ra, 0x40
@@ -129,13 +129,14 @@ const PROGRAMS: [&[(u32, &[u32])]; 11] = [
         (0x48, &[0x0609_00fb, 0x0000_8067]), //   ymv   ra, s2; ret
         (0x100, &[0x0013_8393, 0x0000_8067]), //  addi  t2, t2, 1; ret
     ],
-    // The length of an integer in a register that had a capability, and that of everything.
+    // The length of an integer in a register that had a capability, that of everything, and that of
+    // something that is cut off by the end of the address space.
     &[
         (0x00, &[0x0012_8293]),                 // addi  t0, t0, 1
         (0x04, &[0x0186_4e7b, 0x000e_2783]),    // cheri addi t3, a2, 24; lw a5, 0(t3)
         (0x0c, &[0x8000_8eb7, 0x410e_ce7b]),    // lui   t4, 0x80008; cheri addi t3, t4, 0x410
         (0x14, &[0xf43e_0f7b, 0xf431_087b]),    // ylenr t5, t3; ylenr a6, sp
-        (0x1c, &[0xfe5f_f06f]),                 // j     0x00
+        (0x1c, &[0xf43b_88fb, 0xfe1f_f06f]),    // ylenr a7, s7; j 0x00
         (0x100, &[0x3410_2ff3, 0x004f_cffb]),   // csrr  t6, mepc; addi t6, t6, 4
         (0x108, &[0x341f_9073, 0x3020_0073]),   // csrw  mepc, t6; mret
     ],
@@ -174,9 +175,15 @@ const PROGRAMS: [&[(u32, &[u32])]; 11] = [
         (0x70, &[0x0001_2f03, 0xf8df_f06f]),    // lw    t5, 0(sp); j 0x00
         (0x1000, &[0x0013_8393, 0x0000_8067]),  // addi  t2, t2, 1; ret
     ],
+    // For pages that trade places too, but here a function goes on on the next one.
+    &[
+        (0x00, &[0x0400_00ef, 0xffdf_f06f]), //   jal   ra, 0x40; j 0x00
+        (0x40, &[0x0012_8293, 0x0bc0_106f]), //   addi  t0, t0, 1; j 0x1100
+        (0x100, &[0x0013_8393, 0x0000_8067]), //  addi  t2, t2, 1; ret
+    ],
 ];
 /// How many seeds each of them gets, for other numbers of steps and other profiles.
-const WAYS: usize = 32;
+const WAYS: usize = 64;
 
 fn fixed(cpu: &mut Cpu<TestBus>, program: &[(u32, &[u32])]) {
     *cpu = Cpu::new(TestBus::new(gen::RAM_SIZE), Config::default(), RAM_BASE);
@@ -185,7 +192,7 @@ fn fixed(cpu: &mut Cpu<TestBus>, program: &[(u32, &[u32])]) {
             cpu.bus.ram.store(at as usize + 4 * i, 4, *w);
         }
     }
-    let paged = std::ptr::eq(program, PROGRAMS[6]);
+    let paged = [6, 11].iter().any(|&i| std::ptr::eq(program, PROGRAMS[i]));
     if paged {
         gen::copy_pages(cpu);
     }
@@ -202,9 +209,21 @@ fn fixed(cpu: &mut Cpu<TestBus>, program: &[(u32, &[u32])]) {
     cpu.x[20] = cpu.fmt.yaddrw(code, RAM_BASE + 0x40, false);
     cpu.x[22] = cpu.pcc;
     cpu.x[21] = Cap { addr: RAM_BASE + 0x40, tag: false, ..cpu.pcc };
-    assert!([12, 14, 20].iter().all(|&r| cpu.x[r].tag));
+    let data = cpu.fmt.set_bounds(Cap { addr: 0x8000_f000, ..root }, 0x2000, true);
+    cpu.x[23] = Cap { addr: 0xffff_f000, ..data };
+    assert!([12, 14, 20, 23].iter().all(|&r| cpu.x[r].tag));
     cpu.csr.mtvec = Cap { addr: RAM_BASE + 0x100, ..cpu.pcc };
     cpu.sync();
+}
+
+/// Compiles some functions from a disk. Returns whether there are more.
+fn go_ahead(cpu: &mut Cpu<TestBus>, disk: &[u8], some: usize) -> bool {
+    if cpu.compile_some_ahead::<jit::Compiled>(some) {
+        return true;
+    }
+    let Some(s) = cpu.next_ahead() else { return false };
+    cpu.read_ahead(&disk[s.first as usize * 4096..][..s.count as usize * 4096]);
+    true
 }
 
 #[no_mangle]
@@ -241,24 +260,45 @@ pub unsafe extern "C" fn check_run(c: *mut Check, seed: u64, max: u32) -> i32 {
         let pace = Pace { after, wait: r.pick(&[0, 100, 1000, 10_000]), warm: r.pick(&[0, 0, 0, 2]) };
         // Half of the time it knows all about the program, or about half of it.
         let share = r.pick(&[0.0, 0.0, 0.5, 1.0]);
+        // And of what it knows, it may compile some from a disk that has what RAM has now: all of
+        // it at once, or on the way. By then it may be in RAM no more.
+        let ahead = r.pick(&[0, 1000, 1000, 50, 10]);
+        let some = r.pick(&[1, 3, 32]);
+        let mut disk = vec![];
         if which == 0 {
             cpu.record();
-        } else if !jit::start(cpu, pace, funcs, std::mem::take(&mut profile)) {
-            *report = "    cannot compile anything\n".into();
-            return -1;
+        } else {
+            if ahead != 0 {
+                disk = cpu.bus.ram.bytes.clone();
+                profile.look_at("disk", &disk);
+            }
+            if !jit::start(cpu, pace, funcs, std::mem::take(&mut profile)) {
+                *report = "    cannot compile anything\n".into();
+                return -1;
+            }
+            let mut key = [0; KEY];
+            key.iter_mut().zip(seed..).for_each(|(k, i)| *k = (i.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56) as u8);
+            cpu.compile_ahead(&key, &["disk"]);
+            if ahead == 1000 {
+                while go_ahead(cpu, &disk, some) {}
+            }
         }
         let steps = (if (seed as usize) < WAYS * PROGRAMS.len() { 5000 } else { 1 + r.below(4000) }).min(max);
         let mut left = steps;
         while left > 0 {
             let most = if r.pct(30) { 60 } else { 2000 };
             let n = (1 + r.below(most)).min(left);
+            if r.pct(ahead % 1000) && which == 1 {
+                let _ = go_ahead(cpu, &disk, some) && go_ahead(cpu, &disk, some);
+            }
             left -= if which == 0 { cpu.run_on::<Recording>(n) } else { cpu.run_on::<jit::Compiled>(n) };
             if cpu.wfi {
                 // Nothing will wake it.
                 break;
             }
             if r.pct(if (seed as usize) < WAYS * PROGRAMS.len() { 50 } else { 10 }) {
-                gen::remap(cpu, &mut r);
+                // Of the last program, the first page stays, for the function to go on elsewhere.
+                gen::remap(cpu, &mut r, (seed as usize / WAYS == PROGRAMS.len() - 1) as u32);
             }
         }
         if which == 0 && share > 0.0 {

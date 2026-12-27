@@ -25,6 +25,7 @@
 //! first is looked up when it is entered. It is still so after a call, because a call only
 //! returns with the same `stamp`, or with an odd pc: then everyone returns.
 
+mod ahead;
 mod region;
 mod uses;
 mod write;
@@ -36,6 +37,9 @@ use crate::decode::{decode, Compiled, Op};
 use crate::mmu::Acc;
 use crate::profile::Profile;
 use crate::wasm::module;
+pub(crate) use ahead::Ahead;
+pub use ahead::{Span, KEY};
+use ahead::{page_at, OnDisk};
 use region::{Region, Source};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -198,9 +202,10 @@ struct Writing<'a> {
     /// Its number.
     n: u32,
     region: &'a Region,
-    /// Its own come first.
-    pages: &'a [Page],
-    own: usize,
+    /// How far its pages are from the first.
+    own: Vec<u32>,
+    /// The function that starts at an address, from there, if there is one now.
+    callee: Box<dyn Fn(u32) -> Option<u32> + 'a>,
 }
 
 /// The compiled functions, by number. There is no function 0.
@@ -287,6 +292,12 @@ impl<B: Bus> Source for Code<'_, B> {
         let Some(p) = self.page(off) else { return vec![] };
         self.cpu.code_ref().jumps_from(p.slot, off).iter().map(|&by| off.wrapping_add(by as u32)).collect()
     }
+}
+
+/// How far the pages are that a region has instructions on.
+fn own_pages(region: &Region) -> BTreeSet<u32> {
+    let ops = region.bbs.iter().flat_map(|b| &b.ops);
+    ops.flat_map(|(op, off)| [*off, off.wrapping_add(op.len() - 1)]).map(|off| off & !0xfff).collect()
 }
 
 /// The last parameter of [`Cpu::resolve`].
@@ -422,13 +433,7 @@ impl<B: Bus> Cpu<B> {
         for by in region.calls().map(|to| to & !0xfff).filter(|&by| near(by)) {
             pages.entry(by).or_insert_with(|| self.known_page(pc.wrapping_add(by)).map(|p| Page { by, ..p }));
         }
-        let own: BTreeSet<u32> = region
-            .bbs
-            .iter()
-            .flat_map(|b| &b.ops)
-            .flat_map(|(op, off)| [*off, off.wrapping_add(op.len() - 1)])
-            .map(|off| off & !0xfff)
-            .collect();
+        let own = own_pages(&region);
         let pages = pages.into_values().flatten();
         let (mut pages, others): (Vec<_>, Vec<_>) = pages.partition(|p| own.contains(&p.by));
         let own = pages.len();
@@ -444,17 +449,29 @@ impl<B: Bus> Cpu<B> {
     fn compile_new<H: Host>(&mut self, mut list: Vec<Waiting>) {
         list.retain(|w| self.is_same(&w.pages[..w.own]));
         let first = self.code_ref().units.list.len() as u32;
-        if first as usize + list.len() > self.jit.valid.len() {
+        if first as usize + list.len() > self.jit.valid.len() - self.code_ref().ahead.units.len() {
             // These will come back.
             return self.code().flush();
         }
-        let new = list.iter().enumerate().map(|(i, w)| Writing {
-            n: first + i as u32,
-            region: &w.region,
-            pages: &w.pages,
-            own: w.own,
+        let code = self.code_ref();
+        // Functions of this module by where they start.
+        let new: BTreeMap<(usize, u32), u32> = (first..)
+            .zip(&list)
+            .filter_map(|(n, w)| Some(((w.pages.iter().find(|p| p.by == 0)?.slot, w.region.bbs[0].start), n)))
+            .collect();
+        let writing = (first..).zip(&list).map(|(n, w)| {
+            let callee = |off: u32| {
+                let page = w.pages.iter().find(|p| p.by == off & !0xfff && code.turn(p.slot) == p.turn)?;
+                let c = code.blocks[code.head(page.slot, off) as usize].code;
+                let old = Some(c.func).filter(|&f| f != 0 && c.entry == 0);
+                old.or_else(|| new.get(&(page.slot, off & 0xfff)).copied())
+            };
+            let own = w.pages[..w.own].iter().map(|p| p.by).collect();
+            Writing { n, region: &w.region, own, callee: Box::new(callee) }
         });
-        if !self.write::<H>(&new.collect::<Vec<_>>()) {
+        let (module, site) = self.write::<H>(&writing.collect::<Vec<_>>());
+        let n = first..first + list.len() as u32;
+        if !self.load_module::<H>(&module, site, n) {
             return;
         }
         for w in list {
@@ -462,38 +479,30 @@ impl<B: Bus> Cpu<B> {
         }
         self.code().renew_jumps();
     }
-    /// Writes and loads a module.
-    fn write<H: Host>(&mut self, list: &[Writing]) -> bool {
-        if list.is_empty() {
-            return true;
-        }
-        // Functions of this module by where they start.
-        let new: BTreeMap<(usize, u32), u32> = list
+    /// Writes a module. Returns the next one of `sites` too.
+    fn write<H: Host>(&self, list: &[Writing]) -> (Vec<u8>, u32) {
+        let map = self.map::<H>();
+        let mut site = self.code_ref().units.site;
+        let jumper_at = list.len() as u32;
+        let mut funcs: Vec<_> = list
             .iter()
-            .filter_map(|f| Some(((f.pages.iter().find(|p| p.by == 0)?.slot, f.region.bbs[0].start), f.n)))
+            .map(|f| Writer::new(f.region, map, f.n, &f.own, &f.callee, jumper_at, &mut site).write())
             .collect();
-        let (map, code) = (self.map::<H>(), self.code_ref());
-        let mut site = code.units.site;
-        let mut funcs = vec![];
-        for &Writing { n, region, pages, own } in list {
-            let own: Vec<u32> = pages[..own].iter().map(|p| p.by).collect();
-            let callee = |off: u32| {
-                let page = pages.iter().find(|p| p.by == off & !0xfff && code.turn(p.slot) == p.turn)?;
-                let c = code.blocks[code.head(page.slot, off) as usize].code;
-                let old = Some(c.func).filter(|&f| f != 0 && c.entry == 0);
-                old.or_else(|| new.get(&(page.slot, off & 0xfff)).copied())
-            };
-            let jumper = list.len() as u32;
-            funcs.push(Writer::new(region, map, n, &own, &callee, jumper, &mut site).write());
-        }
-        self.code().units.site = site;
         funcs.extend([jumper(map), reach(&map)]);
         let at: Vec<u32> = list.iter().map(|f| H::table() + f.n).collect();
-        let good = H::load(&module(&IMPORTS, &TYPES, &at, &funcs));
+        (module(&IMPORTS, &TYPES, &at, &funcs), site)
+    }
+    /// Loads a module with some functions.
+    fn load_module<H: Host>(&mut self, module: &[u8], site: u32, funcs: std::ops::Range<u32>) -> bool {
+        if funcs.is_empty() {
+            return true;
+        }
+        self.code().units.site = site;
+        let good = H::load(module);
         let warm = self.jit.pace.warm;
         if good && warm > 0 {
-            for f in list {
-                H::enter(self as *mut Self as _, f.n, warm, WARM, 0);
+            for n in funcs {
+                H::enter(self as *mut Self as _, n, warm, WARM, 0);
             }
         }
         if !good {
@@ -501,6 +510,129 @@ impl<B: Bus> Cpu<B> {
         }
         good
     }
+
+    /// From now on, functions of the profile can be compiled before anything runs them, from
+    /// the disks with these names. This is to be called after `compile_at`. `key` is random,
+    /// and nobody else knows it.
+    pub fn compile_ahead(&mut self, key: &[u8; KEY], disks: &[&str]) {
+        let code = self.code();
+        code.ahead = Ahead::new(key, disks, code.profile());
+    }
+    /// The next part of a disk that `read_ahead` wants, if any.
+    pub fn next_ahead(&self) -> Option<Span> {
+        self.code_ref().ahead.next()
+    }
+    /// Takes the bytes of `next_ahead`, or none if they can't be had.
+    pub fn read_ahead(&mut self, bytes: &[u8]) {
+        let mut code = self.take_code();
+        let mut ahead = std::mem::take(&mut code.ahead);
+        ahead.put(bytes, code.profile());
+        code.ahead = ahead;
+        self.put_code(code);
+    }
+    /// Compiles up to so many functions of what has been read. Returns whether there are more.
+    /// This can happen at any time between two runs.
+    pub fn compile_some_ahead<H: Host>(&mut self, most: usize) -> bool {
+        let room = self.jit.valid.len() / 2;
+        let most = most.min(room);
+        let code = self.code();
+        if code.ahead.units.len() + most > room || code.units.list.len() + most > room {
+            return false;
+        }
+        let mut ahead = std::mem::take(&mut code.ahead);
+        let last = (self.jit.valid.len() - ahead.units.len()) as u32;
+        let mut list: Vec<(u32, Region)> = vec![];
+        let mut had = BTreeSet::new();
+        // Not all of them are worth it, and finding that out takes time too.
+        for _ in 0..4 * most {
+            if list.len() == most {
+                break;
+            }
+            let Some((page, off)) = ahead.take() else { break };
+            if had.contains(&(page, off)) {
+                continue;
+            }
+            let from = OnDisk { ahead: &ahead, profile: self.code_ref().profile(), rvc: self.rvc(), page };
+            let region = Region::function(off, &from).filter(|r| r.bbs.iter().any(|b| from.hot(b.start)));
+            if let Some(r) = region {
+                had.extend(r.bbs.iter().map(|b| (page_at(page, b.start), b.start & 0xfff)));
+                list.push((page, r));
+            }
+        }
+        // These count down.
+        let first = last - list.len() as u32;
+        let new: BTreeMap<(u32, u32), u32> =
+            (first..).zip(list.iter().rev()).map(|(n, (page, r))| ((*page, r.bbs[0].start), n)).collect();
+        let writing = (first..).zip(list.iter().rev()).map(|(n, (page, region))| {
+            let ahead = &ahead;
+            let new = &new;
+            let callee = move |off: u32| {
+                let page = page_at(*page, off);
+                ahead.function(page, off).or_else(|| new.get(&(page, off & 0xfff)).copied())
+            };
+            Writing { n, region, own: own_pages(region).into_iter().collect(), callee: Box::new(callee) }
+        });
+        let (module, site) = self.write::<H>(&writing.collect::<Vec<_>>());
+        let mut touched = BTreeSet::new();
+        for (n, (page, region)) in (first..last).rev().zip(&list) {
+            let pages: Vec<(u32, u32)> =
+                own_pages(region).into_iter().map(|by| (by, ahead.page(page_at(*page, by)))).collect();
+            let at = |off: u32| pages.iter().find(|p| p.0 == off & !0xfff).map(|p| p.1);
+            for (entry, &b) in region.entries.iter().enumerate() {
+                let bb = &region.bbs[b];
+                // One without instructions would not get anywhere.
+                if let Some(p) = at(bb.start).filter(|_| !bb.ops.is_empty()) {
+                    let steps = region.steps[b];
+                    ahead.enters(p, bb.start, Compiled { func: n, entry: entry as u32, by: bb.start, steps });
+                }
+            }
+            for bb in &region.bbs {
+                if let Some(p) = at(bb.start) {
+                    ahead.has(p, bb.start);
+                }
+            }
+            touched.extend(pages.iter().map(|p| p.1));
+            ahead.units.push(pages);
+        }
+        let more = !ahead.is_done();
+        self.code().ahead = ahead;
+        if !self.load_module::<H>(&module, site, first..last) {
+            return false;
+        }
+        let mut code = self.take_code();
+        code.look_again(self.bus.ram(), &touched);
+        self.put_code(code);
+        more
+    }
+    pub fn functions_ahead(&self) -> usize {
+        self.code_ref().ahead.units.len()
+    }
+    /// The same as `is_good` for one that was compiled ahead: `n` came before it.
+    fn is_good_ahead(&mut self, func: u32, n: usize, page: u32) -> bool {
+        let age = self.code_ref().age;
+        if self.code_ref().ahead.units[n].is_empty() {
+            return false;
+        }
+        for i in 0.. {
+            let Some((by, which)) = self.code_ref().ahead.units[n].get(i).copied() else { break };
+            let va = page.wrapping_add(by);
+            // One that has not been read yet is not there.
+            let Some(p) = self.code_page(va) else { return false };
+            if self.code_ref().on(p.slot) != Some(which) {
+                // This is some other program.
+                self.code().leave_ahead(n, func);
+                return false;
+            }
+            self.code().see(va);
+        }
+        // Getting a slot for one may have cost another one its own.
+        if self.code_ref().age != age {
+            return false;
+        }
+        self.jit.valid[func as usize] = [self.jit.stamp, page];
+        true
+    }
+
     /// Has the blocks where a function can be entered do so.
     fn add_unit(&mut self, w: Waiting) {
         let mut code = self.take_code();
@@ -615,6 +747,10 @@ impl<B: Bus> Cpu<B> {
     /// Whether the pages of a function are where it takes them to be. If one is not what it
     /// was any more, nobody enters it again.
     fn is_good(&mut self, func: u32, page: u32) -> bool {
+        let from_last = self.jit.valid.len() - 1 - func as usize;
+        if from_last < self.code_ref().ahead.units.len() {
+            return self.is_good_ahead(func, from_last, page);
+        }
         let mode = self.cheri_on as u32;
         for i in 0.. {
             let Some(p) = self.code_ref().units.list[func as usize].pages.get(i).copied() else { break };

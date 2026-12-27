@@ -95,6 +95,31 @@ const parts = {
     ok(true, true, "the service worker leaves when it is gone from the server");
   },
 
+  // The second time that someone comes who has used the compiler, it is compiled and read early.
+  async ahead() {
+    const s = await serve({ headers: "all" });
+    const { prompt, sh } = guest(b);
+    const pieces = () => s.requests.filter((r) => r.path.endsWith(".gz")).length;
+    const visit = async () => {
+      await b.open(`${s.url}?log`);
+      await prompt();
+      const before = pieces();
+      const functions = await b.js("return Promise.race([machine.compiled, new Promise((f) => setTimeout(f, 90000, 'too slow'))])");
+      return { functions, fetched: pieces() - before, args: /ahead=\S*/.exec(await sh("cat /proc/cmdline"))?.[0] };
+    };
+    const cc = () => sh("echo 'int main() { return 7; }' >/tmp/a.c && cc /tmp/a.c -o /tmp/a && /tmp/a; echo $?", 120);
+    const first = await visit();
+    ok([first.fetched, first.functions < 1000, first.args], [0, true, undefined], `at first there is little to compile ahead (${first.functions} functions), and nothing is fetched for it`);
+    ok(await cc(), "7", "the compiler works");
+    const second = await visit();
+    ok([second.fetched, second.functions > 2000, second.args], [0, true, "ahead=dev"], `then the compiler is (${second.functions} functions), and nothing is fetched either`);
+    ok(Number(await sh("awk '/^Cached/ { print $2 }' /proc/meminfo")) > 90_000, true, "the guest has read it");
+    ok(await cc(), "7", "it works");
+    await b.open(`${s.url}?log&ahead=none`);
+    await prompt();
+    ok(await sh("grep -c ahead= /proc/cmdline"), "0", "?ahead=none does without");
+  },
+
   // Firefox keeps no files there, not even until the window is closed. Chromium does that.
   private: () => (firefox ? parts.worker({ status: "running, but files in /home will not be kept: this browser does not let pages keep files here. Some do not in private windows" }) : parts.worker()),
 

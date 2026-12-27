@@ -29,6 +29,8 @@
       mounts: [...mounts, ...(files?.mounts ?? [])],
       ramMiB: Number(query.get("ram") ?? 256),
       args: query.get("append") ?? "",
+      // docs/speed.md. With ?ahead=none, nothing is compiled before it runs.
+      ahead: query.get("ahead") !== "none",
       onStop: (why) => status(why.error ?? `stopped with code ${why.code}`),
     });
     // For scripts/check-page.sh.

@@ -2,7 +2,8 @@
 // console. The options are those of `jarvis-run linux`:
 //   node web/run-linux.mjs [--ram MIB] [--max-steps N] [--counted]
 //                          [--type FILE] [--append ARGS] [--dir DIR] [--disk FILE]
-//                          [--no-disks]
+//                          [--no-disks] [--ahead]
+// With --ahead, what a page compiles while the guest is idle is compiled first of all.
 // Ctrl-] stops the machine.
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
@@ -25,6 +26,7 @@ const { values: o } = parseArgs({
     dir: { type: "string", default: "target/linux" },
     disk: { type: "string", multiple: true },
     "no-disks": { type: "boolean", default: false },
+    ahead: { type: "boolean", default: false },
   },
 });
 const wasm = new URL("../target/wasm32-unknown-unknown/release/jarvis_wasm.wasm", import.meta.url);
@@ -37,6 +39,14 @@ const now = o.counted ? "" : ` now=${Date.now() / 1000}`; // for linux/init
 const args = `${BOOTARGS}${now} ${o.append}`.trim();
 const disks = fileDisks(o.disk, o["no-disks"] ? undefined : o.dir);
 const j = await Jarvis.createLinux(module, { firmware, kernel, initrd, profile, args, ramMiB: Number(o.ram), disks, ...(o.counted && { seed: new Uint8Array(32) }) });
+
+if (o.ahead) {
+  for (let r; (r = j.nextAhead()); ) {
+    j.readAhead(disks[r.disk].readNow(r.offset, r.length));
+    while (j.compileAhead(128));
+  }
+  console.log(`jarvis: compiled ${j.functionsAhead} functions ahead`);
+}
 
 // Lines to type, each once the output ends in a shell prompt.
 const lines = o.type === undefined ? undefined : (await readFile(o.type, "utf8")).split("\n");

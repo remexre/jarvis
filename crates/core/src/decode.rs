@@ -5,9 +5,10 @@
 //! with cached instructions drops them before the next instruction, whether or not there is
 //! a FENCE.I.
 
-use crate::jit::Units;
-use crate::profile::{Profile, Recorder, Warm};
-use std::collections::BTreeMap;
+use crate::bus::Ram;
+use crate::jit::{Ahead, Units};
+use crate::profile::{hash, Profile, Recorder, Warm};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What to do. The common instructions have one each, with their operands in the
 /// [`Op`]. The others keep the instruction word in `imm`.
@@ -269,6 +270,8 @@ pub fn decode(insn: u32, int_mode: bool, cheri: bool) -> Op {
 const HEADS: usize = 2048;
 /// Pages with decoded instructions, 8 KiB each. A compiler run goes through more than 5,000.
 const SLOTS: usize = 1 << 13;
+/// The mode of the only code that gets compiled: capability mode.
+const PLAIN: u32 = 1;
 /// All pages that RAM can have, at 0x8000_0000.
 const PAGES: usize = 1 << 19;
 /// When there are more instructions than this in blocks, all are forgotten. 32 MiB.
@@ -358,6 +361,9 @@ pub(crate) struct CodeCache {
     turns: Vec<u32>,
     /// Which page of the profile it is, if any.
     known: Vec<Option<u32>>,
+    /// The hash of what is on it, and which page that is of those with functions compiled
+    /// ahead.
+    found: Vec<(u64, Option<u32>)>,
     /// The block that starts at each halfword of the pages in the slots, or 0.
     heads: Vec<u32>,
     /// The first one is not used.
@@ -377,6 +383,8 @@ pub(crate) struct CodeCache {
     after: u32,
     profile: Profile,
     pub units: Units,
+    /// Those are here for good, whatever is forgotten.
+    pub ahead: Ahead,
     /// Where jumps to a register went, by slot and place on the page, while they were cold.
     went: BTreeMap<(usize, u32), Vec<i32>>,
     pub recorder: Option<Box<Recorder>>,
@@ -389,6 +397,7 @@ impl CodeCache {
             keys: vec![],
             turns: vec![],
             known: vec![],
+            found: vec![],
             heads: vec![],
             blocks: vec![],
             ops: vec![],
@@ -400,6 +409,7 @@ impl CodeCache {
             after: 0,
             profile: Profile::default(),
             units: Units::default(),
+            ahead: Ahead::default(),
             went: BTreeMap::new(),
             recorder: None,
         };
@@ -414,6 +424,7 @@ impl CodeCache {
         self.keys.clear();
         self.turns.clear();
         self.known.clear();
+        self.found.clear();
         self.heads.clear();
         self.ops.clear();
         self.blocks.clear();
@@ -477,6 +488,7 @@ impl CodeCache {
             self.keys.push(0);
             self.turns.push(0);
             self.known.push(None);
+            self.found.push((0, None));
             self.heads.resize(self.keys.len() * HEADS, 0);
             self.keys.len() - 1
         } else {
@@ -492,7 +504,12 @@ impl CodeCache {
         self.keys[slot] = key;
         self.turns[slot] += 1;
         self.heads[slot * HEADS..][..HEADS].fill(0);
-        self.known[slot] = if self.profile.is_empty() { None } else { self.profile.find(bytes) };
+        (self.known[slot], self.found[slot]) = (None, (0, None));
+        if !self.profile.is_empty() {
+            let h = hash(bytes);
+            self.known[slot] = self.profile.find_hash(h);
+            self.found[slot] = (h, if mode == PLAIN { self.ahead.find(h, bytes) } else { None });
+        }
         if let Some(r) = &mut self.recorder {
             r.page(slot, bytes);
         }
@@ -524,7 +541,40 @@ impl CodeCache {
     pub fn compile_after(&mut self, steps: u32, profile: Profile) {
         self.after = steps;
         self.profile = profile;
+        self.ahead = Ahead::default();
         self.flush();
+    }
+    pub fn profile(&self) -> &Profile {
+        &self.profile
+    }
+    /// Which page it is, of those with functions compiled ahead, that is in a slot.
+    pub fn on(&self, slot: usize) -> Option<u32> {
+        self.found[slot].1
+    }
+    /// Looks the pages in the slots up again, after there are more functions compiled ahead,
+    /// with code from the pages `new`.
+    pub fn look_again(&mut self, ram: &Ram, new: &BTreeSet<u32>) {
+        for slot in 0..self.keys.len() {
+            let (key, (hash, on)) = (self.keys[slot], self.found[slot]);
+            if key & 0xfff != PLAIN << 1 | 1 {
+                continue;
+            }
+            let page = ram.offset(key & !0xfff, 0x1000).map(|at| &ram.bytes[at..][..0x1000]);
+            let Some(p) = on.or_else(|| self.ahead.find(hash, page?)).filter(|p| new.contains(p)) else { continue };
+            self.found[slot].1 = Some(p);
+            for place in 0..HEADS {
+                let (id, pc) = (self.heads[slot * HEADS + place], place as u32 * 2);
+                if id == 0 || self.blocks[id as usize].code.func != 0 {
+                    continue;
+                }
+                match self.ahead.entry(p, pc) {
+                    (Some(code), _) => self.compiled(id, code),
+                    (None, true) => self.is_in_function(slot, pc),
+                    _ => {}
+                }
+            }
+        }
+        self.renew_jumps();
     }
     /// What a new block of `n` instructions has as `cold`.
     fn cold(&self, n: usize) -> u32 {
@@ -571,8 +621,10 @@ impl CodeCache {
     pub fn add(&mut self, slot: usize, pc: u32, at: usize, len: u32) -> u32 {
         let n = self.ops.len() - at;
         let indirect = n > 0 && self.ops[at + n - 1].kind == Kind::Jalr;
+        let (code, inside) = self.on(slot).map_or((None, false), |p| self.ahead.entry(p, pc));
         let cold = match self.profiled(slot, pc) {
             _ if self.after == 0 => 0,
+            _ if inside => self.cold(n),
             Some(Warm { hot: true, function: true }) => self.after / CALLS + 1,
             Some(Warm { hot: true, .. }) => (self.cold(n) / SOONER).max(1),
             _ => self.cold(n),
@@ -586,6 +638,7 @@ impl CodeCache {
             switch: self.after != 0 && indirect && switches(&self.ops[at + n - 1]),
             slot: slot as u16,
             cold,
+            code: code.unwrap_or_default(),
             ..Block::default()
         };
         self.blocks.push(b);
@@ -624,6 +677,16 @@ impl CodeCache {
         if self.blocks[id].code.func == 0 {
             self.blocks[id].cold = (cold - warm_after(cold).min(cold)).max(1);
         }
+    }
+    /// Takes a function away that was compiled ahead, after `n` others.
+    pub fn leave_ahead(&mut self, n: usize, func: u32) {
+        self.ahead.leave(n, func);
+        for id in 0..self.blocks.len() {
+            if self.blocks[id].code.func == func {
+                self.compiled(id as u32, Compiled::default());
+            }
+        }
+        self.renew_jumps();
     }
     pub fn renew_jumps(&mut self) {
         for j in self.jumps.iter_mut().filter(|j| (j.block as usize) < self.blocks.len()) {

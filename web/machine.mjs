@@ -15,6 +15,11 @@ const SLICE_JS = 10_000;
 const HOLD = 0.05;
 // How soon a request has to come to count as quick, without holding.
 const QUICK = 0.4;
+// Programs get compiled ahead once the guest has had nothing to do for this many ms: so
+// many functions at once, which takes about 10 ms, and then twice as long nothing. The
+// browser goes on with them meanwhile, on other threads.
+const STILL = 1000;
+const FUNCTIONS = 16;
 
 let control;
 let seen = 0; // messages handled
@@ -22,6 +27,7 @@ let arrived = () => {};
 const typed = [];
 const read = []; // answers for the disks
 const answers = []; // and for the mounts
+let found; // bytes to compile from
 onParentMessage((m) => {
   // Firefox leaves the message out of the stack.
   if (m.type === "boot") return void boot(m).catch((e) => toParent({ type: "stopped", error: e?.stack?.includes(e.message) ? e.stack : `${e}\n${e?.stack ?? ""}` }));
@@ -31,6 +37,7 @@ onParentMessage((m) => {
   else if (m.type === "crash") crashes.push(m);
   else if (m.type === "disk") read.push(m);
   else if (m.type === "mount") answers.push(m);
+  else if (m.type === "ahead") found = m;
   else if (m.type === "stop") stopped = true;
   else if (m.type === "page-reply" || m.type === "page-tree") replies.push(m);
   arrived();
@@ -50,13 +57,16 @@ const crashes = [];
 const replies = []; // from the page
 let j;
 
-async function boot({ wasm, images, args, ramMiB, disks, mounts, console, sab }) {
+async function boot({ wasm, images, args, ramMiB, disks, mounts, console, sab, ahead: may }) {
   control = new Int32Array(sab);
   j = await Jarvis.createLinux(wasm, { ...images, args, ramMiB, disks, mounts, console, js: true });
   toParent({ type: "started" });
   const start = performance.now();
   let steps = 0;
   let busy = 0;
+  let last = 0; // when the guest last had something to do
+  let rest = 0; // until when not to compile ahead
+  if (may) ahead = "ask";
   while (!stopped) {
     const bell = Atomics.load(control, P.BELL);
     if (Atomics.load(control, P.MESSAGES) !== seen) await messages();
@@ -73,12 +83,38 @@ async function boot({ wasm, images, args, ramMiB, disks, mounts, console, sab })
     for (let r; (r = j.nextDiskRequest()); ) toParent({ type: "disk", ...r });
     for (let m; (m = j.nextMessage()); ) toParent({ type: "mount", ...m });
     if (j.exitCode !== undefined) break;
+    if (ran === slice || events || out.length) last = performance.now();
     if (ran === slice || events) continue;
     // Idle until the next timer, or until somebody rings.
-    const ms = Math.min(j.idleTicks / 10_000 - (performance.now() - now), 1000);
+    const left = () => Math.min(j.idleTicks / 10_000 - (performance.now() - now), 1000);
+    const more = () => ahead && (ahead !== "take" || found);
+    const from = performance.now();
+    if (more() && left() > 0 && from >= Math.max(last + STILL, rest)) {
+      doAhead();
+      rest = 3 * performance.now() - 2 * from;
+    }
+    const next = more() ? Math.max(last + STILL, rest) - performance.now() : Infinity;
+    const ms = Math.min(left(), Math.max(next, 1));
     if (ms > 0) Atomics.wait(control, P.BELL, bell, ms);
   }
   toParent({ type: "stopped", code: j.exitCode, steps, ms: performance.now() - start, busy });
+}
+
+/**
+ * Does some of what there is to do ahead. `ahead` says what that is: "ask" the page for
+ * something to compile, "take" it once it has come, or "compile" some of it.
+ */
+let ahead;
+function doAhead() {
+  if (ahead === "ask") {
+    const next = j.nextAhead();
+    ahead = next && "take";
+    toParent(next ? { type: "ahead", ...next } : { type: "compiled", functions: j.functionsAhead });
+  } else if (ahead === "take") {
+    j.readAhead(found.data);
+    found = undefined;
+    ahead = "compile";
+  } else if (!j.compileAhead(FUNCTIONS)) ahead = "ask";
 }
 
 /** Lets this worker's event loop turn until every posted message has come. */

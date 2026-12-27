@@ -12,6 +12,11 @@ export const BOOTARGS = "console=hvc0 earlycon=sbi panic=-1 TERM=xterm-256color 
 export class Machine {
   /** Resolves when the machine has stopped, to { code } or { error }, and more. */
   stopped;
+  /**
+   * Resolves when there is nothing left to compile before it runs, to how many functions
+   * that has been.
+   */
+  compiled;
   #control = new SharedArrayBuffer(P.CONTROL_BYTES);
   #words = new Int32Array(this.#control);
   #worker;
@@ -34,13 +39,17 @@ export class Machine {
    * @param {(error, path: string) => void} [o.onPageError] an error in a function of
    *   a file, of which the program sees only a number. Goes to the browser's console
    *   if left out.
+   * @param {boolean} [o.ahead] whether to compile programs before they run, while the guest
+   *   is idle, if their disk has a `cached`
    */
-  constructor({ wasm, images, disks = [], mounts = [], args = "", ramMiB = 256, size = { cols: 80, rows: 24 }, onConsole = () => {}, onStop = () => {}, onSpawn = () => {}, page = {}, onPageError }) {
+  constructor({ wasm, images, disks = [], mounts = [], args = "", ramMiB = 256, size = { cols: 80, rows: 24 }, onConsole = () => {}, onStop = () => {}, onSpawn = () => {}, page = {}, onPageError, ahead = true }) {
     this.#page = new PageServer((m) => this.#post(m), onPageError);
     this.expose(page);
     let over = false;
     let stopped;
     this.stopped = new Promise((f) => (stopped = f));
+    let compiled;
+    this.compiled = new Promise((f) => (compiled = f));
     const done = (why) => {
       if (over) return;
       over = true;
@@ -58,11 +67,15 @@ export class Machine {
         else if (m.type === "page") this.#page.handle(m);
         else if (m.type === "disk") this.#read(disks, m);
         else if (m.type === "mount") this.#request(mounts, m);
+        else if (m.type === "ahead") this.#ahead(disks, m);
+        else if (m.type === "compiled") compiled(m.functions);
         else if (m.type === "stopped") done(m);
       },
       (error) => done({ error: String(error) }),
     );
-    this.#worker.postMessage({ type: "boot", wasm, images, ramMiB, console: size, disks: disks.map(({ name, size }) => ({ name, size })), mounts: mounts.map((m) => m.tag), sab: this.#control, args: `${BOOTARGS} now=${Date.now() / 1000} ${args}`.trim() });
+    const early = ahead && disks.some((d) => d.cached);
+    if (!early) compiled(0);
+    this.#worker.postMessage({ type: "boot", wasm, images, ramMiB, console: size, disks: disks.map(({ name, size }) => ({ name, size })), mounts: mounts.map((m) => m.tag), sab: this.#control, ahead: early, args: `${BOOTARGS} now=${Date.now() / 1000} ${args}`.trim() });
     this.#spare = this.#proc();
   }
 
@@ -119,6 +132,12 @@ export class Machine {
   async #read(disks, { disk, id, offset, length }) {
     const data = await disks[disk].read(offset, length).catch((e) => (console.error(`jarvis: ${disks[disk].name}:`, e), new Uint8Array()));
     this.#post({ type: "disk", disk, id, data });
+  }
+
+  /** Reads for compiling programs before they run, which is not worth a download. */
+  async #ahead(disks, { disk, offset, length }) {
+    const data = await disks[disk].cached?.(offset, length).catch(() => undefined);
+    this.#post({ type: "ahead", data });
   }
 
   /** Passes on a 9P message. */

@@ -735,17 +735,22 @@ pub fn copy_pages(cpu: &mut Cpu<TestBus>) {
     cpu.csr.satp = 1 << 31 | ((RAM_BASE >> 12) + PT_PAGE);
 }
 
-/// Has two pages of code trade places, as far as the page table is concerned. This is for
+/// Has two pages of code from `first` on trade places, as far as the page table is concerned. This is for
 /// crates/jitcheck.
 #[allow(dead_code)]
-pub fn remap(cpu: &mut Cpu<TestBus>, r: &mut Rng) {
+pub fn remap(cpu: &mut Cpu<TestBus>, r: &mut Rng, first: u32) {
     let at = |i: u32| ((PT_PAGE + 1) << 12 | i << 2) as usize;
-    let (i, j) = (at(r.below(CODE_PAGES)), at(r.below(CODE_PAGES)));
+    let pages = [(); 2].map(|_| first + r.below(CODE_PAGES - first));
+    let [i, j] = pages.map(at);
     let ram = &mut cpu.bus.ram;
     let (a, b) = (ram.load(i, 4), ram.load(j, 4));
     ram.store(i, 4, b);
     ram.store(j, 4, a);
-    cpu.flush_tlb();
+    if r.pct(50) {
+        cpu.flush_tlb();
+    } else {
+        pages.iter().for_each(|p| cpu.flush_tlb_page(RAM_BASE + (p << 12)));
+    }
 }
 
 /// Writes a function of a few blocks to an offset in the code.

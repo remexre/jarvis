@@ -58,6 +58,7 @@ MUTANTS = [
     ("exec.rs", "0b0101011 if hybrid && rd != 0 =>", "0b0101011 if rd != 0 =>", "YMODEW exists without Zyhybrid", "purecap"),
     ("exec.rs", "0b0101011 if hybrid && rs1 == 0", "0b0101011 if rs1 == 0", "YMODESW exists without Zyhybrid", "purecap"),
     ("csr.rs", "0x03f => self.cfg.ext.hybrid && self.cheri_on,", "0x03f => self.cheri_on,", "ddc exists without Zyhybrid", "purecap"),
+    ("jit/ahead.rs", "(print(&self.key, bytes) == self.pages[at as usize].print).then_some(at)", "Some(at)", "pages with the same hash count as the same", "tests"),
     ("csr.rs", "v & ENVCFG_FIOM | ENVCFG_Y", "v & (ENVCFG_FIOM | ENVCFG_Y)", "envcfg.Y writable without Zyhybrid", "purecap"),
 ]
 
@@ -104,6 +105,9 @@ JIT_MUTANTS = [
     ("jit/write.rs", "            self.c.i64(!0);\n            self.c.get(g.t);\n            self.c.op(I::Select);", "            self.c.get(g.l);\n            self.c.get(g.t);\n            self.c.op(I::Select);", "a capability without its tag keeps its bounds"),
     ("jit/write.rs", "(offset_of!(Jump, meta), meta), (offset_of!(Jump, key), map.key)", "(offset_of!(Jump, meta), meta)", "jumps of compiled code outlive the page table"),
     ("cpu.rs", "let (int_mode, cheri_on) = code.mode(slot);", "let (int_mode, cheri_on) = (self.int_mode, self.cheri_on);", "code is decoded in the mode that the hart happens to be in"),
+    ("jit/mod.rs", "if self.code_ref().on(p.slot) != Some(which) {", "if self.code_ref().on(p.slot).is_none() {", "a function compiled ahead takes any page that is known for its own"),
+    ("jit/mod.rs", "            self.code().see(va);\n        }\n        // Getting", "        }\n        // Getting", "nobody knows what a function compiled ahead rests on"),
+    ("jit/mod.rs", "            self.code().see(va);\n            if !cap", "            if !cap", "nobody knows what a function rests on"),
 ]
 
 args = sys.argv[1:]

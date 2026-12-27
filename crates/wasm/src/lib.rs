@@ -8,7 +8,7 @@
 
 use jarvis_core::boot::{self, Linux};
 use jarvis_core::jsport::{Event, WINDOW};
-use jarvis_core::jit::Pace;
+use jarvis_core::jit::{Pace, KEY};
 use jarvis_core::profile::Profile;
 use jarvis_core::{elf, Board, Config, Cpu};
 
@@ -120,6 +120,46 @@ pub unsafe extern "C" fn jarvis_jit(
 ) -> bool {
     let profile = Profile::read(std::slice::from_raw_parts(profile, profile_len));
     jit::start(&mut m(h).cpu, Pace::new(after), funcs, profile.unwrap_or_default())
+}
+
+/// After `jarvis_jit`: allow some of what is in the profile to be compiled before it runs.
+/// `disks` is as for `jarvis_create_linux`, and `key` is random.
+#[no_mangle]
+pub unsafe extern "C" fn jarvis_ahead(h: *mut Machine, key: *const [u8; KEY], disks: *const u8, disks_len: usize) {
+    let disks = std::str::from_utf8(std::slice::from_raw_parts(disks, disks_len)).unwrap_or_default();
+    let names: Vec<&str> = disks.lines().filter_map(|l| Some(l.split_once(' ')?.1)).collect();
+    m(h).cpu.compile_ahead(&*key, &names);
+}
+/// How much `key` is.
+#[no_mangle]
+pub extern "C" fn jarvis_ahead_key() -> usize {
+    KEY
+}
+/// The next pages that are wanted for that, of 4 KiB: which disk, the number of the first, and
+/// how many. Returns false if there are none.
+#[no_mangle]
+pub unsafe extern "C" fn jarvis_ahead_next(h: *mut Machine, out: *mut [u32; 3]) -> bool {
+    let next = m(h).cpu.next_ahead();
+    if let Some(s) = next {
+        *out = [s.disk, s.first, s.count];
+    }
+    next.is_some()
+}
+/// Those pages, or nothing to skip them.
+#[no_mangle]
+pub unsafe extern "C" fn jarvis_ahead_read(h: *mut Machine, bytes: *const u8, len: usize) {
+    m(h).cpu.read_ahead(std::slice::from_raw_parts(bytes, len));
+}
+/// Compile up to `most` functions of what has been read. Returns whether there are more.
+#[no_mangle]
+pub unsafe extern "C" fn jarvis_ahead_compile(h: *mut Machine, most: usize) -> bool {
+    m(h).cpu.compile_some_ahead::<jit::Compiled>(most)
+}
+
+/// How many functions that has been.
+#[no_mangle]
+pub unsafe extern "C" fn jarvis_ahead_count(h: *mut Machine) -> usize {
+    m(h).cpu.functions_ahead()
 }
 
 /// Load an ELF32 image and point the reset pc at it. Returns 0, or -1.

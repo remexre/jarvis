@@ -73,7 +73,8 @@ export class Jarvis {
     const x = j.#x;
     x.jarvis_destroy(j.#h);
     const parts = [firmware, kernel, initrd, new TextEncoder().encode(args), seed];
-    parts.push(new TextEncoder().encode(disks.map((d) => `${Math.floor(d.size / 512)} ${d.name}\n`).join("")));
+    const list = new TextEncoder().encode(disks.map((d) => `${Math.floor(d.size / 512)} ${d.name}\n`).join(""));
+    parts.push(list);
     parts.push(new TextEncoder().encode(mounts.join("\n")));
     const refs = parts.map((p) => {
       const at = x.jarvis_alloc(p.length);
@@ -85,6 +86,8 @@ export class Jarvis {
     for (const r of refs) x.jarvis_free(...r);
     if (j.#h === 0) throw new Error("the kernel is not a RISC-V Image, or RAM is too small");
     j.#startJit(profile);
+    const key = crypto.getRandomValues(new Uint8Array(x.jarvis_ahead_key()));
+    j.#with(key, (k) => j.#with(list, (p, n) => x.jarvis_ahead(j.#h, k, p, n)));
     return j;
   }
 
@@ -118,6 +121,29 @@ export class Jarvis {
   /** The same, clocked by steps, so that every host runs it identically. */
   runCounted(steps) {
     return this.#x.jarvis_run_counted(this.#h, steps) >>> 0;
+  }
+  /**
+   * Programs on the disks can be compiled before they run: some of what the profile has,
+   * while there is nothing else to do. This is what to read for that next, as { disk,
+   * offset, length }, if anything. readAhead() takes the bytes, or none to do without them.
+   */
+  nextAhead() {
+    return this.#with(new Uint8Array(12), (p) => {
+      if (!this.#x.jarvis_ahead_next(this.#h, p)) return undefined;
+      const [disk, first, count] = new Uint32Array(this.#x.memory.buffer, p >>> 0, 3);
+      return { disk, offset: first * 4096, length: count * 4096 };
+    });
+  }
+  readAhead(bytes = new Uint8Array()) {
+    this.#with(bytes, (p, n) => this.#x.jarvis_ahead_read(this.#h, p, n));
+  }
+  /** Compiles up to `most` functions of what has been read. Returns whether there are more. */
+  compileAhead(most) {
+    return !!this.#x.jarvis_ahead_compile(this.#h, most);
+  }
+  /** How many functions have been compiled that way. */
+  get functionsAhead() {
+    return this.#x.jarvis_ahead_count(this.#h) >>> 0;
   }
   /** Ticks of 100 ns until the next timer interrupt, for when the hart is idle. */
   get idleTicks() {

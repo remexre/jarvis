@@ -96,6 +96,23 @@ if [ -x /usr/bin/login ] && [ -x /usr/bin/doas ]; then
       sed -i s,:/home/user:,:/tmp:, /etc/passwd # a directory of the host that is read-only
   fi
 fi
+# Disks, with commas between them, on which one program takes up more than half, and which has
+# run in this browser before. When it starts, all of it gets read. So that happens now, while
+# the shell waits for someone, if there is room for it: docs/speed.md
+if [ -n "$ahead" ]; then
+  (
+    PATH=/bin
+    sleep 2
+    for disk in /sys/block/vd*; do
+      set=$(cat "$disk/serial") half=$(($(cat "$disk/size") * 256))
+      case ,$ahead, in *,$set,*) ;; *) continue ;; esac
+      [ "$(awk '/^MemAvailable/ { print $2 }' /proc/meminfo)" -gt $((half / 512)) ] || continue
+      ls -ln "/run/sets/$set/bin" | awk -v half=$half '/^-/ && $5 > half { print $NF }' |
+        while read -r f; do nice -n 19 cat "/run/sets/$set/bin/$f" >/dev/null; done
+    done
+  ) &
+fi
+unset ahead
 cd
 echo "$(uname -srm), up $(cut -d' ' -f1 /proc/uptime)s"
 # The console that the kernel was told to use: ttyS0, or hvc0 in the page.

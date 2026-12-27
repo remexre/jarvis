@@ -20,7 +20,7 @@ export { command, events, feed, file, object, value } from "./page.mjs";
  *   the console: web/term.mjs's Terminal or anything else with these methods, of
  *   which it needs the first two, or nothing for none
  */
-export async function boot({ images = "images", terminal, onConsole, disks, ...rest } = {}) {
+export async function boot({ images = "images", terminal, onConsole, disks, args = "", ahead = true, ...rest } = {}) {
   if (!globalThis.crossOriginIsolated)
     throw new Error("jarvis needs shared memory, so its page has to be cross-origin isolated: have the server send two headers, or call isolate() first. See docs/embedding.md");
   const base = new URL(`${images}`.replace(/\/?$/, "/"), document.baseURI);
@@ -36,9 +36,15 @@ export async function boot({ images = "images", terminal, onConsole, disks, ...r
     bytes("profile").catch(() => undefined),
     disks ?? splitDisks(new URL("disks", base).href),
   ]);
+  // What the middle of a disk is part of has run before if that is here already. If it is
+  // the biggest part of the disk, the guest reads all of it early: linux/init.
+  const middle = (d) => d.cached?.(Math.floor(d.size / 2), 1).then(() => d.name, () => undefined);
+  const used = ahead ? (await Promise.all(found.map(middle))).filter(Boolean) : [];
   const machine = new Machine({
     ...(terminal?.size && { size: terminal.size }),
     ...rest,
+    ahead,
+    args: `${used.length ? `ahead=${used} ` : ""}${args}`,
     wasm,
     images: { firmware, kernel, initrd, profile },
     disks: found,

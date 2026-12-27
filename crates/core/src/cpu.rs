@@ -296,7 +296,7 @@ impl<B: Bus> Cpu<B> {
         self.code().forget_jumps();
     }
     /// The same for the page table entry of one address.
-    pub(crate) fn flush_tlb_page(&mut self, va: u32) {
+    pub fn flush_tlb_page(&mut self, va: u32) {
         if self.tlb.flush_page(va) {
             self.code().forget_jumps();
         } else {
@@ -752,6 +752,9 @@ impl<B: Bus> Cpu<B> {
         code.add(slot, at as u32, first, len)
     }
 
+    pub(crate) fn rvc(&self) -> &rvc::Table {
+        &self.rvc_table
+    }
     pub(crate) fn decode16(&self, lo: u32, int_mode: bool, cheri_on: bool) -> Op {
         let insn = self.rvc_table.expand(lo as u16, !int_mode);
         decode(insn, int_mode, cheri_on).compressed()

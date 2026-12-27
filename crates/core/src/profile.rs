@@ -10,7 +10,7 @@
 use crate::decode::{Kind, Op};
 use std::collections::{BTreeMap, BTreeSet};
 
-const MAGIC: &[u8] = b"jarvis profile 1\n";
+const MAGIC: &[u8] = b"jarvis profile 2\n";
 const PAGE: usize = 4096;
 
 /// What is known about a block that runs.
@@ -35,6 +35,8 @@ pub struct Page {
 pub struct Profile {
     pages: BTreeMap<u64, u32>,
     list: Vec<Page>,
+    /// Where they are on disks, by the name of the disk: the numbers of its pages, in order.
+    pub places: Vec<(String, Vec<u32>)>,
 }
 
 /// A hash of the bytes of a page.
@@ -113,6 +115,17 @@ impl Profile {
                 }
             }
         }
+        put(&mut out, self.places.len() as u32);
+        for (name, pages) in &self.places {
+            put(&mut out, name.len() as u32);
+            out.extend(name.as_bytes());
+            put(&mut out, pages.len() as u32);
+            let mut last = 0;
+            for &p in pages {
+                put(&mut out, p - last);
+                last = p;
+            }
+        }
         out
     }
     pub fn read(bytes: &[u8]) -> Option<Profile> {
@@ -137,12 +150,37 @@ impl Profile {
             }
             p.add(hash, page);
         }
+        for _ in 0..r.get()? {
+            let n = r.get()? as usize;
+            let (name, rest) = r.0.split_at_checked(n)?;
+            r.0 = rest;
+            let mut last = 0u32;
+            let mut next = |by| {
+                last = last.checked_add(by).filter(|&p| p <= u32::MAX / PAGE as u32)?;
+                Some(last)
+            };
+            let pages: Option<Vec<u32>> = (0..r.get()?).map(|_| next(r.get()?)).collect();
+            p.places.push((std::str::from_utf8(name).ok()?.into(), pages?));
+        }
         r.0.is_empty().then_some(p)
+    }
+    /// Notes where its pages are on a disk.
+    pub fn look_at(&mut self, name: &str, disk: &[u8]) {
+        let pages = (0..).zip(disk.chunks_exact(PAGE)).filter(|(_, b)| self.find(b).is_some());
+        let pages = pages.map(|(i, _)| i).collect();
+        self.places.push((name.into(), pages));
     }
 
     /// The number of a page with these bytes.
     pub fn find(&self, page: &[u8]) -> Option<u32> {
-        self.pages.get(&hash(page)).copied()
+        self.find_hash(hash(page))
+    }
+    pub fn find_hash(&self, hash: u64) -> Option<u32> {
+        self.pages.get(&hash).copied()
+    }
+    /// The blocks on one, in order.
+    pub fn blocks(&self, page: u32) -> &[(u16, Warm)] {
+        &self.list[page as usize].blocks
     }
     /// What is known about the block that starts at an address on it.
     pub fn block(&self, page: u32, pc: u32) -> Option<Warm> {
@@ -264,9 +302,10 @@ mod tests {
         p.add(hash(&bytes(1)), Page { blocks: vec![(0, a), (3, b), (2047, c)], jumps: vec![] });
         let jumps = vec![(0, vec![-2, 4, i32::MIN, i32::MAX]), (9, vec![0])];
         p.add(hash(&bytes(2)), Page { blocks: vec![(8, b)], jumps });
+        p.places = vec![("a".into(), vec![0, 3, 4, 70_000]), ("".into(), vec![])];
         let text = p.write();
         let q = Profile::read(&text).unwrap();
-        assert_eq!(q.write(), text);
+        assert_eq!((q.write(), &q.places), (text.clone(), &p.places));
         let one = q.find(&bytes(1)).unwrap();
         assert_eq!([0, 2, 6, 0xfffe].map(|pc| q.block(one, pc)), [Some(a), None, Some(b), Some(c)]);
         let two = q.find(&bytes(2)).unwrap();

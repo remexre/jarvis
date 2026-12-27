@@ -25,7 +25,7 @@ use jarvis_core::jit::Host;
 use jarvis_core::{Board, Config, Cpu};
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{IsTerminal, Read};
+use std::io::{IsTerminal, Read, Seek};
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -297,7 +297,16 @@ pub fn main(mut args: impl Iterator<Item = String>) -> i32 {
     };
     drop(raw);
     if let Some(p) = profile {
-        if let Err(e) = std::fs::write(&p, cpu.record().profile().write()) {
+        let mut found = cpu.record().profile();
+        for (name, file) in &mut disks {
+            let mut bytes = vec![];
+            if let Err(e) = file.rewind().and_then(|_| file.read_to_end(&mut bytes)) {
+                eprintln!("{name}: {e}");
+                return 1;
+            }
+            found.look_at(name, &bytes);
+        }
+        if let Err(e) = std::fs::write(&p, found.write()) {
             eprintln!("{p}: {e}");
             return 1;
         }
