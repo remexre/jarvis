@@ -201,7 +201,7 @@ trades places with others.
 |---|---|
 | Compiled against interpreted | 700 million steps over 350,000 programs, 1.1 million functions compiled, no difference |
 | The same, where the browser refuses to compile after a while | no difference over 20,000 programs |
-| All of `linux/profile.txt` on CHERI Linux, `--counted`, with `web/run-linux.mjs --ahead` | the same 9,689,467,583 steps and RAM as natively, with 4,276 functions compiled ahead |
+| All of `linux/profile.txt` on CHERI Linux, `--counted`, with `web/run-linux.js --ahead` | the same 9,689,467,583 steps and RAM as natively, with 4,276 functions compiled ahead |
 | Planted bugs in compiled code | 45 of 45 caught |
 
 Two of the new planted bugs, a function that does not look at its second page and one

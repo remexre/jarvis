@@ -11,7 +11,7 @@
 //! Zyhybrid, which only has capability mode.
 //!
 //! The second is in linux.rs. The third serves a directory over 9P on its standard
-//! input and output, for web/serve.mjs.
+//! input and output, for web/serve.js.
 
 mod linux;
 

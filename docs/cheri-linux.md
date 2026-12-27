@@ -21,7 +21,7 @@ What we changed is in [What the patches do](#what-the-patches-do).
 ```sh
 scripts/build-cheri.sh            # about an hour, most of it the compiler
 target/release/jarvis-run linux --dir target/cheri
-node web/run-linux.mjs --dir target/cheri
+node web/run-linux.js --dir target/cheri
 scripts/check-linux.sh cheri      # both, with scripted input, and compares them
 ```
 
@@ -254,5 +254,5 @@ ones first measured here, which had no JavaScript driver yet.
   jarvis, and off. A shared file mapping's lack of C is all that keeps tags out
   of it.
 - **Browsers other than Firefox 162** on Linux, where it boots to a shell
-  (`web/browser.mjs`). The comparisons above are under Node.
+  (`web/browser.js`). The comparisons above are under Node.
 - **Revocation.** Nothing stops a stale pointer to memory that `malloc` reused.

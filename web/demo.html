@@ -66,8 +66,8 @@
 </main>
 
 <script type="module">
-  import { boot, command, events, isolate, object, value } from "./embed.mjs";
-  import { Terminal } from "./term.mjs";
+  import { boot, command, events, isolate, object, value } from "./jarvis/index.js";
+  import { Terminal } from "./jarvis/term.js";
   const $ = (id) => document.getElementById(id);
 
   // What the shell gets to see and do. Everything else about jarvis is boot().

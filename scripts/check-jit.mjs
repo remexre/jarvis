@@ -4,7 +4,7 @@
 // For a difference it looks for the first step at which there is one.
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
-import { jitImports } from "../web/jarvis.mjs";
+import { jitImports } from "../web/jarvis/hart.js";
 
 const { values: o } = parseArgs({
   options: {

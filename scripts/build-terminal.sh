@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Makes target/terminal, which web/term.mjs loads, from pinned sources:
+# Makes target/terminal, which web/jarvis/term.js loads, from pinned sources:
 #
 #   ghostty-vt.wasm        Ghostty's terminal, as Ghostty releases it
 #   ghostty-web.js         Coder's ghostty-web + scripts/ghostty-web.patch, which draws

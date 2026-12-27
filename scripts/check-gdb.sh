@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Boots target/cheri, or the images in DIR if it is set, with the disks that are there,
 # and runs linux/gdb/check.sh, which tries gdb on an example. The guest runs natively,
-# or, given "node" or "firefox", in wasm: web/browser.mjs says what Firefox needs.
+# or, given "node" or "firefox", in wasm: web/browser.js says what Firefox needs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 dir=${DIR:-target/cheri} how=${1:-native}
@@ -11,8 +11,8 @@ echo "time gdbcheck" >"$tmp/script"
 case $how in
   native) echo exit >>"$tmp/script"
     run=(target/release/jarvis-run linux --type "$tmp/script") ;;
-  node) run=(node web/run-js.mjs --type "$tmp/script") ;;
-  firefox) run=(node web/browser.mjs "$tmp/script" --timeout "${TIMEOUT:-600}") ;;
+  node) run=(node web/run-js.js --type "$tmp/script") ;;
+  firefox) run=(node web/browser.js "$tmp/script" --timeout "${TIMEOUT:-600}") ;;
   *) echo "usage: $0 [native|node|firefox]" >&2; exit 2 ;;
 esac
 out=$dir/gdb-$how.txt

@@ -14,7 +14,9 @@
     let
       eachSystem = f: nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (
         system: f nixpkgs.legacyPackages.${system});
-      jarvis = pkgs: import ./nix/packages { inherit pkgs; };
+      jarvis = pkgs: import ./nix/packages { inherit pkgs example; };
+      # As a flake that has this one as an input.
+      example = (import ./examples/env/flake.nix).outputs { self = example; jarvis = self; inherit nixpkgs; };
     in
     {
       # Each piece by name, and `all`, which links to the others.

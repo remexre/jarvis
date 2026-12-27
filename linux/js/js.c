@@ -25,7 +25,7 @@
 #define JSIOC_RING_WAIT _IO('J', 1)
 enum { RING_REPLY = 1, RING_SIGNAL = 2 };
 
-// web/protocol.mjs has the same layout.
+// web/jarvis/protocol.js has the same layout.
 enum { WINDOW = 64 << 10, HEADER = 1024 };
 enum op { SYSCALL, HELLO, POLL, SPAWN, SIGACTION, NARROW, DROP, LOAD, STORE, READ, WRITE, CRASH };
 enum { RETURNS_CAP = 1, CLIP = 2, TABLE_OUT = 4 };

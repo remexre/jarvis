@@ -1,6 +1,6 @@
 #!/bin/sh
 # Checks the files and commands of the page around the machine, which has to offer
-# what web/pagetest.mjs does. Runs in the guest, as pagecheck.
+# what web/pagetest.js does. Runs in the guest, as pagecheck.
 failed=0
 ok() {
   if [ "$1" = "$2" ]; then echo "ok   $3"
@@ -73,7 +73,7 @@ page /page/text 2>/dev/null; ok $? 126 "a file is not a command"
 
 # Every open file has a channel, of which there are 64.
 i=0; while [ $i -lt 70 ]; do cat /page/never 2>>$t.err & i=$((i + 1)); done
-usleep 500000; ok "$(grep -c 'temporarily unavailable' $t.err)" 7 "63 files at once, and no more"
+usleep 500000; ok "$(grep -c 'temporarily unavailable' $t.err)" 8 "62 files at once beside /bin/pageexec's, and no more"
 kill $(jobs -p); wait; ok "$(cat /page/readonly)" 42 "and they come back"
 log >/dev/null
 
@@ -89,7 +89,7 @@ expose text back; ok "$(cat /page/text)" back "a file replaced"
 # From JavaScript.
 if [ -e /bin/js ]; then pagetest.js || failed=$((failed + 1)); ok "$(log | grep port)" "port: process ended" "an object hears when its process ends"; fi
 
-umount /page; mount -t page page /page; ok "$(cat /page/text)" back "mounted again"
+mkdir $t.d; doas mount -t page page $t.d; ok "$(cat $t.d/text)" back "mounted in another place"; doas umount $t.d; rmdir $t.d
 rm -f $t $t.err $t.2
 echo "pagecheck: $failed failed"
 [ $failed = 0 ]

@@ -117,6 +117,9 @@ if [ -n "$ahead" ]; then
 fi
 unset ahead
 cd
+# Programs that whoever has the machine starts from outside, exec() of docs/embedding.md. It
+# stays when the shell ends, but not when the machine does.
+[ ! -e /page/.exec ] || /bin/pageexec /page/.exec $who &
 echo "$(uname -srm), up $(cut -d' ' -f1 /proc/uptime)s"
 # The console that the kernel was told to use: ttyS0, or hvc0 in the page.
 # setsid gives the shell a controlling terminal, so ^C works. BusyBox's, since the other is on

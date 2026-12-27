@@ -103,7 +103,7 @@ const S_IFSOCK: u32 = 0o140000;
 const AT_REMOVEDIR: u32 = 0x200;
 
 /// Who owns what is the host user's, as far as the guest knows: `user` there, linux/etc/passwd.
-/// web/folder.mjs has the same.
+/// web/jarvis/folder.js has the same.
 const USER: u32 = 1000;
 /// And what belongs to somebody else.
 const NOBODY: u32 = 65534;
@@ -189,7 +189,7 @@ impl Mount {
     pub fn path(&self) -> &str {
         self.tag.strip_suffix(":ro").unwrap_or(&self.tag)
     }
-    /// web/file-server.mjs has the same.
+    /// web/jarvis/file-server.js has the same.
     pub fn parse(spec: &str) -> Self {
         let read_only = spec.ends_with(":ro");
         let rest = spec.strip_suffix(":ro").or(spec.strip_suffix(":rw")).unwrap_or(spec);

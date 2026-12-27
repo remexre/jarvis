@@ -1,4 +1,4 @@
-// Cuts disk images into gzipped pieces for web/disk.mjs to fetch:
+// Cuts disk images into gzipped pieces for web/jarvis/disk.js to fetch:
 //   node scripts/split-disks.mjs DIR [IMAGES]
 // takes every NAME.img in IMAGES, or DIR, and writes DIR/index.json and the pieces.
 // They are named by their contents, so a browser can cache them for good, and an

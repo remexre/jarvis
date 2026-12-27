@@ -10,8 +10,8 @@ trap 'rm -f "$script"' EXIT
 echo "bash /bench/bench.sh" >"$script"
 case $how in
   native) echo exit >>"$script"; run=(target/release/jarvis-run linux --type "$script") ;;
-  node) run=(node web/run-js.mjs --type "$script") ;;
-  firefox) run=(node web/browser.mjs "$script" --timeout "${TIMEOUT:-600}") ;;
+  node) run=(node web/run-js.js --type "$script") ;;
+  firefox) run=(node web/browser.js "$script" --timeout "${TIMEOUT:-600}") ;;
   *) echo "usage: $0 [native|node|firefox]" >&2; exit 2 ;;
 esac
 "${run[@]}" --dir "$dir" --mount "$bench" | tr -d '\r' | grep -aE '^bench |^jarvis: |stopped|first prompt'

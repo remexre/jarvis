@@ -429,7 +429,7 @@ index 000000000..80bf9e66c
 +
 +#define PAGE_FS_MAGIC	0x45474150	/* "PAGE" */
 +
-+/* Bells. Below 16 they belong to /dev/js. web/protocol.mjs has the same. */
++/* Bells. Below 16 they belong to /dev/js. web/jarvis/protocol.js has the same. */
 +enum {
 +	RING_TREE = 16,		/* ready for changes to the tree */
 +	RING_READ,		/* wants data */

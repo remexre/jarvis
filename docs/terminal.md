@@ -6,8 +6,8 @@ understands what programs print, runs in the browser as wasm. Coder's
 reads the keyboard, the mouse and the clipboard. The font is Iosevka Term, in pieces.
 
 ```js
-import { boot } from "./embed.mjs";
-import { Terminal } from "./term.mjs";
+import { boot } from "jarvis";
+import { Terminal } from "jarvis/term.js";
 
 const term = await Terminal.create(element, { fontSize: 14 });
 const machine = await boot({ terminal: term });
@@ -17,14 +17,14 @@ The terminal fills the element, which has to have a size of its own, and follows
 `create()` also takes `fontFamily`, `scrollback` in lines, and a `theme` with the color
 names of xterm.js. `term.ghostty` is ghostty-web's own object, whose API is mostly
 xterm.js's, for everything else. The colors are xterm's, with other blues: `THEME` in
-`web/term.mjs`. `web/term.mjs` knows nothing of the machine, and the
-machine nothing of it: `boot()` in `web/embed.mjs` joins them, as above. See
+`web/jarvis/term.js`. `web/jarvis/term.js` knows nothing of the machine, and the
+machine nothing of it: `boot()` in `web/jarvis/index.js` joins them, as above. See
 [embedding.md](embedding.md).
 
 ## The pieces
 
 `scripts/build-terminal.sh`, or `nix build .#jarvis-terminal`, makes one directory. The
-page wants it as `terminal/`, beside `term.mjs`.
+page wants it as `terminal/`, beside `term.js`.
 
 | File | Bytes | Gzipped | |
 |---|---|---|---|
@@ -36,7 +36,7 @@ page wants it as `terminal/`, beside `term.mjs`.
 
 So a shell session in English adds 1.2 MB to what the page loads, or 0.4 MB
 compressed. The kernel, the root filesystem and the machine were 19.9 MB before that,
-or 3.2 MB compressed. `web/serve.mjs` does not compress.
+or 3.2 MB compressed. `web/serve.js` does not compress.
 
 **Ghostty.** Ghostty has released libghostty-vt by itself since November 2026, with
 wasm builds and a promise of a stable ABI. It has no renderer for the web. We take
@@ -46,7 +46,7 @@ pins for Ghostty's own release.
 **ghostty-web** is under heavy change. The last numbered release, 0.4.0, is a year
 old and has its own patched Ghostty. What we pin is from December 25, 2026, after its
 move to the official library. The pin is in `scripts/build-terminal.sh` and in
-`nix/packages/sources.nix`, and a new one may need changes to `term.mjs`. We build it
+`nix/packages/sources.nix`, and a new one may need changes to `term.js`. We build it
 from source because the published bundle has the wasm in it a second time, as text.
 
 **Iosevka Term** is Iosevka with every symbol one cell wide. `scripts/split-font.py`
@@ -71,7 +71,7 @@ every write, which had been most of the cost of a short one:
 | `cat` of 50 KB | 8.4 | 5.3 | 4.4 |
 
 The firmware and the first kernel messages still come through the serial port. The
-native runner, `web/run-linux.mjs` and the comparison with Sail have only that one, and
+native runner, `web/run-linux.js` and the comparison with Sail have only that one, and
 `linux/init` opens whichever console the kernel was told to use.
 
 `TERM` is `xterm-256color`, since programs are more likely to know it than

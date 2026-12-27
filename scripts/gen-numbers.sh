@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Writes web/numbers.mjs from the headers of the guest's C library, after
+# Writes web/jarvis/numbers.js from the headers of the guest's C library, after
 # scripts/build-cheri.sh has fetched it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -16,4 +16,4 @@ musl=target/cheri/src/musl/arch
   echo "export const SIGNALS = {"
   sed -n 's/^#define \(SIG[A-Z0-9]*\)[ \t]*\([0-9]*\)$/  \1: \2,/p' "$musl/riscv32/bits/signal.h"
   echo "};"
-} >web/numbers.mjs
+} >web/jarvis/numbers.js

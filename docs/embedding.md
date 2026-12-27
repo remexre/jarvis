@@ -1,15 +1,228 @@
-# jarvis in a page of your own
+# jarvis in a project of your own
 
-A page can boot jarvis and offer it things: a heading, a stream of clicks, a function.
+`web/jarvis/` is a library for pages and for Node: it boots machines, runs programs in them, and
+gives those programs things of the page's. It comes with types, and with no dependencies.
+
+- [In another project](#in-another-project): how to get at it
+- [Running programs](#running-programs), with their output and exit status, from outside
+- [Many machines](#many-machines), for environments and evals
+- [`boot(options)`](#bootoptions) and all that a machine can do
+- [What a page needs](#what-a-page-needs)
+- [Offering things to the guest](#offering-things-to-the-guest): files and commands under `/page`
+
+## In another project
+
+With Nix, a project takes jarvis as an input and puts the package `jarvis-js` where TypeScript,
+Node and editors look for packages:
+
+```nix
+inputs.jarvis.url = "github:remexre/jarvis";
+# ...
+devShells.${system}.default = pkgs.mkShell {
+  packages = [ pkgs.nodejs pkgs.typescript ];
+  JARVIS_IMAGES = jarvis.packages.${system}.cheri-images;
+  shellHook = "mkdir -p node_modules && ln -sfn ${jarvis.packages.${system}.jarvis-js} node_modules/jarvis";
+};
+```
+
+```ts
+import { boot } from "jarvis";
+
+const machine = await boot({ images: process.env.JARVIS_IMAGES });
+const { code, stdout } = await machine.exec("uname -a");
+machine.terminate();
+```
+
+[`examples/env`](../examples/env) is a whole project like that, which has a program of its own in
+the guest too and works in a page as under Node. Copy it to begin another. It is also one of the
+checks here, so what it does keeps working.
+
+| Import | |
+|---|---|
+| `jarvis` | all that this page describes, for pages and for Node, and the types |
+| `jarvis/term.js` | [the terminal](terminal.md), for pages |
+| `jarvis/node.js` | `hostDirectories("DIR:/PATH:ro")` and `keptHome("DIR")` for `mounts`: directories of this computer ([host-files.md](host-files.md)), and a `/home` that lasts ([browser-files.md](browser-files.md)). The first needs `jarvis-run` on `PATH` or in `$JARVIS_RUN` |
+
+**Images** are what a machine boots from: `cheri-images`, or a set with the programs that you want,
+from [packages.md](packages.md). `images` is their directory, for Node a path or a `file:` URL.
+
+**In npm's projects** where `npm install` empties `node_modules`, make the link `.jarvis` instead,
+and have `"jarvis": "file:.jarvis"` in `package.json`.
+
+**In a page,** jarvis starts workers and loads wasm, which it finds beside its own files. The
+simplest way is to serve the package as it is, and to leave it out of what a bundler puts together:
+
+```html
+<script type="importmap">{ "imports": { "jarvis": "./jarvis/index.js", "jarvis/": "./jarvis/" } }</script>
+```
+
+With `esbuild --external:jarvis '--external:jarvis/*'`, or no bundler at all, that is everything.
+
+Vite can also take it in. It needs this, and the images where the page asks for them:
+
+```js
+const headers = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" };
+export default {
+  build: { target: "esnext" },
+  worker: { format: "es" },
+  optimizeDeps: { exclude: ["jarvis"] },
+  server: { headers, fs: { allow: [".", "/nix/store"] } },
+  preview: { headers },
+};
+```
+
+It misses the terminal's files, so copy `terminal/` out of the package into `public/`, and say
+`Terminal.create(element, { assets: new URL("/terminal/", location.href) })`.
+
+**Node** has to be 22.3 or later.
+
+## Running programs
+
+```js
+const r = await machine.exec("make -j2 test 2>&1 | tail", { cwd: "/home/user/src", timeout: 60_000 });
+if (r.code !== 0) console.log(r.stdout, r.timedOut);
+```
+
+| `Machine` | |
+|---|---|
+| `exec(command, options)` | runs a program to its end, and resolves to `{ code, signal, stdout, stderr, timedOut, truncated }`. That it failed is no error |
+| `spawn(command, options)` | starts one to talk to: `stdin.write()` and `stdin.end()`, `stdout` and `stderr` to iterate over, `kill(signal)`, and `exited`, a promise of `{ code, signal }` |
+| `writeFile(path, data, { user, mode })` | makes a file, and the directories on the way to it. It is `user`'s if nothing else is said |
+| `readFile(path)` | its bytes. Root reads it, so this works for every file |
+| `ready` | a promise that resolves when the guest can run programs. All of these wait for that by themselves |
+
+A command that is a string goes to the user's shell, bash, as `bash -c` has it. An array is a
+program and its arguments, and no shell sees those.
+
+| Option | |
+|---|---|
+| `cwd`, `env` | the directory, the user's home if left out, and more variables |
+| `user` | `"user"` if left out, who [becomes root with doas](users.md), or `"root"`, or any other |
+| `input` | text or bytes for its standard input, of any size. Without it, there is nothing to read |
+| `timeout` | milliseconds until it is killed, with all that it started |
+| `signal` | an `AbortSignal` that does the same. `exec()` then fails with its reason |
+| `maxOutput` | how many bytes to keep of each stream, 16 MiB if left out. The rest is thrown away, and `truncated` is true |
+
+`exec()` fails if there is no such program, directory or user, or if the machine stops. The last
+four options are only `exec()`'s.
+
+- **There is no terminal.** Programs that want one, such as vim, need the console: `type()` and
+  `onConsole`, or [tmux](userland.md) in the guest.
+- **It ends when the program does.** What the program left in the background goes on, and its
+  output from then on is lost. A timeout ends that too, unless it has made a session of its own.
+- **Up to 48 run at once.** More wait for their turn.
+- **They are at the same machine** as whoever sits at the console: the same files, processes and
+  memory.
+
+This is `/bin/pageexec` (`linux/js/pageexec.c`), which `/init` starts as root, and
+`web/jarvis/exec.js`. They talk over [`/page`](#how-it-works), so it needs no network, no console
+and no change to the disks. In the guest, only root can see it.
+
+## Many machines
+
+```js
+const images = await loadImages(dir);
+const machines = await Promise.all(tasks.map(() => boot({ images })));
+```
+
+`loadImages()` reads them once for all, and a machine changes none of it: what the guest writes to
+its disks is in its memory. **To start over, `terminate()` the machine and boot another.** Nothing
+of the first is left, whatever it did.
+
+On one shared 4-core cloud machine, under Node 22, with the default 256 MiB of RAM:
+
+| | |
+|---|---|
+| From `boot()` to the end of a first `exec("true")` | @BOOT1@ s, or @BOOTN@ s for each of @N@ at once |
+| `exec(["true"])`, and `exec("true")`, which starts bash | @EXEC@ ms and @EXECSH@ ms |
+| Memory for each, when it has just booted | @MEM@ MB. It grows with what the guest uses, up to its RAM and that |
+| A machine with nothing to do | under 1% of a processor |
+
+What they do not have, and an environment may want:
+
+- **Snapshots.** A machine cannot be saved, copied or put back to how it was a moment ago.
+- **The same run twice.** The clock is this computer's, and the guest's random numbers are random.
+  `jarvis-run linux --counted` is a machine that repeats to the bit, but without any of this.
+- **A network.** That makes it hard to get out, but also to get things in: use `writeFile()`,
+  `mounts` or [packages](packages.md).
+- **A boundary that somebody has tested against attacks.** The guest is a program in wasm, in a
+  worker, with only what the options give it. But [JavaScript processes](js-processes.md) are
+  workers with all that the page has, or under Node all that you have on this computer. **If you do
+  not trust what runs in the guest, say `jsProcesses: false`,** and starting one fails.
+
+## `boot(options)`
+
+Loads the images, boots, and resolves to a `Machine` when it starts to run. The first
+prompt comes a second or two later. It fails if a file is missing or a page is not
+cross-origin isolated.
+
+| Option | |
+|---|---|
+| `images` | the directory, relative to the page, or what `loadImages()` returned. `"images"` if left out |
+| `wasm` | the hart, if `jarvis_wasm.wasm` is not beside the library's other files: its address, or a `WebAssembly.Module` |
+| `terminal` | [Ghostty](terminal.md): `await Terminal.create(element)` from `jarvis/term.js`. Or any object with `write(bytes)` and `onData(f)`, where `f` takes text or bytes, such as one from xterm.js. If it has `size` and `onResize(f)` too, the guest follows its size. Leave it out for a machine without a console to look at |
+| `page` | what to offer: an object of names and things |
+| `ramMiB`, `args` | 256, and more kernel arguments, such as `"quiet"` |
+| `disks` | read-only disks, if not those in `images/disks`. See `web/jarvis/disk.js` |
+| `ahead` | `false` if programs that were used in this browser before are not to be compiled and read while the guest is idle. That takes half a gigabyte of memory if clang is one of them: [speed.md](speed.md#before-anything-runs) |
+| `mounts` | file systems: files that the browser keeps, folders that the user picks, [browser-files.md](browser-files.md), or directories of a server's computer, [host-files.md](host-files.md). None if left out |
+| `jsProcesses` | `false` for a guest without [JavaScript processes](js-processes.md), which can do whatever the page or Node can |
+| `onConsole(bytes)` | console output, whether or not there is a terminal |
+| `onStop(why)` | the same as `stopped`, below |
+| `onPageError(error, path)` | an error in a function of a file. It goes to `console.error` if left out |
+
+| `Machine` | |
+|---|---|
+| `exec()`, `spawn()`, `readFile()`, `writeFile()`, `ready` | [above](#running-programs) |
+| `expose(path, thing)` | offers something more, in place of what was at that path. Returns a function that takes it back |
+| `expose({ name: thing })` | the same for several |
+| `withdraw(path)` | takes back a file or a whole directory |
+| `compiled` | a promise that resolves when nothing is left to compile while the guest is idle, to the number of functions |
+| `type(text)`, `resize({ cols, rows })` | types at the console, and says how large it is. `boot()` does both for the terminal |
+| `stop()` | pulls the plug. `poweroff` in the guest is the orderly way |
+| `terminate()` | the same, also if the machine no longer answers |
+| `stopped` | a promise of `{ code }` after a power-off, or `{ error }` |
+
+## What a page needs
+
+Everything in one directory, for any web server, is what `scripts/build-static.mjs` or
+`nix build .#jarvis-static` makes: [static-hosting.md](static-hosting.md). By hand, it is
+
+- **The library:** the package `jarvis-js`, or `web/jarvis/` with `jarvis_wasm.wasm` in it and, if
+  you use `term.js`, `terminal/` from `scripts/build-terminal.sh`. It has to be on the page's own
+  origin, because browsers start workers from nowhere else.
+- **The images,** in one directory: `fw_dynamic.bin`, `Image`, `rootfs.cpio`, and `disks/` if there
+  are any. With `profile`, programs on those disks are fast sooner
+  ([speed.md](speed.md#profiles)). All of these but the disks, and the wasm, may be packed with
+  zstd, without another name.
+- **Two headers** on the page and on the library's files, for shared memory:
+
+  ```
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp
+  ```
+
+  Where the host cannot send them, call `isolate()` first, and a service worker adds them:
+  [static-hosting.md](static-hosting.md#in-a-page-of-your-own). `boot()` never does that by
+  itself.
+
+  They have side effects. Images, scripts and frames from other origins load only if
+  those agree, by CORS or a `Cross-Origin-Resource-Policy` header. The page also loses
+  `window.opener`. A page in a frame needs the headers on every page around it.
+
+## Offering things to the guest
+
+A page can offer the machine things: a heading, a stream of clicks, a function.
 They appear under `/page` in the guest, as files and commands, so that a shell, a C
-program and a [JavaScript process](js-processes.md) all use them the same way.
+program and a [JavaScript process](js-processes.md) all use them the same way. A program
+under Node can do the same.
 
 ```html
 <h1 id="title">Hello</h1>
 <div id="screen" style="height: 30em"></div>
 <script type="module">
-  import { boot, value, events } from "./jarvis/embed.mjs";
-  import { Terminal } from "./jarvis/term.mjs";
+  import { boot, value, events } from "jarvis";
+  import { Terminal } from "jarvis/term.js";
 
   const machine = await boot({
     images: "images",
@@ -39,70 +252,13 @@ Hello
 ```
 
 `web/demo.html` is a page like that. After `scripts/build-cheri.sh`, run
-`node web/serve.mjs` and open `/demo.html` at the address it prints; with Nix, `nix run`
+`node web/serve.js` and open `/demo.html` at the address it prints; with Nix, `nix run`
 and the same.
 
 Programs see what the page offers and nothing else of it. **That is not a security
 boundary.** It is a matter of tidiness: a JavaScript process is a worker of the page's
 own origin, and can `fetch` whatever the page can. Do not run programs that you would
 not run as a script of the page.
-
-## What a page needs
-
-Everything in one directory, for any web server, is what `scripts/build-static.mjs` or
-`nix build .#jarvis-static` makes: [static-hosting.md](static-hosting.md). Its modules are
-called `.js`. By hand, it is
-
-- **The files:** `web/*.mjs`, in one directory, with `terminal/` from
-  `scripts/build-terminal.sh` beside them if you use `term.mjs`, on the page's own origin, because
-  browsers start workers from nowhere else. They need no bundler.
-- **The images,** in one directory: `jarvis_wasm.wasm`, `fw_dynamic.bin`, `Image`,
-  `rootfs.cpio`, and `disks/` if there are any. With `profile`, programs on those disks are
-  fast sooner ([speed.md](speed.md#profiles)). All but the disks may be packed with zstd,
-  without another name. `web/serve.mjs` shows where each comes from.
-- **Two headers** on the page and on the `.mjs` files, for shared memory:
-
-  ```
-  Cross-Origin-Opener-Policy: same-origin
-  Cross-Origin-Embedder-Policy: require-corp
-  ```
-
-  Where the host cannot send them, call `isolate()` first, and a service worker adds them:
-  [static-hosting.md](static-hosting.md#in-a-page-of-your-own). `boot()` never does that by
-  itself.
-
-  They have side effects. Images, scripts and frames from other origins load only if
-  those agree, by CORS or a `Cross-Origin-Resource-Policy` header. The page also loses
-  `window.opener`. A page in a frame needs the headers on every page around it.
-
-## `boot(options)`
-
-Fetches the images, boots, and resolves to a `Machine` when it starts to run. The first
-prompt comes a second or two later. It rejects if a file is missing or the page is not
-cross-origin isolated.
-
-| Option | |
-|---|---|
-| `images` | the directory, relative to the page. `"images"` if left out |
-| `terminal` | [Ghostty](terminal.md): `await Terminal.create(element)` from `term.mjs`. Or any object with `write(bytes)` and `onData(f)`, where `f` takes text or bytes, such as one from xterm.js. If it has `size` and `onResize(f)` too, the guest follows its size. Leave it out for a machine without a console to look at |
-| `page` | what to offer: an object of names and things |
-| `ramMiB`, `args` | 256, and more kernel arguments, such as `"quiet"` |
-| `disks` | read-only disks, if not those in `images/disks`. See `web/disk.mjs` |
-| `ahead` | `false` if programs that were used in this browser before are not to be compiled and read while the guest is idle. That takes half a gigabyte of memory if clang is one of them: [speed.md](speed.md#before-anything-runs) |
-| `mounts` | file systems: files that the browser keeps, folders that the user picks, [browser-files.md](browser-files.md), or directories of a server's computer, [host-files.md](host-files.md). None if left out |
-| `onConsole(bytes)` | console output, whether or not there is a terminal |
-| `onPageError(error, path)` | an error in a function of a file. It goes to `console.error` if left out |
-
-| `Machine` | |
-|---|---|
-| `expose(path, thing)` | offers something more, in place of what was at that path. Returns a function that takes it back |
-| `expose({ name: thing })` | the same for several |
-| `withdraw(path)` | takes back a file or a whole directory |
-| `compiled` | a promise that resolves when nothing is left to compile while the guest is idle, to the number of functions |
-| `type(text)`, `resize({ cols, rows })` | types at the console, and says how large it is. `boot()` does both for the terminal |
-| `stop()` | pulls the plug. `poweroff` in the guest is the orderly way |
-| `terminate()` | the same, also if the machine no longer answers |
-| `stopped` | a promise of `{ code }` after a power-off, or `{ error }` |
 
 A page that shows and hides parts of itself can offer what belongs to each part while it
 is there: `const undo = machine.expose("bin/zoom", zoom)`. A command that is started after
@@ -242,14 +398,14 @@ canvas.
 | The process is killed | `signal` fires. A write that the page has already been given is not taken back |
 | The page takes something back | Whoever has it open gets `ENODEV`, from calls that wait too, and `signal` fires. New ones find nothing |
 | The page navigates away or is closed | The machine goes with it, like all workers of a page |
-| Too much at once | An open file of `/page`, a command that runs and a JavaScript process take one channel each, and `/page` itself takes one. There are 64, and then opening fails with `EAGAIN` |
+| Too much at once | An open file of `/page`, a command that runs and a JavaScript process take one channel each, and `/page` itself and `/bin/pageexec` take one each. There are 64, and then opening fails with `EAGAIN` |
 
 ## How it works
 
 `/page` is a file system in the kernel, `drivers/misc/jarvis-page.c` in
 `linux/js/linux.patch`, mounted by `/init`. It uses the same device as `/dev/js`: each open
 file is a channel with a 64 KiB window of its own, half for each direction. A read rings
-the bell and sleeps, the machine's worker posts a message to the page, `web/page.mjs`
+the bell and sleeps, the machine's worker posts a message to the page, `web/jarvis/page.js`
 there calls the function, and the answer comes back the same way with an interrupt.
 
 So nothing waits on the page but the process that asked. A synchronous call from
@@ -285,11 +441,18 @@ sixty times a second, hand over an `object()`.
 ## What was tested
 
 `scripts/check-page.sh firefox` runs `linux/js/pagecheck.sh` in the guest, against a page
-that offers what `web/pagetest.mjs` does, and then the demo, where it types commands and
+that offers what `web/pagetest.js` does, and then the demo, where it types commands and
 looks at the page after each. Without `firefox`, it runs the first part under Node.
 
-Not tested: other browsers, `boot()` in a page that is itself in a frame, and a stream that runs for
-hours.
+`web/check-exec.js` does what [Running programs](#running-programs) says with three machines under
+Node, and in Firefox: failures, timeouts, 5 MiB both ways, 100 at once. And `examples/env` is
+built, type-checked and run, under Node and in Firefox. Those are the checks `exec`,
+`exec-firefox`, `example` and `example-firefox`.
+
+Vite 7.3 was tried by hand, its server and what it builds.
+
+Not tested: other browsers, other bundlers, `boot()` in a page that is itself in a frame, and a
+stream that runs for hours.
 
 ## Provisional choices
 
@@ -306,3 +469,5 @@ These are the ones that would be hard to change once pages and scripts depend on
    and files.
 6. **The terminal is `write()` and `onData()`,** as in xterm.js, with `size` and
    `onResize()` if it can.
+7. **`exec()` is `user`'s, and `readFile()` is root's.** The first is what somebody at the console
+   would do, and the second what somebody with the disk in hand would.

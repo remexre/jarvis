@@ -7,13 +7,13 @@ the write returns, so it is still there after the machine stops, however it stop
 ```sh
 target/release/jarvis-run linux --dir target/cheri --mount ~/jarvis-home          # on /mnt
 target/release/jarvis-run linux --dir target/cheri --mount ~/src:/src:ro --mount ~/out:/out
-node web/serve.mjs --mount ~/jarvis-home                                          # the page
+node web/serve.js --mount ~/jarvis-home                                          # the page
 ```
 
 With Nix, the page is `nix run . -- --mount ~/jarvis-home`.
 
-`--mount DIR[:/PATH][:ro]` is an option of `jarvis-run linux`, `web/serve.mjs` and
-`web/run-js.mjs`. PATH is where the guest has it, `/mnt` if left out. There can be
+`--mount DIR[:/PATH][:ro]` is an option of `jarvis-run linux`, `web/serve.js` and
+`web/run-js.js`. PATH is where the guest has it, `/mnt` if left out. There can be
 eight, on different paths.
 
 The page gets these directories from the server that it came from, so one that is served
@@ -111,16 +111,16 @@ anything inside one directory:
 ### The page
 
 A mount is an object with a `tag` and `request(message)`, a function that returns a
-promise of the answer (`web/mount.mjs`). `new Machine({ mounts })` takes a list, so a
+promise of the answer (`web/jarvis/mount.js`). `new Machine({ mounts })` takes a list, so a
 page can bring a file system of its own. The server has to act on messages in the
 order that they come.
 
-The ones that `web/serve.mjs` offers go over a WebSocket each, with a
+The ones that `web/serve.js` offers go over a WebSocket each, with a
 `jarvis-run 9p` at the other end that serves the directory. When the socket goes, so
 does the server, and the guest gets I/O errors. A reload starts afresh.
 
 A server on this computer can be reached by every page in the browser, and by every
-program here. So `web/serve.mjs`
+program here. So `web/serve.js`
 
 - offers nothing unless `--mount` says so, and listens on 127.0.0.1 only,
 - refuses pages of other sites, by `Origin`, and those of a name that has been made
@@ -152,7 +152,7 @@ the price of seeing the host's changes that much later. Nobody has built that. W
 ## What has been checked
 
 `scripts/check-files.sh [node|firefox]` runs `linux/files/check.sh` in the guest and
-compares both sides afterwards. `web/check-serve.mjs` is about who the page's server
+compares both sides afterwards. `web/check-serve.js` is about who the page's server
 refuses. `nix flake check` has both. By hand, on scratch directories:
 
 - 60 runs of 400 random system calls gave the same results on the mount as on tmpfs,

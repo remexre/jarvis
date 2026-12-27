@@ -16,7 +16,7 @@
 
 #define PAGEIOC_CALL _IO('P', 0) // drivers/misc/jarvis-page.c
 
-// The first byte of a message. web/protocol.mjs has the same.
+// The first byte of a message. web/jarvis/protocol.js has the same.
 enum { RUN = 'R', INPUT = '0', OUTPUT = '1', ERRORS = '2', EXIT = 'x' };
 
 static char buf[32256]; // the most that one message has

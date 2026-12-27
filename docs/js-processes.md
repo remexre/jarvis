@@ -40,7 +40,7 @@ stub does one thing at a time, for one worker, and never runs on its own account
 The two sides meet in a **window**: 64 KiB of guest RAM that the driver
 (`linux/js/linux.patch`) allocates when the stub opens `/dev/js`. The machine worker
 copies between it and a `SharedArrayBuffer` of the same layout
-(`web/protocol.mjs`): 1 KiB of header, 63 KiB of data. The driver tells the machine
+(`web/jarvis/protocol.js`): 1 KiB of header, 63 KiB of data. The driver tells the machine
 where the window is through a small device, `crates/core/src/jsport.rs`, that also
 has a doorbell and an interrupt. The device does not interpret the messages.
 
@@ -144,7 +144,7 @@ the program counter past the call, and the runtime runs the handler and asks aga
 
 **Provisional**, all of it. `sys` is a global. Calls are synchronous, and errors are
 thrown as `sys.SysError`, with `code` (`"ENOENT"`), `errno` and `syscall`. Times are in
-seconds. `web/sys.mjs` is the reference.
+seconds. `web/jarvis/sys.js` is the reference.
 
 | | |
 |---|---|

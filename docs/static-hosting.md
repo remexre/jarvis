@@ -11,7 +11,7 @@ cp -rL --no-preserve=mode result somewhere                 # to copy it from the
 ```
 
 Only [directories of a server's computer](host-files.md) are missing, which need
-`web/serve.mjs`. `/home` and `/media` work, since [the browser keeps
+`web/serve.js`. `/home` and `/media` work, since [the browser keeps
 them](browser-files.md).
 
 ## Shared memory
@@ -57,7 +57,7 @@ page again. On a host without the headers it fails and says so. If you want the 
 worker, call `isolate()` before anything else in the page:
 
 ```js
-import { boot, isolate } from "./jarvis/embed.js";
+import { boot, isolate } from "jarvis";
 await isolate({ worker: "isolate-worker.js" });
 ```
 
@@ -80,9 +80,7 @@ importScripts("jarvis/isolate-worker.js");
 ## What a server has to do
 
 - **Send the files** as they are. `.html`, `.js` and `.css` have to come with their usual
-  types, and no server gets those wrong. Modules are called `.js` in this directory and not
-  `.mjs`: nginx 1.30 and darkhttpd do not know those, and browsers then refuse to run them.
-  No other type matters.
+  types, and no server gets those wrong. No other type matters.
 - **Nothing for the compiled code.** The hart compiles hot code of the guest in the browser
   ([speed.md](speed.md)), and that asks the server for nothing. A `Content-Security-Policy`
   has to allow `'wasm-unsafe-eval'`, as it does for any wasm. If the browser refuses to
@@ -110,7 +108,7 @@ Of the 10.0 MB, 4.9 MB are from the disk with bash and doas, and 1.3 MB the begi
 other disks, where their tables of files are. What is packed is 3.2 MB in place of 22.3 MB.
 With gzip, which browsers can unpack themselves, it would be 4.1 MB.
 
-No browser lets a page use its own zstd yet, so `web/fzstd.mjs` does it: fzstd, 26 KB of
+No browser lets a page use its own zstd yet, so `web/jarvis/fzstd.js` does it: fzstd, 26 KB of
 JavaScript that is fetched only if something is packed. It takes a tenth of a second or two.
 
 | | Limits, as their documentation has them |
@@ -127,7 +125,7 @@ them on the web has to offer their source too.
 ## What has been checked
 
 `scripts/check-static.sh` boots the directory in Firefox 162 from a server that is as
-unhelpful as it can be (`web/static-server.mjs`), and runs programs from the disks and a
+unhelpful as it can be (`web/static-server.js`), and runs programs from the disks and a
 JavaScript process, with files in `/home` from one visit to the next:
 
 - with the headers, at the top of a site, without a service worker,

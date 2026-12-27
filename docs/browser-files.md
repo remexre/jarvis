@@ -72,7 +72,7 @@ The guest sees what you change in the folder meanwhile, as with directories of t
 ## In a page of your own
 
 ```js
-import { boot, browserFiles, canPickFolders, PickedFolders } from "./embed.mjs";
+import { boot, browserFiles, canPickFolders, PickedFolders } from "jarvis";
 
 const home = await browserFiles();                 // on /home. Fails if another tab has it
 const folders = await PickedFolders.open();        // on /media
@@ -89,7 +89,7 @@ button.onclick = () => folders.pick({ readOnly: true });  // has to be in answer
   has to be allowed again, `forget(name)`, `save()`, `unsaved` and `onChange`.
 
 `boot()` gives the guest neither unless you say so: [embedding.md](embedding.md). Both are
-mounts as in `web/mount.mjs`. `web/files-panel.mjs` is the menu, and
+mounts as in `web/jarvis/mount.js`. `web/files-panel.js` is the menu, and
 `web/index.html` shows how it is used.
 
 ## How it works
@@ -97,14 +97,14 @@ mounts as in `web/mount.mjs`. `web/files-panel.mjs` is the menu, and
 ```
  guest           machine's worker     page            worker of the files
  -----           ----------------     ----            -------------------
- v9fs      ->    P9 device       ->   request()  ->   web/p9.mjs, 9P2000.L
-                                                        web/store.mjs, /home
-                                                        web/folder.mjs, /media
+ v9fs      ->    P9 device       ->   request()  ->   web/jarvis/p9.js, 9P2000.L
+                                                        web/jarvis/store.js, /home
+                                                        web/jarvis/folder.js, /media
 ```
 
-`web/p9.mjs` is the server for file systems in JavaScript, and answers like `crates/9p`.
+`web/jarvis/p9.js` is the server for file systems in JavaScript, and answers like `crates/9p`.
 
-**`web/store.mjs`** keeps the whole file system in three files of the browser. Opening one
+**`web/jarvis/store.js`** keeps the whole file system in three files of the browser. Opening one
 of those takes Firefox 7 ms, which would be a lot for each file of the guest. `data` has the
 contents, in blocks of 4 KiB. The rest is in a log: a snapshot, and after it a frame with a
 checksum for each change. When the log gets long, the other of two log files starts with a
@@ -134,7 +134,7 @@ files, which may be part of why each took it 0.3 s.
 
 ## What has been checked
 
-- `web/check-store.mjs`: random changes next to a trivial file system, with ends at any
+- `web/check-store.js`: random changes next to a trivial file system, with ends at any
   moment: the page goes away between two writes or in one, the power goes with any part of
   what was not flushed on the disk, and the storage is full.
 - `scripts/check-files.sh store`: the guest's file tests of [host-files.md](host-files.md)
@@ -143,7 +143,7 @@ files, which may be part of why each took it 0.3 s.
   the archive against GNU tar, a second tab, closing the page while a program writes, a full
   disk (Firefox only, whose limit can be set), deleting everything, and damaged files.
 - `scripts/check-files.sh folder`, in Chromium 159: with private storage in place of a folder.
-  `node web/check-folder.mjs --picker` does it with a real folder and the browser's real
+  `node web/check-folder.js --picker` does it with a real folder and the browser's real
   dialogs, and passes too.
 
 Not checked: Safari, other versions, Windows and macOS, private windows, and what happens if

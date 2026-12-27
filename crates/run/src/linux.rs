@@ -32,9 +32,9 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// Kernel arguments. web/run-linux.mjs has the same.
+/// Kernel arguments. web/run-linux.js has the same.
 const BOOTARGS: &str = "console=ttyS0 earlycon=sbi panic=-1";
-/// Steps between looks at the prompt. web/run-linux.mjs has the same.
+/// Steps between looks at the prompt. web/run-linux.js has the same.
 const COUNTED_SLICE: u32 = 80_000;
 const CTRL_RBRACKET: u8 = 0x1d;
 

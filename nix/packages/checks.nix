@@ -1,7 +1,7 @@
 # The tests, as packages that build if they pass. Each has the transcript in it.
 {
-  lib, runCommand, nodejs, chromium, chromedriver, dejavu_fonts, makeFontsConf, firefox-unwrapped, geckodriver, rust,
-  jarvis-run, jarvis-static, jarvis-terminal, jarvis-wasm, jarvis-jitcheck, jarvis-cosim, sail-stock, guest-programs, linux-images, cheri-images,
+  lib, stdenv, runCommand, nodejs, chromium, chromedriver, dejavu_fonts, makeFontsConf, firefox-unwrapped, geckodriver, rust,
+  jarvis-run, jarvis-static, jarvis-terminal, jarvis-wasm, jarvis-jitcheck, jarvis-cosim, sail-stock, guest-programs, linux-images, cheri-images, example,
 }:
 
 let
@@ -36,10 +36,10 @@ let
       }
     '';
   # The same in Firefox, for scripts that take the images from target/cheri.
-  firefox = name: files: script: check name {
-    inherit files;
+  firefox = firefoxWith cheri-images;
+  firefoxWith = images: name: files: script: check name {
+    inherit files images;
     native = false;
-    images = cheri-images;
     inputs = [ geckodriver ];
   } ''
     ln -s ${jarvis-terminal} target/terminal
@@ -54,10 +54,13 @@ let
   boot = [
     ../../scripts/check-linux.sh
     ../../linux/check.txt
-    ../../web/file-disks.mjs
-    ../../web/jarvis.mjs
-    ../../web/prompt.mjs
-    ../../web/run-linux.mjs
+    ../../web/jarvis/file-disks.js
+    ../../web/jarvis/hart.js
+    ../../web/jarvis/package.json
+    ../../web/jarvis/platform.js
+    ../../web/package.json
+    ../../web/prompt.js
+    ../../web/run-linux.js
   ];
 in
 {
@@ -76,14 +79,14 @@ in
   };
 
   # The bare-metal programs, native and wasm.
-  guest = check "guest" { files = [ ../../web/jarvis.mjs ../../web/run.mjs ]; } ''
+  guest = check "guest" { files = [ ../../web/jarvis/hart.js ../../web/jarvis/package.json ../../web/package.json ../../web/run.js ]; } ''
     target/release/jarvis-run ${guest-programs}/*.elf
     target/release/jarvis-run --purecap ${guest-programs}/purecap-only/*.elf
-    node web/run.mjs ${guest-programs}/*.elf
+    node web/run.js ${guest-programs}/*.elf
   '';
 
   # Compiled code against the interpreter, on random programs.
-  jit = check "jit" { files = [ ../../scripts/check-jit.mjs ../../web/jarvis.mjs ]; native = false; } ''
+  jit = check "jit" { files = [ ../../scripts/check-jit.mjs ../../web/jarvis/hart.js ../../web/jarvis/package.json ]; native = false; } ''
     node scripts/check-jit.mjs --tests 20000 --wasm ${jarvis-jitcheck}/*.wasm
     node scripts/check-jit.mjs --tests 1000 --refuse --wasm ${jarvis-jitcheck}/*.wasm
   '';
@@ -143,11 +146,19 @@ in
   page = check "page" { files = web ../../scripts/check-page.sh; native = false; images = cheri-images; } "bash scripts/check-page.sh";
   page-firefox = firefox "page-firefox" ([ ../../linux/js/demo.txt ] ++ web ../../scripts/check-page.sh) "bash scripts/check-page.sh firefox";
 
+  # Programs that are run from outside the guest.
+  exec = check "exec" { files = [ ../../web ]; native = false; images = cheri-images; } "node web/check-exec.js";
+  exec-firefox = firefox "exec-firefox" [ ../../web ] "node web/check-exec.js --page";
+
   # Keys, mouse and clipboard in the page's terminal.
   terminal-firefox = firefox "terminal-firefox" (web ../../scripts/check-terminal.sh) "bash scripts/check-terminal.sh --shots $out";
 
   # The page from servers that know nothing of it.
   static-firefox = firefox "static-firefox" (web ../../scripts/check-static.sh) "SITE=${jarvis-static} bash scripts/check-static.sh";
+} // lib.optionalAttrs stdenv.hostPlatform.isx86_64 {
+  # A project of its own that uses jarvis, under Node and in Firefox.
+  example = example.checks.x86_64-linux.node;
+  example-firefox = firefoxWith null "example-firefox" [ ../../web ] "node web/check-example.js ${example.packages.x86_64-linux.default}";
 } // lib.optionalAttrs (sail-stock != null) {
   # Random programs in lockstep with the unmodified Sail model.
   sail = check "sail" { native = false; wasm = false; inputs = [ jarvis-cosim ]; } ''

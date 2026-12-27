@@ -20,5 +20,5 @@ runCommand "jarvis-web" {
   cp ${jarvis-wasm}/*.wasm $share/target/wasm32-unknown-unknown/release/
   makeWrapper ${lib.getExe nodejs-slim} $out/bin/jarvis-web \
     --set JARVIS_RUN ${lib.getExe jarvis-run} \
-    --add-flags "$share/web/serve.mjs --dir ${cheri-images} --terminal ${jarvis-terminal}"
+    --add-flags "$share/web/serve.js --dir ${cheri-images} --terminal ${jarvis-terminal}"
 ''

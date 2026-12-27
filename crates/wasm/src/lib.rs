@@ -1,5 +1,5 @@
 //! A plain C-ABI surface over [`jarvis_core`], for JavaScript to call without
-//! generated bindings. web/jarvis.mjs wraps it.
+//! generated bindings. web/jarvis/hart.js wraps it.
 //!
 //! Every function takes the handle that `jarvis_create` returned. Pointers are
 //! offsets into this module's linear memory.

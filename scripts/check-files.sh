@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Boots target/cheri, or the images in DIR if it is set, with scratch directories of
 # this machine mounted, runs linux/files/check.sh there, and plays its part here. The
-# guest runs natively, or, given "node" or "firefox", in wasm: web/browser.mjs says
+# guest runs natively, or, given "node" or "firefox", in wasm: web/browser.js says
 # what Firefox needs. With "node" it also tries what the page's server should refuse.
 # SEEDS sets how many random runs to do.
 #
@@ -15,7 +15,7 @@ dir=${DIR:-target/cheri} how=${1:-native}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 case $how in
-  store) node web/check-store.mjs 100
+  store) node web/check-store.js 100
     printf 'SEEDS=%s doas filecheck ~\nexit\n' "${SEEDS:-10}" >"$tmp/1"
     printf 'doas filecheck ~ again\nexit\n' >"$tmp/2"
     # What a /home from before there was a user looks like, and one where moving it was
@@ -26,7 +26,7 @@ case $how in
     printf '%s\n' "$look" "doas sh -c 'cd /home; rm .moved; mv user .moving; mv .moving/proj .moving/l .'" exit >"$tmp/4"
     printf '%s\n' "$look" exit >"$tmp/5"
     for i in 1 2 3 4 5; do
-      timeout "${TIMEOUT:-600}" node web/run-js.mjs --dir "$dir" --home "$tmp/home" --type "$tmp/$i" >"$tmp/out"
+      timeout "${TIMEOUT:-600}" node web/run-js.js --dir "$dir" --home "$tmp/home" --type "$tmp/$i" >"$tmp/out"
       sed -n '/[$].* ~/,$p' "$tmp/out" | tr -d '\r'
       if grep -aE "unhandled signal|Oops|BUG:|WARNING:" "$tmp/out"; then echo "something crashed"; exit 1; fi
       case $i in
@@ -36,7 +36,7 @@ case $how in
       esac
     done
     exit ;;
-  home | folder) node "web/check-$how.mjs" --dir "$dir"; exit ;;
+  home | folder) node "web/check-$how.js" --dir "$dir"; exit ;;
 esac
 mkdir "$tmp/rw" "$tmp/ro"
 echo "hello from the host" >"$tmp/ro/hello"
@@ -46,9 +46,9 @@ mounts=(--mount "$tmp/rw" --mount "$tmp/ro:/ro:ro")
 case $how in
   native) echo exit >>"$tmp/script"
     run=(target/release/jarvis-run linux --type "$tmp/script") ;;
-  node) node web/check-serve.mjs
-    run=(node web/run-js.mjs --type "$tmp/script") ;;
-  firefox) run=(node web/browser.mjs "$tmp/script" --timeout "${TIMEOUT:-600}") ;;
+  node) node web/check-serve.js
+    run=(node web/run-js.js --type "$tmp/script") ;;
+  firefox) run=(node web/browser.js "$tmp/script" --timeout "${TIMEOUT:-600}") ;;
   *) echo "usage: $0 [native|node|firefox|store|home|folder]" >&2; exit 2 ;;
 esac
 out=$dir/files-$how.txt

@@ -1,0 +1,21 @@
+// Checks the comments that say what types things have, and makes the package's .d.ts of them:
+// nix/packages/js.nix.
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "target": "esnext",
+    "lib": ["esnext", "dom", "dom.iterable", "dom.asynciterable"],
+    "types": [],
+    "strict": true,
+    "noImplicitAny": false,
+    "strictNullChecks": true,
+    "useUnknownInCatchVariables": false,
+    "outDir": "../../target/types"
+  },
+  "files": ["index.js", "term.js", "node.js"]
+}

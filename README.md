@@ -26,8 +26,10 @@ browser or under Node, JavaScript programs run as processes.
   capabilities, and what a debugger may write
 - [docs/js-processes.md](docs/js-processes.md): JavaScript processes: how they
   work, what a program can call, and what they cost
-- [docs/embedding.md](docs/embedding.md): jarvis in a page of your own, and how the
-  page offers its programs files and commands
+- [docs/embedding.md](docs/embedding.md): **jarvis in a project of your own**, in a page or under
+  Node: how to import it, run programs in it, and offer those files and commands
+- [docs/packages.md](docs/packages.md): **the guest's programs as Nix packages**, how to put the ones
+  that you want on disks, and how to add yours
 - [docs/terminal.md](docs/terminal.md): Ghostty in the page, its font, and the
   guest's console
 - [docs/static-hosting.md](docs/static-hosting.md): the page from any web server, as plain
@@ -42,23 +44,28 @@ browser or under Node, JavaScript programs run as processes.
 | `crates/core` | the hart, the v1 board and the Linux loader; no dependencies, no unsafe code |
 | `crates/9p` | serves a directory of the host to the guest; Linux only |
 | `crates/run` | runs ELF images and Linux natively |
-| `crates/wasm`, `web/` | the wasm build, a JavaScript wrapper, the page, the workers of JavaScript processes, and Node runners |
+| `crates/wasm` | the wasm build |
+| `web/jarvis/` | the library around it, for pages and Node, with types |
+| `web/` | the page, its server, Node runners, and tests of all that |
+| `examples/env` | another project that uses the library and the packages: an environment with tasks |
 | `crates/cosim` | lockstep comparison with the Sail model |
 | `crates/jitcheck` | comparison of compiled code with the interpreter, in wasm |
 | `guest/` | bare-metal test programs |
 | `linux/` | kernel and BusyBox configs, `/init`, and a self-test to run in the guest |
 | `linux/cheri/` | patches, config and tests for the CHERI kernel |
-| `linux/js/` | the guest's half of JavaScript processes and of `/page`: drivers, `/bin/js`, `/bin/page`, examples and tests |
-| `linux/sets/` | the steps that build the guest's programs, their sources by hash, and a test |
+| `linux/js/` | the guest's half of JavaScript processes, of `/page` and of `exec()`: drivers, `/bin/js`, `/bin/page`, `/bin/pageexec`, examples and tests |
+| `linux/checks/` | tests of the programs on the disks, to run in the guest |
+| `pkgs/` | those programs, a package each, with our patches |
 | `linux/etc/` | the guest's `/etc`, with Gentoo's bashrc |
 | `linux/gdb/` | what the kernel does for a debugger, its test, and the example to debug |
 | `linux/bench/` | what `scripts/bench.sh` times in the guest |
 | `linux/files/` | fixes to the kernel's 9p client, and tests, for directories of the host |
+| `nix/guest/` | the functions that make packages for the guest, disks and images |
 | `flake.nix`, `nix/` | the shell, and a [Nix package](#nix-packages) for each piece |
 
 ## Build and test
 
-Rust 1.82 or later, and Node 18 or later for the wasm runners, 22.15 for
+Rust 1.82 or later, and Node 22.3 or later for the wasm runners, 22.15 for
 `scripts/build-static.mjs`.
 
 With Nix, no rustup needed, this gives a shell with everything below:
@@ -79,7 +86,7 @@ cargo test --release
 scripts/build-guest.sh            # needs clang and lld
 target/release/jarvis-run target/guest/*.elf
 target/release/jarvis-run --purecap target/guest/purecap-only/*.elf
-node web/run.mjs target/guest/*.elf
+node web/run.js target/guest/*.elf
 
 # what the wasm build compiles, against its interpreter
 cargo build --release -p jarvis-jitcheck --target wasm32-unknown-unknown
@@ -91,7 +98,7 @@ Linux:
 ```sh
 scripts/build-linux.sh            # OpenSBI, Linux and BusyBox, unpatched
 target/release/jarvis-run linux   # Ctrl-] stops it; `exit` powers off
-node web/run-linux.mjs            # the same in wasm
+node web/run-linux.js            # the same in wasm
 scripts/check-linux.sh            # both, with scripted input, and compares them
 ```
 
@@ -99,9 +106,9 @@ CHERI Linux (the first build takes about an hour, most of it LLVM):
 
 ```sh
 scripts/build-cheri.sh
-SETS="base tools man gdb" scripts/build-sets.sh base accounts tools man util-linux iproute2 curl sqlite file cxx gdb disks  # bash, vim, git, gdb and others
-target/release/jarvis-run linux --dir target/cheri
-scripts/build-profile.sh           # what pages compile first, by running linux/profile.txt
+target/release/jarvis-run linux --dir target/cheri      # BusyBox only
+nix build -o target/images .#cheri-images               # the disks need Nix: bash, vim, git, clang and others
+ln -s ../images/{disks,profile} target/cheri/
 scripts/check-linux.sh cheri
 scripts/check-sets.sh
 scripts/check-gdb.sh
@@ -114,7 +121,7 @@ command line, give it a directory on `/mnt` or where you say, and with `:ro` onl
 
 ```sh
 target/release/jarvis-run linux --dir target/cheri --mount ~/jarvis-home --mount ~/src:/src:ro
-node web/serve.mjs --mount ~/jarvis-home     # the page
+node web/serve.js --mount ~/jarvis-home     # the page
 scripts/check-files.sh            # tests that, on scratch directories
 scripts/check-files.sh firefox
 scripts/check-files.sh home       # what the browser keeps
@@ -132,12 +139,14 @@ JavaScript processes, once CHERI Linux and the wasm module are built:
 
 ```sh
 scripts/build-terminal.sh         # Ghostty and Iosevka, for the page
-node web/serve.mjs                # then open the address it prints
-node web/run-js.mjs               # the same under Node, in the terminal
+node web/serve.js                # then open the address it prints
+node web/run-js.js               # the same under Node, in the terminal
 scripts/check-js.sh               # the tests, under Node
 scripts/check-js.sh firefox       # and in Firefox; needs geckodriver
 scripts/check-page.sh             # the same for what the page offers its programs
 scripts/check-page.sh firefox     # and for the demo
+node web/check-exec.js            # running programs from outside; --page in Firefox
+tsc -p web/jarvis                 # the library's types, into target/types
 scripts/check-terminal.sh         # the page's terminal, in Firefox
 node scripts/build-static.mjs     # the page for any web server, in target/static
 scripts/check-static.sh           # that, from servers that know nothing of it
@@ -196,15 +205,14 @@ setting instead, add the two lines of `nixConfig` in `flake.nix` to the system's
 | `cheri-sysroot` | purecap musl, headers and builtins, and a `cc` for guest programs | `linux/cheri/{musl,linux}.patch` |
 | `cheri-busybox`, `js-stub` | BusyBox; `/bin/js` | `linux/busybox.config`; `linux/js/js.c` |
 | `cheri-rootfs` | those, with the tests and examples, as an initramfs | `linux/{cheri,js}/` |
-| `cheri-profile` | which code on the disks to compile first (docs/speed.md). Two minutes, again after any change to those or to the hart | `linux/profile.txt`, `jarvis-run` |
-| `cheri-images` | firmware, kernel, initramfs, disks and profile, for `--dir` | |
-| `guest-accounts` | doas and shadow for the guest | `linux/sets/{accounts,gnu}.sh`, `linux/sets/shadow.patch` |
-| `guest-llvm` | clang and lld for the guest. **Slow, like `cheri-llvm`** | `linux/sets/compiler.sh`, `linux/sets/llvm.{patch,prof.xz,order.xz}`, `linux/cheri/llvm.patch`, `cheri-cxx` |
-| `guest-llvm-prof`, `guest-llvm-order` | what those two `.xz` are copies of (docs/speed.md). The first compiles it once more. Not in `all` | `linux/sets/pgo/`, `scripts/build-pgo.sh`, `cheri-images` |
-| `guest-gdb` | gdb for the guest | `linux/sets/gdb.{sh,patch}`, `cheri-cxx`, `guest-base` |
+| `cheri-images` | firmware, kernel, initramfs, disks and [profile](docs/speed.md#profiles), for `--dir`. The profile takes two minutes, again after any change to the others or to the hart | `nix/guest/`, `linux/profile.txt`, `jarvis-run` |
+| `guest.NAME` | [a program for the guest](docs/packages.md), such as `guest.bash` | `pkgs/NAME/`, `nix/guest/` |
+| `guest-llvm` | the same as `guest.llvm`: clang and lld for the guest. **Slow, like `cheri-llvm`** | `pkgs/llvm/`, `linux/cheri/llvm.patch` |
+| `guest-llvm-prof`, `guest-llvm-order` | what `llvm.{prof,order}.xz` there are copies of ([docs/speed.md](docs/speed.md#clang-with-a-profile)). The first compiles it once more. Not in `all` | `pkgs/llvm/pgo*`, `cheri-images` |
 | `linux-firmware`, `linux-kernel`, `linux-sysroot`, `linux-busybox`, `linux-rootfs`, `linux-images` | the same for the stock kernel, with nixpkgs' clang | |
 | `jarvis-run`, `jarvis-wasm`, `jarvis-cosim`, `jarvis-jitcheck` | the native runner, the wasm module, the comparison with Sail, that of compiled code | `crates/core` and their own crate; `crates/9p` for the first, `crates/cosim` and `crates/wasm` for the last |
 | `jarvis-terminal` | Ghostty and Iosevka, for the page | pinned sources and `scripts/{build-terminal.sh,split-font.py}` |
+| `jarvis-js` | the library for other projects, with types, the wasm and the terminal ([docs/embedding.md](docs/embedding.md)) | `web/jarvis/`, `jarvis-wasm`, `jarvis-terminal` |
 | `jarvis-web` | the page and its server | `web/`, `jarvis-wasm`, `jarvis-terminal`, `jarvis-run`, `cheri-images` |
 | `jarvis-static` | the page as plain files, for any web server | the same, without the server and `jarvis-run` |
 | `guest-programs` | the bare-metal programs | `guest/` |
@@ -213,7 +221,8 @@ setting instead, add the two lines of `nixConfig` in `flake.nix` to the system's
 The checks are `rust` (`cargo test`), `guest`, `jit` (`scripts/check-jit.mjs`), `linux`
 and `cheri` (each kernel booted natively and in wasm, by `scripts/check-linux.sh`), `js`
 and `js-firefox` (`scripts/check-js.sh`), `page` and `page-firefox`
-(`scripts/check-page.sh`), `files` and `files-firefox`, `store`, `home-firefox` and
+(`scripts/check-page.sh`), `exec` and `exec-firefox` (`web/check-exec.js`), `example` and
+`example-firefox` (`examples/env`), `files` and `files-firefox`, `store`, `home-firefox` and
 `folder-chromium` (`scripts/check-files.sh`), `terminal-firefox`
 (`scripts/check-terminal.sh`), `static-firefox` (`scripts/check-static.sh`), `gdb` and
 `gdb-firefox` (`scripts/check-gdb.sh`), and `sail` (5000 random programs in lockstep).
@@ -251,7 +260,7 @@ are not compared: change both.
 | `0x1002_0000` | JavaScript port, PLIC source 11, if the host has one; word access only |
 | `0x1003_0000` | up to 8 virtio disks, 4 KiB each, PLIC sources 16 to 23 |
 | `0x1004_0000` | up to 8 virtio 9P devices, for directories of the host, PLIC sources 24 to 31 |
-| `0x1005_0000` | virtio console, PLIC source 12, in the page and under `web/run-js.mjs` |
+| `0x1005_0000` | virtio console, PLIC source 12, in the page and under `web/run-js.js` |
 | `0x8000_0000` | RAM, and the reset pc |
 
 `crates/core/src/fdt.rs` writes the device tree. `mtime` runs at 10 MHz, and

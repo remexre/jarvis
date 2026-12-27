@@ -139,7 +139,7 @@ pub fn ram_hash(cpu: &Cpu<Board>) -> u64 {
 
 /// Whether a console's output ends in a shell's prompt, root's or a user's, for those who
 /// type at one by themselves. Gentoo's bashrc ends it with a color, and BusyBox's shell may
-/// follow it with a question about the cursor. web/prompt.mjs has the same.
+/// follow it with a question about the cursor. web/prompt.js has the same.
 pub fn at_prompt(output: &[u8]) -> bool {
     let s = output.strip_suffix(b"\x1b[6n").unwrap_or(output);
     let Some(s) = s.strip_suffix(b" ") else { return false };

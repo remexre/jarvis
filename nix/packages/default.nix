@@ -1,7 +1,11 @@
 # How the pieces fit together. A file here is one kind of piece, and takes no
 # more of the repository than it uses, so that a change rebuilds what is below it
 # and nothing else.
-{ pkgs }:
+{
+  pkgs,
+  # The outputs of examples/env, for the checks.
+  example,
+}:
 
 let
   inherit (pkgs) lib callPackage linkFarm;
@@ -147,6 +151,7 @@ let
         js = js-stub;
         malloctest = cheri-program ../../linux/cheri/malloctest.c;
         page = cheri-program ../../linux/js/page.c;
+        pageexec = cheri-program ../../linux/js/pageexec.c;
         abitest = cheri-program ../../linux/cheri/abitest.c;
         filetest = cheri-program ../../linux/files/filetest.c;
         bench = cheri-program ../../linux/js/bench.c;
@@ -200,6 +205,8 @@ let
     };
     # Ghostty and Iosevka, for the page.
     jarvis-terminal = callPackage ./terminal.nix { inherit sources; };
+    # The library that the page is made with, for other projects.
+    jarvis-js = callPackage ./js.nix { inherit jarvis-terminal jarvis-wasm; };
     jarvis-web = callPackage ./web.nix {
       inherit jarvis-run jarvis-terminal jarvis-wasm;
       inherit (cheri) cheri-images;
@@ -230,7 +237,7 @@ let
 
   packages = linux // removeAttrs cheri [ "cheri-program" ] // jarvis // sail;
   checks = lib.filterAttrs (_: lib.isDerivation) (callPackage ./checks.nix {
-    inherit rust;
+    inherit rust example;
     inherit (linux) linux-images;
     inherit (cheri) cheri-images;
     inherit (jarvis) jarvis-run jarvis-static jarvis-terminal jarvis-wasm jarvis-jitcheck jarvis-cosim guest-programs;
