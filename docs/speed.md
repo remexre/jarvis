@@ -125,8 +125,9 @@ the guest are not on it, but the libraries and the kernel under them are.
 | `matrix` | 0.09 | 0.11 | 0.12 | 0.10 |
 
 In seconds, from `scripts/bench.sh`, a mean of two runs in Firefox, one in Node 22. "Before" is the hart that knew no
-profiles and compiled each block on its own. A page that has just loaded still has to compile what it needs,
-so the first `cc` gains the least. A C file of 60 lines, compiled five times in a row in Firefox, takes 5.2 s and then
+profiles and compiled each block on its own. The benchmark compiles something before it
+starts to count, but the second row is still the first big file, so it gains the least. What the very first `cc` takes is
+[below](#before-anything-runs). A C file of 60 lines, compiled five times in a row in Firefox, takes 5.2 s and then
 3.75 s each, where it took 5.5 and then 5.15.
 
 **What it costs.** There can be 32,000 functions; after that, all are dropped and those that still run come
@@ -156,6 +157,45 @@ little difference: that is when all of it gets compiled.
 
 `cc` without a profile is a big program that nothing is known about. The C file of 60 lines takes it 4.1 s when
 repeated, and took 4.5 s with loops and 5.15 s with blocks. With the profile it is 3.75 s.
+
+### Before anything runs
+
+The first `cc` after a page has loaded used to take three times as long as the next one: clang
+is 93 MB that have to come out of the browser's cache, get unpacked and be copied into the
+guest, and then the browser has all of its hot code to compile. Now both happen while the
+guest waits for someone to type. In seconds, on a page where nothing else ran before, the mean
+of three runs in Firefox 162 and one in Chromium 159:
+
+| | Firefox, before | Firefox, now | the next one | Chromium, before | Chromium, now | the next one |
+|---|---|---|---|---|---|---|
+| `cc -O2` of a hello.c, and running it | 3.1 | 1.2 | 0.9 | 4.3 | 1.0 | 0.6 |
+| `cc -O2` of 130 lines of C | 7.4 | 4.2 | 3.9 | | | |
+
+- **Only what has been used.** It takes 30 MB of downloads, half a gigabyte of memory and 12 s
+  of processor time, which is a lot for someone who never compiles anything. So the page asks the browser's cache for
+  the pieces of the disks, and never the network. Whoever has not run a program
+  in this browser, or since its cache was emptied, does without, and their first `cc` is as slow as before.
+- **Compiling.** `profile` also says where its pages are on the disks. When the guest has
+  had nothing to do for a second, the page reads some of them and compiles the functions there
+  that have hot code, 16 at a time, which takes about 10 ms, and then rests for twice as long
+  (`web/machine.mjs`, `crates/core/src/jit/ahead.rs`). A key that is pressed meanwhile shows after 5 to
+  14 ms, where it is 4 to 8 ms otherwise. Clang's 3,800 functions take 12 s in Firefox and 24 s in Chromium. Whenever the guest
+  does something, this waits.
+- **Reading.** If the browser has the middle of a disk, the kernel gets `ahead=NAME`, and `/init`
+  reads the program there that takes up more than half of the disk, which is clang, two
+  seconds after the shell starts and with the lowest priority. It stays in the guest's page
+  cache, which gives way to anything that needs the memory.
+- **Memory.** Firefox takes 1.1 GB in place of 0.6 GB once all of that is done. After a `cc`, it is
+  the same 1.1 GB either way.
+- **No trust in the disk.** Those functions are compiled from the disk's bytes, as the page has them, with all
+  the checks. The guest may put a program anywhere, change it, or have another version. So
+  each page that gets decoded is compared with those that functions were made from: first by the
+  profile's hash, which is easy to fake, and then by a fingerprint of 192 bits under a random key that the guest
+  does not know, NH from RFC 4418. Two different pages have the same one for one of 2<sup>96</sup> keys. And a function
+  is only entered where all of its pages are what they should be.
+
+`?ahead=none` turns this off in the page, and so does `ahead: false` in
+[`boot()`](embedding.md#bootoptions).
 
 ### What the checks cost
 

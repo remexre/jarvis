@@ -88,6 +88,7 @@ cross-origin isolated.
 | `page` | what to offer: an object of names and things |
 | `ramMiB`, `args` | 256, and more kernel arguments, such as `"quiet"` |
 | `disks` | read-only disks, if not those in `images/disks`. See `web/disk.mjs` |
+| `ahead` | `false` if programs that were used in this browser before are not to be compiled and read while the guest is idle. That takes half a gigabyte of memory if clang is one of them: [speed.md](speed.md#before-anything-runs) |
 | `mounts` | file systems: files that the browser keeps, folders that the user picks, [browser-files.md](browser-files.md), or directories of a server's computer, [host-files.md](host-files.md). None if left out |
 | `onConsole(bytes)` | console output, whether or not there is a terminal |
 | `onPageError(error, path)` | an error in a function of a file. It goes to `console.error` if left out |
@@ -97,6 +98,7 @@ cross-origin isolated.
 | `expose(path, thing)` | offers something more, in place of what was at that path. Returns a function that takes it back |
 | `expose({ name: thing })` | the same for several |
 | `withdraw(path)` | takes back a file or a whole directory |
+| `compiled` | a promise that resolves when nothing is left to compile while the guest is idle, to the number of functions |
 | `type(text)`, `resize({ cols, rows })` | types at the console, and says how large it is. `boot()` does both for the terminal |
 | `stop()` | pulls the plug. `poweroff` in the guest is the orderly way |
 | `terminate()` | the same, also if the machine no longer answers |

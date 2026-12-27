@@ -189,6 +189,25 @@ had code from two pages in these tests, and a function was only called directly 
 another one if both were on a page. They are now, wherever they are, and that is tested by the
 same programs.
 
+## Functions compiled ahead, 2026-12-27
+
+Functions can now be made from the bytes of a disk before the guest has them in RAM
+([speed.md](speed.md#before-anything-runs)). In the random programs, the disk has what RAM had at
+the start, and compiling from it happens before the program or on the way, when the
+program may have changed those pages. One more program of its own has a function that goes on on another page, which
+trades places with others.
+
+| Run | Result |
+|---|---|
+| Compiled against interpreted | 700 million steps over 350,000 programs, 1.1 million functions compiled, no difference |
+| The same, where the browser refuses to compile after a while | no difference over 20,000 programs |
+| All of `linux/profile.txt` on CHERI Linux, `--counted`, with `web/run-linux.mjs --ahead` | the same 9,689,467,583 steps and RAM as natively, with 4,276 functions compiled ahead |
+| Planted bugs in compiled code | 45 of 45 caught |
+
+Two of the new planted bugs, a function that does not look at its second page and one
+that a fence for that page does not reach, went unnoticed until there was that program. That a page with the same hash is not taken
+for another is a unit test, since no random program will have one.
+
 ## What was not checked against Sail
 
 - **The PTE capability bits.** They are not in the draft. Unit tests only.
