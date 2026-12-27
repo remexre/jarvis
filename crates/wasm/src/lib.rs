@@ -13,6 +13,7 @@ use jarvis_core::profile::Profile;
 use jarvis_core::{elf, Board, Config, Cpu};
 
 mod jit;
+mod memory;
 
 pub struct Machine {
     cpu: Cpu<Board>,
