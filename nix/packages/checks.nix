@@ -43,10 +43,12 @@ let
     inputs = [ geckodriver ];
   } ''
     ln -s ${jarvis-terminal} target/terminal
-    export FIREFOX=${lib.getExe firefox-unwrapped}
+    export FIREFOX=${lib.getExe firefox-unwrapped} FONTCONFIG_FILE=${fonts}
+    export RUST_LOG=off # it always complains that it has no telemetry to delete
     ${script}
   '';
 
+  fonts = makeFontsConf { fontDirectories = [ dejavu_fonts ]; };
   web = script: [ script ../../web ];
   files = web ../../scripts/check-files.sh;
   boot = [
@@ -129,8 +131,7 @@ in
     ln -s ${jarvis-terminal} target/terminal
     export CHROMIUM=${lib.getExe chromium}
     # Its sandbox does not fit into this one, and it crashes without fonts.
-    export CHROMIUM_FLAGS="--no-sandbox --disable-dev-shm-usage"
-    export FONTCONFIG_FILE=${makeFontsConf { fontDirectories = [ dejavu_fonts ]; }}
+    export CHROMIUM_FLAGS="--no-sandbox --disable-dev-shm-usage" FONTCONFIG_FILE=${fonts}
     bash scripts/check-files.sh folder
   '';
 
