@@ -23,7 +23,7 @@
       # `nix flake check -L`, or one: `nix build -L .#checks.x86_64-linux.js`
       checks = eachSystem (pkgs: (jarvis pkgs).checks);
 
-      # `nix run`, `nix run .#demo` and `nix run .#terminals`
+      # `nix run`, and `nix run .#demo`, `.#terminals` and `.#playground`
       apps = eachSystem (pkgs:
         let
           app = package: description: {
@@ -37,6 +37,7 @@
           default = app (jarvis pkgs).packages.jarvis-web "Serves the page, with CHERI Linux";
           demo = app (example "demo") "Serves a page that shell commands read and change";
           terminals = app (example "terminals") "Serves a page with many terminals on one machine";
+          playground = app (example "playground") "Serves a page that runs C, and shows where it faults";
         });
 
       devShells = eachSystem (pkgs: {

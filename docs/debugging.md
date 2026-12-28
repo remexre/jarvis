@@ -32,6 +32,10 @@ nix run . -- --mount ~/src        # then gdb /mnt/hello
 
 gdb finds the source by the path the compiler saw. `directory /mnt` helps if it can't.
 
+**From outside,** with a file of commands and no one at the prompt, gdb can say where a program
+faulted. [`examples/playground`](../examples/playground/run.gdb) runs what is typed on its page that
+way: `nix run .#playground`.
+
 ## Reading a capability
 
 gdb prints one as its address and, in brackets, the rest, in the same order as the kernel

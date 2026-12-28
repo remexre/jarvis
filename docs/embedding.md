@@ -168,6 +168,9 @@ await gdb.type("break main\r");
 That gets all that the program sends, escape sequences too. To know how the screen looks, pass the
 bytes on to a terminal emulator, such as `@xterm/headless`.
 
+[`examples/playground`](../examples/playground/index.html) does it for a program's output, which
+then comes as it is printed, and lets gdb say where the program faulted: `nix run .#playground`.
+
 **If `write()` returns a promise,** the next bytes come when that resolves. A program that is more
 than about 128 KiB ahead of its terminal waits, and ^C reaches it all the same.
 
@@ -496,7 +499,9 @@ sixty times a second, hand over an `object()`.
 that offers what `web/pagetest.js` does. Without `firefox`, it does that under Node.
 `scripts/check-demo.sh` types commands into `examples/demo` and looks at the page after each, and
 `web/check-terminals.js` uses `examples/terminals`: shells of their own, sizes, closing one, leaving
-one, all 48, and a machine that stops. Those are the checks `demo-firefox` and `terminals-firefox`.
+one, all 48, and a machine that stops. `web/check-playground.js` runs the samples of
+`examples/playground` and other programs that fault, end, hang, print without end or do not compile.
+Those are the checks `demo-firefox`, `terminals-firefox` and `playground-firefox`.
 
 `web/check-exec.js` does what [Running programs](#running-programs) says with three machines under
 Node, and in Firefox: failures, timeouts, 5 MiB both ways, 100 at once. It does the same for

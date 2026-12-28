@@ -147,10 +147,12 @@ in
   # Files and commands of the page.
   page = check "page" { files = web ../../scripts/check-page.sh; native = false; images = cheri-images; } "bash scripts/check-page.sh";
   page-firefox = firefox "page-firefox" (web ../../scripts/check-page.sh) "bash scripts/check-page.sh firefox";
-  # examples/demo and examples/terminals, projects of their own that are pages.
+  # examples/demo, examples/terminals and examples/playground, projects of their own that are pages.
   demo-firefox = firefoxWith null "demo-firefox" ([ ../../examples/demo/check.txt ] ++ web ../../scripts/check-demo.sh)
     "bash scripts/check-demo.sh ${site "demo"}";
   terminals-firefox = firefoxWith null "terminals-firefox" [ ../../web ] "node web/check-terminals.js ${site "terminals"} --shots $out";
+  playground-firefox = firefoxWith null "playground-firefox" [ ../../web ]
+    "node web/check-playground.js ${site "playground"} ${examples.playground.packages.${stdenv.hostPlatform.system}.site} --shots $out";
 
   # Programs that are run from outside the guest.
   exec = check "exec" { files = [ ../../web ]; native = false; images = cheri-images; } "node web/check-exec.js";

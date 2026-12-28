@@ -50,6 +50,7 @@ browser or under Node, JavaScript programs run as processes.
 | `examples/env` | another project that uses the library and the packages: an environment with tasks |
 | `examples/demo` | another: a page that shell commands read and change. `nix run .#demo` |
 | `examples/terminals` | another: a page with as many terminals as you like on one machine. `nix run .#terminals` |
+| `examples/playground` | another: a page to write C on, which shows the line where a memory bug faults. `nix run .#playground` |
 | `crates/cosim` | lockstep comparison with the Sail model |
 | `crates/jitcheck` | comparison of compiled code with the interpreter, in wasm |
 | `guest/` | bare-metal test programs |
@@ -188,6 +189,7 @@ nix build -L .#checks.x86_64-linux.js    # one of them
 nix run                           # serves the page, with CHERI Linux: .#jarvis-web
 nix run .#demo                    # or a page that shell commands read and change
 nix run .#terminals               # or one with many terminals
+nix run .#playground              # or one that runs C, and shows where it faults
 nix run .#jarvis-run -- linux --dir "$(nix build .#cheri-images --no-link --print-out-paths)"
 ```
 
@@ -221,8 +223,8 @@ A flake sees only what git tracks, so `git add` a new file first.
 The checks are `rust` (`cargo test`), `guest`, `jit` (`scripts/check-jit.mjs`), `linux`
 and `cheri` (each kernel booted natively and in wasm, by `scripts/check-linux.sh`), `js`
 and `js-firefox` (`scripts/check-js.sh`), `page` and `page-firefox`
-(`scripts/check-page.sh`), `demo-firefox` and `terminals-firefox` (`examples/demo`,
-`examples/terminals`), `exec` and `exec-firefox` (`web/check-exec.js`), `example` and
+(`scripts/check-page.sh`), `demo-firefox`, `terminals-firefox` and `playground-firefox`
+(`examples/demo`, `examples/terminals`, `examples/playground`), `exec` and `exec-firefox` (`web/check-exec.js`), `example` and
 `example-firefox` (`examples/env`), `files` and `files-firefox`, `store`, `home-firefox` and
 `folder-chromium` (`scripts/check-files.sh`), `terminal-firefox`
 (`scripts/check-terminal.sh`), `static-firefox` (`scripts/check-static.sh`), `gdb` and

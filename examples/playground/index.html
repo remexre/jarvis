@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>C playground</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; --line: oklch(38% .03 250); --strong: oklch(74% .12 250); --fault: oklch(74% .15 30); }
+  body { font: 15px/1.4 system-ui, sans-serif; margin: 0; padding: .75rem; height: 100dvh; box-sizing: border-box;
+         display: flex; flex-direction: column; gap: .75rem; color: oklch(92% .02 250); background: oklch(20% .025 250); }
+  header { display: flex; align-items: center; gap: .75rem; }
+  button, select { font: inherit; color: inherit; background: oklch(20% .025 250); border: 1px solid var(--line); border-radius: 4px; padding: .2rem .7rem; }
+  button:hover:enabled { border-color: var(--strong); }
+  :focus-visible { outline: 2px solid var(--strong); outline-offset: 1px; }
+  button:disabled { opacity: .5; }
+  main { flex: 1; min-height: 0; display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit, minmax(min(26rem, 100%), 1fr)); }
+  textarea, #result { min-width: 0; min-height: 0; border: 1px solid var(--line); border-radius: 6px; padding: .6rem; overflow: auto; }
+  textarea, pre { font: 14px/1.5 ui-monospace, monospace; tab-size: 4; }
+  textarea { color: inherit; background: none; resize: none; }
+  /* The line that --at counts to. Firefox does not scroll a "local" background here, so it is told. */
+  textarea.marked { background: linear-gradient(oklch(42% .1 30) 0 0) 0 calc(var(--at) * 1lh + .6rem - var(--top, 0px)) / 100% 1lh no-repeat; }
+  pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #status { margin: .75rem 0 0; white-space: pre-line; }
+  #status::first-line { font-weight: 600; }
+  pre:empty + #status { margin: 0; }
+  .fault { color: var(--fault); }
+</style>
+<header>
+  <select autocomplete="off" aria-label="Sample">
+    <option value="array">Past the end of an array</option>
+    <option value="length">A length that lies</option>
+    <option value="number">A number as a pointer</option>
+    <option value="freed">After free()</option>
+  </select>
+  <button disabled>Run</button>
+</header>
+<main>
+  <textarea spellcheck="false" autocomplete="off" wrap="off" aria-label="main.c"></textarea>
+  <section id="result">
+    <pre></pre>
+    <p id="status" role="status">Loading</p>
+  </section>
+</main>
+
+<script type="module">
+  import { boot, isolate } from "./jarvis/index.js";
+  import { explain } from "./explain.js";
+
+  const MOST = 100_000; // characters of output, before a program is stopped
+  const $ = (selector) => document.querySelector(selector);
+  const [sample, button, code, output, status] = ["select", "button", "textarea", "pre", "#status"].map($);
+
+  function say(text, fault = false) {
+    status.textContent = text;
+    status.classList.toggle("fault", fault);
+  }
+  /** Marks a line of the program, and scrolls there, or marks none. */
+  function mark(line) {
+    code.classList.toggle("marked", Boolean(line));
+    code.style.setProperty("--at", line - 1);
+    if (line) code.scrollTop = (line - 6) * parseFloat(getComputedStyle(code).lineHeight);
+  }
+
+  code.onscroll = () => code.style.setProperty("--top", `${code.scrollTop}px`);
+
+  const texts = {}; // the samples, as they are now
+  async function show() {
+    const name = sample.value;
+    texts[name] ??= await (await fetch(`samples/${name}.c`)).text();
+    if (name !== sample.value) return; // somebody was faster
+    code.value = texts[name];
+    mark();
+  }
+  sample.onchange = show;
+  code.oninput = () => {
+    texts[sample.value] = code.value;
+    mark();
+  };
+
+  /** Compiles and runs what is in the editor, until `stop` fires. */
+  async function run(stop) {
+    const print = (text) => {
+      output.append(text.replaceAll("\r", ""));
+      if (output.textContent.length > MOST) stop.abort(new Error("Stopped, because it prints too much"));
+    };
+    output.replaceChildren();
+    mark();
+    say("Compiling");
+    await machine.writeFile("main.c", code.value);
+    const cc = await machine.exec("cc -g -Wall -o main main.c", { signal: stop.signal });
+    print(cc.stderr);
+    if (cc.code !== 0) {
+      mark(/^main\.c:(\d+):.*error:/m.exec(cc.stderr)?.[1]);
+      return say("It does not compile", true);
+    }
+
+    // In a terminal, so that what it prints comes at once, and is not lost in a buffer if it faults.
+    say("Running");
+    const decoder = new TextDecoder();
+    const write = (bytes) => print(decoder.decode(bytes, { stream: true }));
+    const gdb = await machine.openTerminal({ write }, { command: "exec gdb -q -batch -x run.gdb main", env: { TERM: "dumb" } });
+    const kill = () => gdb.kill("SIGKILL"); // and the program goes with it
+    if (stop.signal.aborted) kill();
+    stop.signal.onabort = kill;
+    const { code: exit, signal } = await gdb.exited;
+    stop.signal.throwIfAborted();
+    if (signal) return say(signal, true); // gdb's own end, such as when there is no more memory
+    const fault = explain(new TextDecoder().decode(await machine.readFile("/home/user/run.log")));
+    if (!fault) return say(`Exit status ${exit}`);
+    mark(fault.line);
+    say(fault.text, true);
+  }
+
+  let machine, running;
+  button.onclick = async () => {
+    if (running) return running.abort(new Error("Stopped"));
+    running = new AbortController();
+    button.textContent = "Stop";
+    code.readOnly = sample.disabled = true;
+    try {
+      await run(running);
+    } catch (e) {
+      say(e.message, true); // such as "Stopped"
+    }
+    running = undefined;
+    button.textContent = "Run";
+    code.readOnly = sample.disabled = false;
+  };
+
+  try {
+    await isolate(); // does nothing if the server sends the two headers
+    await show();
+    // C has no use for JavaScript processes, which could do all that this page can.
+    machine = await boot({ jsProcesses: false });
+    await machine.writeFile("run.gdb", await (await fetch("run.gdb")).text());
+    say("");
+    button.disabled = false;
+  } catch (e) {
+    say(e.message, true);
+  }
+</script>
