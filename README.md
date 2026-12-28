@@ -209,6 +209,7 @@ A flake sees only what git tracks, so `git add` a new file first.
 | `guest-llvm` | the same as `guest.llvm`: clang and lld for the guest. **Slow, like `cheri-llvm`** | `pkgs/llvm/`, `linux/cheri/llvm.patch` |
 | `guest-llvm-prof`, `guest-llvm-order` | what `llvm.{prof,order}.xz` there are copies of ([docs/speed.md](docs/speed.md#clang-with-a-profile)). The first compiles it once more. Not in `all` | `pkgs/llvm/pgo*`, `cheri-images` |
 | `linux-firmware`, `linux-kernel`, `linux-sysroot`, `linux-busybox`, `linux-rootfs`, `linux-images` | the same for the stock kernel, with nixpkgs' clang | |
+| `gen-init-cpio` | the kernel's program that makes an initramfs, for both | |
 | `jarvis-run`, `jarvis-wasm`, `jarvis-cosim`, `jarvis-jitcheck` | the native runner, the wasm module, the comparison with Sail, that of compiled code | `crates/core` and their own crate; `crates/9p` for the first, `crates/cosim` and `crates/wasm` for the last |
 | `jarvis-terminal` | Ghostty and Iosevka, for the page | pinned sources and `scripts/{build-terminal.sh,split-font.py}` |
 | `jarvis-js` | the library for other projects, with types, the wasm and the terminal ([docs/embedding.md](docs/embedding.md)) | `web/jarvis/`, `jarvis-wasm`, `jarvis-terminal` |

@@ -51,9 +51,15 @@ let
       sysroot = linux-sysroot;
       llvm = llvm-tools;
     };
+    # For both kernels, and by itself, so that a change to an initramfs takes no kernel's source.
+    gen-init-cpio = pkgs.runCommandCC "gen-init-cpio" { } ''
+      tar -xf ${sources.linux} --strip-components=2 --wildcards '*/usr/gen_init_cpio.c'
+      mkdir -p $out/bin
+      cc -O2 -o $out/bin/gen_init_cpio gen_init_cpio.c
+    '';
     linux-rootfs = callPackage ./rootfs.nix {
       name = "linux-rootfs";
-      kernel-source = sources.linux;
+      inherit gen-init-cpio;
       files = lib.fileset.toSource {
         root = ../..;
         fileset = lib.fileset.unions [ ../../linux/init ../../linux/rootfs.list ];
@@ -124,7 +130,7 @@ let
     js-stub = cheri-program ../../linux/js/js.c;
     cheri-rootfs = callPackage ./rootfs.nix {
       name = "cheri-rootfs";
-      kernel-source = sources.cheri-linux;
+      inherit (linux) gen-init-cpio;
       files = lib.fileset.toSource {
         root = ../..;
         fileset = lib.fileset.unions [
