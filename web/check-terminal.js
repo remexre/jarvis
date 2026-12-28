@@ -117,8 +117,13 @@ try {
   await see("a program that waits for that", (all) => all.at(-1) === "ready");
   await b.js("document.body.style.width = '600px'; document.body.style.height = '400px'");
   await wait("the terminal gets smaller", async () => [await size()], ([now]) => now !== large);
-  await new Promise((r) => setTimeout(r, 500));
-  const small = await size();
+  // In two steps, if the browser is slow.
+  let small;
+  for (let same = 0; same < 10; await new Promise((r) => setTimeout(r, 50))) {
+    const now = await size();
+    same = now === small ? same + 1 : 0;
+    small = now;
+  }
   await see("programs hear of a new one", (all) => all.at(-2) === small);
   await run("vi /init");
   await see("vi takes the whole of it", (all) => `${all.length}` === small.split(" ")[0] && /^"\/init" (\[readonly\] )?\d+L/.test(all.at(-1)));

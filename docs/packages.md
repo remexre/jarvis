@@ -95,8 +95,6 @@ Files for one run only are better off with [`writeFile()`](embedding.md#running-
 | `guest.gdb`, `cheri-kernel` | some minutes |
 | all others | seconds to two minutes each |
 
-[jarvis.cachix.org](../README.md#nix-packages) has all of them, as long as
-[CI](../README.md#ci) has built the same version. A project that takes jarvis as an input has to
-name the cache itself: Nix reads `nixConfig` only from the flake that it is called with. And it has
-to leave jarvis's own nixpkgs alone, with `inputs.nixpkgs.follows = "jarvis/nixpkgs"` and not the
-other way round, or everything is built again.
+Nix builds each of them once, and a project that takes jarvis as an input uses the same ones. For
+that, it has to leave jarvis's own nixpkgs alone, with `inputs.nixpkgs.follows = "jarvis/nixpkgs"`
+and not the other way round, or everything is built again.

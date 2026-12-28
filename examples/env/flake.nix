@@ -2,13 +2,8 @@
 # over for each. Copy this directory to begin another. docs/embedding.md explains what it uses.
 {
   inputs.jarvis.url = "github:remexre/jarvis";
-  # The one that jarvis's packages were built with, so that the cache has them.
+  # The one that jarvis is built with, so that nothing is built twice.
   inputs.nixpkgs.follows = "jarvis/nixpkgs";
-
-  nixConfig = {
-    extra-substituters = [ "https://jarvis.cachix.org" ];
-    extra-trusted-public-keys = [ "jarvis.cachix.org-1:PLwkGp2uGiEmEmYluKYonOpFuF0AFlSbyybcf28TEUo=" ];
-  };
 
   outputs = { self, nixpkgs, jarvis }:
     let

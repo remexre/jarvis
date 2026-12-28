@@ -25,17 +25,27 @@ see() {
   echo "never saw $1 in:"; t capture-pane -p | grep .
   return 1
 }
-# Waits until a command says something, and checks that it does.
-soon() {
-  local want=$1 name=$2 i got
-  shift 2
-  for ((i = 0; i < 100; i++)); do
-    got=$("$@" 2>&1); [ "$got" != "$want" ] || break
+# Waits until a command says something. `soon` checks that it does.
+until_says() {
+  local want=$1 i
+  shift
+  for ((i = 0; i < 300; i++)); do
+    got=$("$@" 2>&1); [ "$got" != "$want" ] || return 0
     sleep .1
   done
+  return 1
+}
+soon() {
+  local want=$1 name=$2 got
+  shift 2
+  until_says "$want" "$@"
   ok "$got" "$want" "$name"
 }
 saw() { see "$1"; ok $? 0 "$2"; }
+# Waits until a tmux, `t` or `inner`, is gone, so that the next one does not talk to it.
+server() { ps -o args | grep "^tmux -L $1 "; }
+gone() { until_says "" server "$1"; }
+quit() { "$@" kill-server 2>/dev/null; gone check; }
 
 check_vim() {
   # As a person would, with syntax colors and the usual defaults.
@@ -49,8 +59,7 @@ check_vim() {
   # (redrawtime) and shows them.
   keys ':help undo-tree' Enter; saw '^4\. Undo branches .*undo-tree' "vim: help"
   keys ':q' Enter ':terminal ++rows=5' Enter; see '[#$] *$' && keys 'echo $((6 * 7))' Enter; saw '^42' "vim: a terminal in it"
-  keys C-d; sleep .5; keys ':q!' Enter ':qa!' Enter
-  sleep .5; t kill-server 2>/dev/null
+  quit t
 
   # Both of its regular expression engines, on the same text, against grep.
   seq 1 500 | sed -E 's/(.)$/\1 foo\1bar/; 7~11s/$/ (x(y)z)/' >text
@@ -77,7 +86,7 @@ V
   t new-session -d -x 80 -y 24 vim -u DEFAULTS lost
   see '^~' && keys i 'do not lose this' Escape ':preserve' Enter; see 'preserved'
   pkill -9 vim 2>/dev/null || kill -9 "$(pidof vim)"
-  sleep .5; t kill-server 2>/dev/null
+  quit t
   vim -es -u NONE -r lost -c 'w! found' -c 'qa!' >/dev/null 2>&1
   ok "$(cat found)" "do not lose this" "vim: recovers what was not saved"
   rm -f .lost.sw?
@@ -109,20 +118,25 @@ check_tmux() {
   soon $'50x29\n49x14\n49x14' "tmux: and again" inner list-panes -F '#{pane_width}x#{pane_height}'
   t resize-window -x 80 -y 24
   soon 80x23 "tmux: follows the size of the terminal" inner display -p '#{window_width}x#{window_height}'
-  keys 'stty size' Enter; saw "$(inner display -p '#{pane_height} #{pane_width}')" "tmux: and tells the program in it"
+  # A quarter of a second later, if that was not the first change.
+  local size; size=$(inner display -p '#{pane_height} #{pane_width}')
+  soon "$size" "tmux: and tells the terminal of the program in it" stty -F "$(inner display -p '#{pane_tty}')" size
+  keys 'stty size' Enter; saw "$size" "tmux: which then knows"
   keys C-b z; soon 80 "tmux: zoom" inner display -p '#{pane_width}'
   keys C-b d; soon 'work 0' "tmux: detaches" inner ls -F '#{session_name} #{session_attached}'
-  sleep .5
+  gone check
   t new-session -d -x 80 -y 24 tmux -L inner attach
   saw 'stty size' "tmux: attaches again"
-  keys ' seq 1 500' Enter; see '^500'; keys C-b '['; sleep .3; keys PPage PPage; saw '\[[0-9]+/[0-9]+\]' "tmux: scrolls back"
-  keys q; sleep .2
+  keys ' seq 1 500' Enter; see '^500'; keys C-b '['; see '\[0/'; keys PPage PPage; saw '\[[0-9]+/[0-9]+\]' "tmux: scrolls back"
+  keys q; until_says 0 inner display -p '#{pane_in_mode}'
   inner set-buffer 'echo past""ed'; keys C-b ']' Enter; saw '^pasted' "tmux: pastes"
   inner new-window -n wide 'printf "\303\251 \342\224\202 \346\274\242\n"; sleep 100'
   saw 'é │ 漢' "tmux: characters beyond ASCII"
-  ok "$(inner list-windows -F '#W' | paste -sd' ') $(inner run-shell 'echo #{session_windows}')" "bash wide 2" "tmux: windows and formats"
+  # While one looked back, its name was `[tmux]`. It changes twice a second at most.
+  soon $'bash\nwide' "tmux: windows and their names" inner list-windows -F '#W'
+  ok "$(inner run-shell 'echo #{session_windows}')" 2 "tmux: formats"
   ok "$(printf 'display -p hi\n' | inner -C attach | grep -c '^hi')" 1 "tmux: control mode"
-  inner kill-server; sleep .3; t kill-server 2>/dev/null
+  inner kill-server; quit t
 }
 
 check_git() {

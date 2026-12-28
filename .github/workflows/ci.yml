@@ -1,5 +1,5 @@
-# Builds and tests everything, and keeps it in the binary cache that flake.nix names: README.md,
-# "CI". Pushing to that takes the secret CACHIX_AUTH_TOKEN. Pull requests from forks do not get
+# Builds and tests everything, and keeps it in a binary cache, which is only for this: README.md,
+# "CI". Pushing there takes the secret CACHIX_AUTH_TOKEN. Pull requests from forks do not get
 # it, and only read from the cache.
 name: CI
 on:

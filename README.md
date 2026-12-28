@@ -194,10 +194,6 @@ before `--`. To keep files, `nix run . -- --mount ~/jarvis-home`, and they are o
 
 A flake sees only what git tracks, so `git add` a new file first.
 
-Nix asks whether to trust `jarvis.cachix.org`, where [CI](#ci) puts what it has built. If you
-say yes, nothing that is there is built again. That takes a trusted user: where Nix ignores the
-setting instead, add the two lines of `nixConfig` in `flake.nix` to the system's configuration.
-
 | Package | What | Built from |
 |---|---|---|
 | `cheri-llvm` | clang, lld and binutils with RVY. **Slow: over an hour on 4 cores** | `linux/cheri/llvm.patch` |
@@ -233,8 +229,10 @@ again until something that it uses changes. Its transcript is `log` in the resul
 ### CI
 
 `.github/workflows/ci.yml` builds and checks every commit on `main`, and pushes the results to
-the cache, for which the repository has a secret, `CACHIX_AUTH_TOKEN`. Without it, or in a pull
-request from a fork, it only reads from the cache.
+a cache, `jarvis.cachix.org`, for which the repository has a secret, `CACHIX_AUTH_TOKEN`. Without
+it, or in a pull request from a fork, it only reads from there. The cache is only for CI, so that it
+does not build two compilers for every commit: `.github/nix/action.yml` names it, and the flake
+does not.
 
 - `cheri-llvm` and `guest-llvm`, which take hours on GitHub's machines, have jobs of their own,
   which end at once if the cache has them. They are pinned there, since what is used least

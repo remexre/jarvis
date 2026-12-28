@@ -53,7 +53,7 @@ export function offer(machine) {
     }),
     news,
     log: value({ get: () => log.splice(0).join("\n") }),
-    gone: value({ get: ({ signal }) => wait(1e9, signal) }),
+    gone: value({ get: ({ signal }) => (log.push("gone: read"), wait(1e9, signal)) }),
     buffer: object(({ transfer }) => transfer(Uint8Array.of(1, 2, 3).buffer)),
     port: object(({ signal, transfer }) => {
       const { port1, port2 } = new MessageChannel();
@@ -88,7 +88,7 @@ export function offer(machine) {
         await stdout.write("out\n");
         await stderr.write("err\n");
       }),
-      forever: command(({ signal }) => wait(1e9, signal).catch(() => void log.push("forever: aborted"))),
+      forever: command(({ signal }) => (log.push("forever: runs"), wait(1e9, signal).catch(() => void log.push("forever: aborted")))),
       yes: command(async ({ stdout, signal }) => {
         signal.addEventListener("abort", () => log.push("yes: aborted"));
         for (;;) await stdout.write("y\n");

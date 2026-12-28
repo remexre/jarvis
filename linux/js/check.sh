@@ -28,7 +28,7 @@ ok "$(js -e 'sys.exec("js", ["js", "-e", "console.log(sys.getpid() === Number(sy
 ok "$(echo a b c | js -e 'sys.writeAll(1, sys.readAll(0))' | wc.js | wc -c)" 30 "pipelines"
 ok "$(js -e 'console.log(sys.argv.length)' 'x y' z)" 3 "js -e with arguments"
 js -e 'sys.kill(sys.getpid(), "SIGSTOP"); sys.exit(6)' & pid=$!
-usleep 400000; ok "$(sed -n 's/^State:.\(.\).*/\1/p' /proc/$pid/status)" T "SIGSTOP stops it"
+i=0; until s=$(sed -n 's/^State:.\(.\).*/\1/p' /proc/$pid/status); [ "$s" = T ] || [ $i = 200 ]; do usleep 50000; i=$((i + 1)); done; ok "$s" T "SIGSTOP stops it"
 kill -CONT $pid; wait $pid; ok $? 6 "and SIGCONT continues"
 
 # The same work, done both ways.

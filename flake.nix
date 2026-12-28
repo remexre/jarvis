@@ -3,12 +3,6 @@
 
   inputs.nixpkgs.url = "https://channels.nixos.org/nixos-26.11/nixexprs.tar.xz";
 
-  # What CI has built. Nix asks whether to trust it.
-  nixConfig = {
-    extra-substituters = [ "https://jarvis.cachix.org" ];
-    extra-trusted-public-keys = [ "jarvis.cachix.org-1:PLwkGp2uGiEmEmYluKYonOpFuF0AFlSbyybcf28TEUo=" ];
-  };
-
   outputs =
     { self, nixpkgs }:
     let

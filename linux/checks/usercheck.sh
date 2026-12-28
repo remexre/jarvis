@@ -59,18 +59,29 @@ see() {
   echo "never saw $1 in:"; t capture-pane -p | grep .
   return 1
 }
+# The same for the last line, for questions that have been there before. What is typed ahead of
+# such a question is thrown away.
+asks() {
+  local i
+  for ((i = 0; i < 200; i++)); do
+    if t capture-pane -p | grep . | tail -n 1 | grep -qE -- "$1"; then return; fi
+    sleep .1
+  done
+  echo "was not asked $1 in:"; t capture-pane -p | grep .
+  return 1
+}
 if command -v tmux >/dev/null; then
   keys() { t send-keys "$@" Enter; }
   t new-session -d -x 80 -y 24 bash --norc
-  see 'bash.*\$' && keys 'su - bob'; see 'assword:' && keys wrong; see 'Authentication failure'; ok $? 0 "su, with a wrong password"
-  keys 'su - bob'; see 'assword:' && keys sesame; see 'bob@jarvis ~ \$'; ok $? 0 "with the right one"
-  keys passwd; see 'Old password:' && keys sesame; see 'New password:' && keys 'open 7 Doors'; see 'Re-enter' && keys 'open 7 Doors'
+  see 'bash.*\$' && keys 'su - bob'; asks '^Password:' && keys wrong; see 'Authentication failure'; ok $? 0 "su, with a wrong password"
+  keys 'su - bob'; asks '^Password:' && keys sesame; see 'bob@jarvis ~ \$'; ok $? 0 "with the right one"
+  keys passwd; asks 'Old password:' && keys sesame; asks 'New password:' && keys 'open 7 Doors'; asks 'Re-enter' && keys 'open 7 Doors'
   see 'password changed'; ok $? 0 "passwd, by bob"
-  keys 'clear; chsh -s /bin/sh'; sleep .5; keys 'clear; grep ^bob /etc/passwd'
+  keys 'clear; chsh -s /bin/sh; clear; grep ^bob /etc/passwd'
   see ':/bin/sh'; ok $? 0 "chsh"
   keys 'clear; doas id'; see 'Operation not permitted'; ok $? 0 "bob has no doas"
   doas sh -c 'echo "permit persist bob" >>/etc/doas.conf'
-  keys 'clear; doas id -u'; see 'doas .bob@jarvis. password:' && keys 'open 7 Doors'; see '^0$'; ok $? 0 "until doas.conf says so"
+  keys 'clear; doas id -u'; asks 'doas .bob@jarvis. password:' && keys 'open 7 Doors'; see '^0$'; ok $? 0 "until doas.conf says so"
   keys 'clear; doas id -un'; see '^root'; ok $? 0 "and then it asks once"
   doas sed -i '$d' /etc/doas.conf
   t kill-server

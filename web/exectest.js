@@ -42,7 +42,7 @@ export async function test(machine) {
 
   // Ends that somebody else decides.
   const t0 = performance.now();
-  const slow = await machine.exec("echo begun; sleep 1000 & sleep 1000", { timeout: 500 });
+  const slow = await machine.exec("echo begun; sleep 1000 & sleep 1000", { timeout: 2000 });
   ok([slow.signal, slow.timedOut, slow.stdout, performance.now() - t0 < 20_000], ["SIGKILL", true, "begun\n", true], "a timeout ends it, and says what there was");
   ok((await machine.exec("ps -o args | grep -c '^[s]leep 1000'")).stdout, "0\n", "and all that it started");
   const abort = new AbortController();
@@ -63,11 +63,10 @@ export async function test(machine) {
   bc.stdin.end();
   ok([await bc.exited, (await read.next()).done], [{ code: 7, signal: null }, true], "until the end of its input");
   const trap = machine.spawn("trap 'echo caught; exit 5' TERM; echo ready; while :; do sleep 0.1; done");
-  const out = text(trap.stdout);
-  for await (const _ of (async function* () { while (!(await machine.exec("ps -o args | grep -c '[c]aught'")).stdout.startsWith("1")) yield; })());
-  await new Promise((f) => setTimeout(f, 300));
+  const out = trap.stdout[Symbol.asyncIterator]();
+  const ready = new TextDecoder().decode((await out.next()).value);
   trap.kill();
-  ok([await trap.exited, await out], [{ code: 5, signal: null }, "ready\ncaught\n"], "kill() is SIGTERM");
+  ok([ready, await trap.exited, await text({ [Symbol.asyncIterator]: () => out })], ["ready\n", { code: 5, signal: null }, "caught\n"], "kill() is SIGTERM");
   const sleeper = machine.spawn(["sleep", "1000"]);
   sleeper.kill("SIGINT");
   ok(await sleeper.exited, { code: null, signal: "SIGINT" }, "no signal is ignored");

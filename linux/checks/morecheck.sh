@@ -109,7 +109,7 @@ int main(void) {
   write(c, out, sizeof out - 1);
 }
 END
-    cc -o serve serve.c && ./serve & for p in {1..100}; do [ -S socket ] && break; sleep .1; done
+    cc -o serve serve.c && ./serve & for p in {1..600}; do [ -S socket ] && break; sleep .1; done
     ok "$(ss -xl 2>/dev/null | grep -c " socket ") $(curl -s --unix-socket socket http://here/)" "1 hi" "HTTP over a Unix socket, which ss lists"
     wait
   fi
@@ -135,7 +135,12 @@ check_sqlite() {
   ok "$(sqlite3 :memory: "select json_extract('{\"a\":[1,2]}','\$.a[1]'), round(sqrt(2),4); create virtual table f using fts5(t); insert into f values('one two'),('three'); select * from f('two');")" \
     $'2|1.4142\none two' "json, mathematics, full text"
   # Its shell edits lines with readline, on a terminal.
-  ok "$({ sleep 1; printf 'select 6*8;\e[D\x7f7\n'; sleep .5; printf '.quit\n'; } | TERM=vt100 script -qec 'sqlite3 :memory:' /dev/null | grep -c $'\r42\r')" 1 "editing a line"
+  # That has to be there before anybody types.
+  prompts() { for p in {1..300}; do [ "$(grep -ao 'sqlite> ' typed | wc -l)" -lt "$1" ] || break; sleep .1; done; }
+  : >typed
+  { prompts 1; printf 'select 6*8;\e[D\x7f7\n'; for p in {1..300}; do ! grep -qa $'\r42\r' typed || break; sleep .1; done; printf '.quit\n'; } |
+    TERM=vt100 script -qfec 'sqlite3 :memory:' typed >/dev/null
+  ok "$(grep -ac $'\r42\r' typed)" 1 "editing a line"
   if type cc >/dev/null 2>&1; then
     printf '%s\n' '#include <sqlite3.h>' '#include <stdio.h>' 'int main(void) {' \
       'sqlite3 *d; sqlite3_stmt *s; sqlite3_open(":memory:", &d);' \

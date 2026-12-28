@@ -9,7 +9,8 @@ runs:
     - uses: cachix/install-nix-action@v31
       with:
         extra_nix_config: |
-          accept-flake-config = true
+          extra-substituters = https://jarvis.cachix.org
+          extra-trusted-public-keys = jarvis.cachix.org-1:PLwkGp2uGiEmEmYluKYonOpFuF0AFlSbyybcf28TEUo=
           max-jobs = 2
     - uses: cachix/cachix-action@v17
       with:
