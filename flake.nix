@@ -11,8 +11,9 @@
       jarvis = pkgs: import ./nix/packages { inherit pkgs examples; };
       # As flakes that have this one as an input.
       examples = nixpkgs.lib.mapAttrs (name: _:
-        (import ./examples/${name}/flake.nix).outputs { self = examples.${name}; jarvis = self; inherit nixpkgs; }
-      ) (builtins.readDir ./examples);
+        let flake = import ./examples/${name}/flake.nix; in
+        flake.outputs { self = examples.${name}; jarvis = self; inherit nixpkgs; } // { inherit (flake) description; }
+      ) (nixpkgs.lib.filterAttrs (_: type: type == "directory") (builtins.readDir ./examples));
     in
     {
       # Each piece by name, and `all`, which links to the others.
@@ -23,7 +24,8 @@
       # `nix flake check -L`, or one: `nix build -L .#checks.x86_64-linux.js`
       checks = eachSystem (pkgs: (jarvis pkgs).checks);
 
-      # `nix run`, and `nix run .#demo`, `.#terminals` and `.#playground`
+      # `nix run`, and `nix run .#demo`, `.#terminals` and `.#playground`, or `.#all` for all of
+      # them on one server. That is not `nix build .#all`, which is every package.
       apps = eachSystem (pkgs:
         let
           app = package: description: {
@@ -31,13 +33,14 @@
             program = nixpkgs.lib.getExe package;
             meta = { inherit description; };
           };
-          example = name: examples.${name}.packages.${pkgs.stdenv.hostPlatform.system}.default;
+          example = name: app examples.${name}.packages.${pkgs.stdenv.hostPlatform.system}.default examples.${name}.description;
         in
         {
           default = app (jarvis pkgs).packages.jarvis-web "Serves the page, with CHERI Linux";
-          demo = app (example "demo") "Serves a page that shell commands read and change";
-          terminals = app (example "terminals") "Serves a page with many terminals on one machine";
-          playground = app (example "playground") "Serves a page that runs C, and shows where it faults";
+          all = app (jarvis pkgs).packages.jarvis-all "Serves that page and those of all examples";
+          demo = example "demo";
+          terminals = example "terminals";
+          playground = example "playground";
         });
 
       devShells = eachSystem (pkgs: {

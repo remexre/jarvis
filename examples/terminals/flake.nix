@@ -1,6 +1,8 @@
 # As many terminals as you like on one machine: `nix run .#terminals` in jarvis's own directory,
 # or `nix run` in a copy of this one. docs/embedding.md, "More terminals", is about how.
 {
+  description = "As many terminals as you like, all on one machine.";
+
   inputs.jarvis.url = "github:remexre/jarvis";
   # The one that jarvis is built with, so that nothing is built twice.
   inputs.nixpkgs.follows = "jarvis/nixpkgs";

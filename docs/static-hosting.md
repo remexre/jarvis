@@ -50,6 +50,59 @@ from the server, it removes itself, so that it does not stay with whatever you s
 | A browser without service workers | Needs the headers. Firefox has had them in private windows since version 139 |
 | Opened as a file | Never works: browsers load no modules from files |
 
+## All pages on one server
+
+`nix run .#all` serves jarvis's own page and those of all [examples](../examples), with a page in
+front that links to them, on port 8000 and to this computer only. It is all static files, so nobody
+who comes there gets at anything of the server's. For others, put something in front that does
+`https`, which browsers insist on. With nginx, this is enough:
+
+```nginx
+server {
+  listen 443 ssl;
+  http2 on;
+  server_name jarvis.example.com;
+  ssl_certificate /path/to/fullchain.pem;
+  ssl_certificate_key /path/to/key.pem;
+
+  location / {
+    proxy_pass http://127.0.0.1:8000;
+  }
+}
+```
+
+On NixOS, it is
+
+```nix
+services.nginx.virtualHosts."jarvis.example.com" = {
+  enableACME = true;
+  forceSSL = true;
+  locations."/".proxyPass = "http://127.0.0.1:8000";
+};
+```
+
+- **Do not add the two headers there again.** They come through as they are, and a browser that gets
+  one of them twice ignores it. `Cache-Control` comes through too.
+- **No limit of nginx's is in the way.** The largest file is 2.2 MB, and nobody sends any.
+- **If nginx is on another computer,** the pages have to be served to that one:
+  `nix run .#all -- --interfaces 192.0.2.7`, with this computer's address on the network between
+  them, or `0.0.0.0` for all networks. On NixOS, the firewall has to let port 8000 through as well.
+  What is behind `--` goes to miniserve: `--port 8001` is another port, and `--route-prefix` puts
+  everything below a path.
+
+**What the pages share.** All files are in one directory, so a browser that has been to one page has
+nearly all of the next. Each page boots a machine of its own, and several can be open at once. Only
+the terminal's page keeps files, so `/home` there is in none of the others.
+
+**A new example** in `examples/` is there by itself, with its flake's `description` as its line and
+its page's `<title>` as its name. The build fails if it has no description, or a file with the
+same name as one of another page and something else in it. `images` and `jarvis` are such names,
+so an example with images of its own calls them something else, as `examples/env` does. And the check
+fails until `web/check-all.js` knows how to try the page.
+
+`nix build .#all` is something else: every package. The directory with the pages is
+`nix build .#jarvis-all.site`, for a server that sends the headers itself.
+
 ## In a page of your own
 
 `boot()` ([embedding.md](embedding.md)) never installs a service worker and never loads your
@@ -142,4 +195,11 @@ The other tests of the page can use the directory too: with `SITE=target/static`
 and `check-files.sh home` pass on it, without the headers and in a subdirectory. By hand,
 once: Python's `http.server`, nginx 1.30 as it comes, and darkhttpd.
 
-Not checked: any real host, `https`, a slow or broken connection, and Safari.
+`web/check-all.js` opens every page of `nix run .#all` in Firefox 162, through nginx 1.30 with
+`https`, HTTP/2 and another hostname than `localhost`, with the server block above. It uses each,
+and leaves it open while it goes to the next. A second tab with the terminal says that the first has
+`/home`, and the files are there again on the next visit. Nothing was missing, and no file was
+downloaded twice. The check is `all-firefox`. By hand, once: all pages 360 pixels wide.
+
+Not checked: any real host, a certificate that somebody vouches for, a slow or broken connection,
+a phone, and Safari.

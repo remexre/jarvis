@@ -5,7 +5,7 @@ runCommand "jarvis-static" {
   nativeBuildInputs = [ nodejs-slim ];
   src = lib.fileset.toSource {
     root = ../..;
-    fileset = lib.fileset.unions [ ../../scripts/build-static.mjs ../../web ];
+    fileset = lib.fileset.unions [ ../../scripts/build-static.mjs ../../scripts/pack.mjs ../../web ];
   };
 } ''
   node $src/scripts/build-static.mjs $out --dir ${cheri-images} --terminal ${jarvis-terminal} \

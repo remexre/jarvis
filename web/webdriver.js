@@ -43,8 +43,9 @@ export class Browser {
    * @param {object} [o.prefs] for Firefox
    * @param {string[]} [o.args] for Chromium
    * @param {boolean} [o.headless]
+   * @param {boolean} [o.anyCertificate] also those that nobody vouches for
    */
-  static async launch({ dir, terminal = "target/terminal", mounts = [], prefs = {}, args = [], headless = true }) {
+  static async launch({ dir, terminal = "target/terminal", mounts = [], prefs = {}, args = [], headless = true, anyCertificate = false }) {
     const b = new Browser();
     const { CHROMIUM, CHROMIUM_FLAGS, FIREFOX, SITE } = process.env;
     const here = (f) => new URL(f, import.meta.url).pathname;
@@ -65,7 +66,7 @@ export class Browser {
     const wanted = CHROMIUM
       ? { "goog:chromeOptions": { binary: CHROMIUM, args: [...(headless ? ["--headless=new"] : []), "--window-size=1100,860", "--no-first-run", ...(process.getuid() === 0 ? ["--no-sandbox"] : []), ...(CHROMIUM_FLAGS?.split(" ") ?? []), ...args] } }
       : { browserName: "firefox", "moz:firefoxOptions": { args: [...(headless ? ["-headless"] : []), "--width=1100", "--height=760"], prefs, ...(FIREFOX && { binary: FIREFOX }) } };
-    const s = await b.#wd("POST", "/session", { capabilities: { alwaysMatch: wanted } });
+    const s = await b.#wd("POST", "/session", { capabilities: { alwaysMatch: { ...wanted, acceptInsecureCerts: anyCertificate } } });
     b.#session = `/session/${s.sessionId}`;
     b.name = `${s.capabilities.browserName} ${s.capabilities.browserVersion}`;
     return b;

@@ -3,7 +3,7 @@ import { loadImages } from "jarvis";
 import { Env } from "./env.js";
 import { players, sorting } from "./tasks.js";
 
-const images = await loadImages(new URL("images/", import.meta.url));
+const images = await loadImages(new URL("env-images/", import.meta.url));
 const wrong = await Promise.all(
   players.map(async ({ name, steps, reward }) => {
     const env = new Env(images, sorting);

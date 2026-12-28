@@ -1,6 +1,8 @@
 # A page that shell commands read and change: `nix run .#demo` in jarvis's own directory, or
 # `nix run` in a copy of this one. docs/embedding.md explains what the page uses.
 {
+  description = "Shell commands read and change the page around them, down to its colors.";
+
   inputs.jarvis.url = "github:remexre/jarvis";
   # The one that jarvis is built with, so that nothing is built twice.
   inputs.nixpkgs.follows = "jarvis/nixpkgs";

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>jarvis</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; --line: oklch(38% .03 250); --strong: oklch(74% .12 250); --fault: oklch(74% .15 30); }
+  body { font: 16px/1.5 system-ui, sans-serif; margin: 0 auto; padding: 2rem 1.25rem; max-width: 38rem;
+         color: oklch(92% .02 250); background: oklch(20% .025 250); }
+  h1 { font-size: 2rem; line-height: 1.2; margin: 0; }
+  p { margin: .5rem 0 1.5rem; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { position: relative; padding: .9rem 0; border-top: 1px solid var(--line); }
+  a { display: block; color: var(--strong); font-size: 1.15rem; font-weight: 600; text-decoration: none; }
+  a::after { content: ""; position: absolute; inset: 0; } /* all of the item is the link */
+  li:hover a { text-decoration: underline; }
+  a:focus-visible { outline: none; }
+  a:focus-visible::after { outline: 2px solid var(--strong); border-radius: 4px; }
+  #problem { color: var(--fault); }
+</style>
+<h1>jarvis</h1>
+<p>Linux on a RISC-V machine with memory-safe pointers, all of it in your browser. The first page you open downloads about 10 MB, and most others need little more.</p>
+<p id="problem" role="status" hidden></p>
+<ul>
+  <!-- the pages -->
+</ul>
+<script type="module">
+  // Each page would say so too, but only once somebody is there.
+  if (!crossOriginIsolated)
+    Object.assign(document.getElementById("problem"), {
+      hidden: false,
+      textContent: isSecureContext
+        ? "These pages need shared memory, and this server does not send the two headers for that: Cross-Origin-Opener-Policy and Cross-Origin-Embedder-Policy."
+        : "These pages need shared memory, which browsers only give to a page that comes over https.",
+    });
+</script>

@@ -8,7 +8,7 @@
 // such files, and web/jarvis/unpack.js looks at what is in them. Needs Node 22.15 or later.
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { constants, zstdCompressSync } from "node:zlib";
+import { pack, packImages } from "./pack.mjs";
 
 const { values: o, positionals: [out = "target/static"] } = parseArgs({
   allowPositionals: true,
@@ -22,7 +22,7 @@ const { values: o, positionals: [out = "target/static"] } = parseArgs({
 if (existsSync(out) && readdirSync(out).length && !["embed.js", "jarvis/index.js"].some((f) => existsSync(`${out}/${f}`)))
   throw new Error(`${out} has something else in it`);
 rmSync(out, { recursive: true, force: true });
-mkdirSync(`${out}/images`, { recursive: true });
+mkdirSync(out, { recursive: true });
 
 const web = new URL("../web/", import.meta.url);
 const copy = (from, to) => copyFileSync(from, `${out}/${to}`);
@@ -38,21 +38,10 @@ for (const f of readdirSync(new URL("jarvis/", web)).filter((f) => f.endsWith(".
 // Directories of a server's computer. There are none, and not every host says 404.
 writeFileSync(`${out}/mounts.json`, "[]");
 
-// 2^23 is as far back as every decoder has to be able to look.
-const params = { [constants.ZSTD_c_compressionLevel]: 19, [constants.ZSTD_c_windowLog]: 23 };
-const pack = (from, to) => writeFileSync(`${out}/${to}`, zstdCompressSync(readFileSync(from), { params }));
-pack(o.wasm, "jarvis/jarvis_wasm.wasm");
-for (const f of ["fw_dynamic.bin", "Image", "rootfs.cpio"]) pack(`${o.dir}/${f}`, `images/${f}`);
-// Not every host says 404 for what is not there.
-if (existsSync(`${o.dir}/profile`)) pack(`${o.dir}/profile`, "images/profile");
-else writeFileSync(`${out}/images/profile`, "");
-mkdirSync(`${out}/images/disks`);
-const disks = `${o.dir}/disks`;
-const pieces = existsSync(`${disks}/index.json`) ? readdirSync(disks).filter((f) => /\.gz$|^index\.json$/.test(f)) : [];
-for (const f of pieces) copy(`${disks}/${f}`, `images/disks/${f}`);
-if (!pieces.length) writeFileSync(`${out}/images/disks/index.json`, "{}");
+pack(o.wasm, `${out}/jarvis/jarvis_wasm.wasm`);
+packImages(o.dir, `${out}/images`);
 // One by one, since a copy of a directory of the Nix store cannot be written to.
-for (const f of readdirSync(o.terminal)) (f.endsWith(".wasm") ? pack : copy)(`${o.terminal}/${f}`, `jarvis/terminal/${f}`);
+for (const f of readdirSync(o.terminal)) (f.endsWith(".wasm") ? pack : copyFileSync)(`${o.terminal}/${f}`, `${out}/jarvis/terminal/${f}`);
 
 const all = readdirSync(out, { recursive: true, withFileTypes: true }).filter((e) => e.isFile())
   .map((e) => ({ name: `${e.parentPath}/${e.name}`.slice(out.length + 1), size: statSync(`${e.parentPath}/${e.name}`).size }))

@@ -1,7 +1,7 @@
 # The tests, as packages that build if they pass. Each has the transcript in it.
 {
-  lib, stdenv, runCommand, nodejs, chromium, chromedriver, dejavu_fonts, makeFontsConf, firefox-unwrapped, geckodriver, rust,
-  jarvis-run, jarvis-static, jarvis-terminal, jarvis-wasm, jarvis-jitcheck, jarvis-cosim, sail-stock, guest-programs, linux-images, cheri-images, examples,
+  lib, stdenv, runCommand, nodejs, chromium, chromedriver, dejavu_fonts, makeFontsConf, firefox-unwrapped, geckodriver, nginx, openssl, rust,
+  jarvis-run, jarvis-all, jarvis-static, jarvis-terminal, jarvis-wasm, jarvis-jitcheck, jarvis-cosim, sail-stock, guest-programs, linux-images, cheri-images, examples,
 }:
 
 let
@@ -153,6 +153,12 @@ in
   terminals-firefox = firefoxWith null "terminals-firefox" [ ../../web ] "node web/check-terminals.js ${site "terminals"} --shots $out";
   playground-firefox = firefoxWith null "playground-firefox" [ ../../web ]
     "node web/check-playground.js ${site "playground"} ${examples.playground.packages.${stdenv.hostPlatform.system}.site} --shots $out";
+
+  # All of them on one server, behind nginx with https, as docs/static-hosting.md has it.
+  all-firefox = firefoxWith null "all-firefox" [ ../../web ] ''
+    export PATH=$PATH:${lib.makeBinPath [ nginx openssl ]}
+    node web/check-all.js ${lib.getExe jarvis-all} --shots $out
+  '';
 
   # Programs that are run from outside the guest.
   exec = check "exec" { files = [ ../../web ]; native = false; images = cheri-images; } "node web/check-exec.js";

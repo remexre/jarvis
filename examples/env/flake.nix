@@ -1,6 +1,8 @@
 # A project of its own that has jarvis in it: tasks for somebody to do in a machine that starts
 # over for each. Copy this directory to begin another. docs/embedding.md explains what it uses.
 {
+  description = "Four players try the same task, each on a machine of its own that then gets thrown away.";
+
   inputs.jarvis.url = "github:remexre/jarvis";
   # The one that jarvis is built with, so that nothing is built twice.
   inputs.nixpkgs.follows = "jarvis/nixpkgs";
@@ -45,7 +47,7 @@
           ln -s ../jarvis $out/node_modules/jarvis
           # For servers that do not send the headers for shared memory.
           echo 'importScripts("jarvis/isolate-worker.js");' >$out/isolate-worker.js
-          cp -rL ${self.packages.${system}.images} $out/images
+          cp -rL ${self.packages.${system}.images} $out/env-images
         '';
       };
 

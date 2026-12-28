@@ -47,6 +47,7 @@ browser or under Node, JavaScript programs run as processes.
 | `crates/wasm` | the wasm build |
 | `web/jarvis/` | the library around it, for pages and Node, with types |
 | `web/` | the page, its server, Node runners, and tests of all that |
+| `examples/` | those below, and the page that links to them all: `nix run .#all` |
 | `examples/env` | another project that uses the library and the packages: an environment with tasks |
 | `examples/demo` | another: a page that shell commands read and change. `nix run .#demo` |
 | `examples/terminals` | another: a page with as many terminals as you like on one machine. `nix run .#terminals` |
@@ -183,18 +184,20 @@ into `target/`.
 
 ```sh
 nix build .#cheri-images          # one piece, by name
-nix build .#all                   # every piece; result/ has a link to each
+nix build .#all                   # every piece; result/ has a link to each. Not what `nix run .#all` runs
 nix flake check -L                # all the tests
 nix build -L .#checks.x86_64-linux.js    # one of them
 nix run                           # serves the page, with CHERI Linux: .#jarvis-web
 nix run .#demo                    # or a page that shell commands read and change
 nix run .#terminals               # or one with many terminals
 nix run .#playground              # or one that runs C, and shows where it faults
+nix run .#all                     # or all of these and the first, with a page that links to them
 nix run .#jarvis-run -- linux --dir "$(nix build .#cheri-images --no-link --print-out-paths)"
 ```
 
 Each page is on port 8000. For another, `nix run . -- --port 8001`; the `.` is needed
-before `--`. To keep files, `nix run . -- --mount ~/jarvis-home`, and they are on
+before `--`. For others to see them, `nix run .#all` with nginx in front:
+[docs/static-hosting.md](docs/static-hosting.md#all-pages-on-one-server). To keep files, `nix run . -- --mount ~/jarvis-home`, and they are on
 `/mnt`.
 
 A flake sees only what git tracks, so `git add` a new file first.
@@ -217,6 +220,7 @@ A flake sees only what git tracks, so `git add` a new file first.
 | `jarvis-js` | the library for other projects, with types, the wasm and the terminal ([docs/embedding.md](docs/embedding.md)) | `web/jarvis/`, `jarvis-wasm`, `jarvis-terminal` |
 | `jarvis-web` | the page and its server | `web/`, `jarvis-wasm`, `jarvis-terminal`, `jarvis-run`, `cheri-images` |
 | `jarvis-static` | the page as plain files, for any web server | the same, without the server and `jarvis-run` |
+| `jarvis-all` | that page and those of `examples/` on one server | `jarvis-static`, `jarvis-js`, `cheri-images`, `examples/` |
 | `guest-programs` | the bare-metal programs | `guest/` |
 | `sail-stock`, `sail-profile`, `sail-purecap` | the Sail models. Slow: ten minutes each, x86-64 only | `crates/cosim/sail/` |
 
@@ -224,7 +228,8 @@ The checks are `rust` (`cargo test`), `guest`, `jit` (`scripts/check-jit.mjs`), 
 and `cheri` (each kernel booted natively and in wasm, by `scripts/check-linux.sh`), `js`
 and `js-firefox` (`scripts/check-js.sh`), `page` and `page-firefox`
 (`scripts/check-page.sh`), `demo-firefox`, `terminals-firefox` and `playground-firefox`
-(`examples/demo`, `examples/terminals`, `examples/playground`), `exec` and `exec-firefox` (`web/check-exec.js`), `example` and
+(`examples/demo`, `examples/terminals`, `examples/playground`), `all-firefox` (all pages behind
+nginx, by `web/check-all.js`), `exec` and `exec-firefox` (`web/check-exec.js`), `example` and
 `example-firefox` (`examples/env`), `files` and `files-firefox`, `store`, `home-firefox` and
 `folder-chromium` (`scripts/check-files.sh`), `terminal-firefox`
 (`scripts/check-terminal.sh`), `static-firefox` (`scripts/check-static.sh`), `gdb` and

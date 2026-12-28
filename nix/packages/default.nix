@@ -3,7 +3,7 @@
 # and nothing else.
 {
   pkgs,
-  # The outputs of each flake in examples/, for the checks.
+  # The description and the outputs of each flake in examples/, for jarvis-all and the checks.
   examples,
 }:
 
@@ -222,6 +222,11 @@ let
       inherit jarvis-terminal jarvis-wasm;
       inherit (cheri) cheri-images;
     };
+    # That and the pages of examples/, and their server.
+    jarvis-all = callPackage ./all.nix {
+      inherit jarvis-js jarvis-static examples;
+      inherit (cheri) cheri-images;
+    };
     # The bare-metal test programs in guest/.
     guest-programs = callPackage ./guest.nix {
       inherit llvm-tools;
@@ -246,7 +251,7 @@ let
     inherit rust examples;
     inherit (linux) linux-images;
     inherit (cheri) cheri-images;
-    inherit (jarvis) jarvis-run jarvis-static jarvis-terminal jarvis-wasm jarvis-jitcheck jarvis-cosim guest-programs;
+    inherit (jarvis) jarvis-run jarvis-all jarvis-static jarvis-terminal jarvis-wasm jarvis-jitcheck jarvis-cosim guest-programs;
     sail-stock = sail.sail-stock or null;
   });
   # What pkgs/llvm/llvm.prof.xz and then llvm.order.xz are copies of, for when the guest's clang

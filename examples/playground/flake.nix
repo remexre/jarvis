@@ -1,6 +1,8 @@
 # C on a page, with the line where a memory bug faults: `nix run .#playground` in jarvis's own
 # directory, or `nix run` in a copy of this one. docs/embedding.md explains what the page uses.
 {
+  description = "Write C, run it, and see the line where a memory bug faults, and why.";
+
   inputs.jarvis.url = "github:remexre/jarvis";
   # The one that jarvis is built with, so that nothing is built twice.
   inputs.nixpkgs.follows = "jarvis/nixpkgs";

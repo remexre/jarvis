@@ -1,8 +1,19 @@
 <!doctype html>
+<html lang="en">
 <meta charset="utf-8">
-<title>env</title>
+<meta name="viewport" content="width=device-width">
+<title>An environment with tasks</title>
 <link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; --line: oklch(38% .03 250); }
+  body { font: 15px/1.4 system-ui, sans-serif; margin: 0; padding: .75rem; height: 100dvh; box-sizing: border-box;
+         display: flex; flex-direction: column; gap: .75rem; color: oklch(92% .02 250); background: oklch(20% .025 250); }
+  p { margin: 0; }
+  #log, #screen { flex: 1; min-height: 0; border: 1px solid var(--line); border-radius: 6px; padding: .6rem; box-sizing: border-box; }
+  #log { font: 14px/1.5 ui-monospace, monospace; margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>
 <script type="importmap">{ "imports": { "jarvis": "./jarvis/index.js", "jarvis/": "./jarvis/" } }</script>
-<p id="status">loading</p>
-<div id="screen" style="height: 30em"></div>
+<p id="status" role="status">loading</p>
+<pre id="log"></pre>
+<div id="screen"></div>
 <script type="module" src="page.js"></script>
