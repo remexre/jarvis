@@ -3,6 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
 <title>A page with a computer in it</title>
+<link rel="icon" href="data:,">
 <style>
   :root {
     color-scheme: light dark;
@@ -66,7 +67,7 @@
 </main>
 
 <script type="module">
-  import { boot, command, events, isolate, object, value } from "./jarvis/index.js";
+  import { boot, command, events, object, value } from "./jarvis/index.js";
   import { Terminal } from "./jarvis/term.js";
   const $ = (id) => document.getElementById(id);
 
@@ -130,12 +131,6 @@
     },
   };
 
-  // For a host that does not send the headers for shared memory.
-  await isolate().catch((e) => {
-    $("status").textContent = e.message;
-    throw e;
-  });
-
   const paint = () => document.documentElement.style.setProperty("--hue", $("hue").value);
   $("hue").addEventListener("input", paint);
 
@@ -161,6 +156,9 @@
   let machine;
   try {
     machine = await boot({ page, terminal: term, args: "quiet", onStop: (why) => ($("status").textContent = why.error ?? `The machine stopped with code ${why.code}`) });
+    // The one program that jarvis's images do not have.
+    const life = await (await fetch("life.js")).text();
+    await machine.writeFile("/bin/life.js", life, { user: "root", mode: 0o755 });
     $("status").textContent = "Running. Ctrl-C ends a command";
     term.focus();
     Object.assign(globalThis, { machine, term }); // for the tests

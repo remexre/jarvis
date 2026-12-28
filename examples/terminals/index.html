@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Terminals</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; --line: oklch(38% .03 250); --strong: oklch(74% .12 250); }
+  body { font: 15px/1.4 system-ui, sans-serif; margin: 0; padding: .75rem; height: 100dvh; box-sizing: border-box;
+         display: flex; flex-direction: column; gap: .75rem; color: oklch(92% .02 250); background: oklch(20% .025 250); }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+  #status { margin: 0; }
+  button { font: inherit; color: inherit; background: none; border: 1px solid var(--line); border-radius: 4px; padding: .2rem .7rem; cursor: pointer; }
+  button:hover:enabled { border-color: var(--strong); }
+  button:focus-visible { outline: 2px solid var(--strong); outline-offset: 1px; }
+  button:disabled { opacity: .5; cursor: default; }
+  main { flex: 1; min-height: 0; overflow: auto; display: grid; gap: .75rem;
+         grid-template-columns: repeat(auto-fit, minmax(min(30rem, 100%), 1fr)); grid-auto-rows: minmax(12rem, 1fr); }
+  .pane { min-width: 0; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; box-sizing: border-box; }
+  .pane:focus-within { border-color: var(--strong); }
+  .pane header { padding: .25rem .25rem .25rem .7rem; }
+  .pane button { border-color: transparent; }
+  .screen { flex: 1; min-height: 0; padding: .4rem; }
+</style>
+<header>
+  <p id="status">Loading</p>
+  <button id="add" disabled>New terminal</button>
+</header>
+<main></main>
+<template>
+  <section class="pane">
+    <header><span></span><button>Close</button></header>
+    <div class="screen"></div>
+  </section>
+</template>
+
+<script type="module">
+  import { boot } from "./jarvis/index.js";
+  import { Terminal } from "./jarvis/term.js";
+
+  // A machine runs this many programs from outside at once. The next would wait for one to end.
+  const MOST = 48;
+  const log = new URLSearchParams(location.search).has("log"); // for the test
+  const $ = (selector) => document.querySelector(selector);
+  const open = new Set();
+  let opened = 0;
+
+  /** A terminal with a shell in it, until the shell ends or somebody closes it. */
+  async function add() {
+    const pane = $("template").content.cloneNode(true).firstElementChild;
+    pane.querySelector("span").textContent = `Terminal ${++opened}`;
+    const closed = new Promise((f) => (pane.querySelector("button").onclick = f));
+    $("main").append(pane);
+    open.add(pane);
+    count();
+
+    // It fits its element, and tells the shell when that gets another size.
+    const terminal = (pane.terminal = await Terminal.create(pane.querySelector(".screen"), { fontSize: 14, log }));
+    try {
+      const shell = await machine.openTerminal(terminal);
+      terminal.focus();
+      await Promise.race([shell.exited, closed]);
+      shell.close(); // nothing happens if it has ended by itself
+    } finally {
+      terminal.dispose();
+      pane.remove();
+      open.delete(pane);
+      count();
+      [...open].at(-1)?.terminal?.focus();
+    }
+  }
+  function count() {
+    $("#status").textContent = `${open.size} ${open.size === 1 ? "terminal" : "terminals"} on one machine${open.size < MOST ? "" : ", and it takes no more"}`;
+    $("#add").disabled = open.size >= MOST;
+  }
+
+  function fail(error) {
+    $("#status").textContent = error.message;
+    $("#add").disabled = true;
+  }
+
+  let machine;
+  try {
+    machine = await boot();
+    $("#add").onclick = () => add().catch(fail); // such as when the machine stops
+    $("#add").onclick();
+    $("#add").onclick();
+  } catch (e) {
+    fail(e);
+  }
+</script>

@@ -8,9 +8,11 @@
     let
       eachSystem = f: nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (
         system: f nixpkgs.legacyPackages.${system});
-      jarvis = pkgs: import ./nix/packages { inherit pkgs example; };
-      # As a flake that has this one as an input.
-      example = (import ./examples/env/flake.nix).outputs { self = example; jarvis = self; inherit nixpkgs; };
+      jarvis = pkgs: import ./nix/packages { inherit pkgs examples; };
+      # As flakes that have this one as an input.
+      examples = nixpkgs.lib.mapAttrs (name: _:
+        (import ./examples/${name}/flake.nix).outputs { self = examples.${name}; jarvis = self; inherit nixpkgs; }
+      ) (builtins.readDir ./examples);
     in
     {
       # Each piece by name, and `all`, which links to the others.
@@ -21,14 +23,21 @@
       # `nix flake check -L`, or one: `nix build -L .#checks.x86_64-linux.js`
       checks = eachSystem (pkgs: (jarvis pkgs).checks);
 
-      # `nix run`
-      apps = eachSystem (pkgs: {
-        default = {
-          type = "app";
-          program = nixpkgs.lib.getExe (jarvis pkgs).packages.jarvis-web;
-          meta.description = "Serves the page, with CHERI Linux";
-        };
-      });
+      # `nix run`, `nix run .#demo` and `nix run .#terminals`
+      apps = eachSystem (pkgs:
+        let
+          app = package: description: {
+            type = "app";
+            program = nixpkgs.lib.getExe package;
+            meta = { inherit description; };
+          };
+          example = name: examples.${name}.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        in
+        {
+          default = app (jarvis pkgs).packages.jarvis-web "Serves the page, with CHERI Linux";
+          demo = app (example "demo") "Serves a page that shell commands read and change";
+          terminals = app (example "terminals") "Serves a page with many terminals on one machine";
+        });
 
       devShells = eachSystem (pkgs: {
         default = import ./nix/shell.nix { inherit pkgs; };

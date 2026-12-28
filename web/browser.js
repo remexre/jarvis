@@ -1,6 +1,7 @@
 // Boots the page in a real Firefox and types at it, by WebDriver:
 //   node web/browser.js FILE [--dir target/cheri] [--path /?QUERY] [--shot PNG]
 //                        [--timeout SECONDS] [--mount DIR[:/PATH][:ro]]...
+//                        [--url URL, of a page that is served already]
 // types the lines of FILE, one at each shell prompt, and prints the console. A line
 // like ^C is pressed half a second after the one before it, prompt or not. The
 // expression in a line like "js: 1 + 1" is evaluated in the page and printed, at the
@@ -16,6 +17,7 @@ const { values: o, positionals } = parseArgs({
   options: {
     dir: { type: "string", default: "target/cheri" },
     path: { type: "string", default: "/" },
+    url: { type: "string" },
     shot: { type: "string" },
     mount: { type: "string", multiple: true, default: [] },
     timeout: { type: "string", default: "60" },
@@ -32,10 +34,11 @@ async function type(text, ...held) {
 
 let failed = false;
 try {
-  b = await Browser.launch({ dir: o.dir, mounts: o.mount });
+  b = await Browser.launch({ dir: o.url ? undefined : o.dir, mounts: o.mount });
   const t0 = performance.now();
   // With "log", the page keeps what the guest says.
-  await b.open(`${o.path}${o.path.includes("?") ? "&" : "?"}log`);
+  const page = o.url ?? o.path;
+  await b.open(`${page}${page.includes("?") ? "&" : "?"}log`);
   const end = Date.now() + 1000 * Number(o.timeout);
   let at = 0; // how much of the console has been seen
   let ready;

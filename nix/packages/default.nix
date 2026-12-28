@@ -3,8 +3,8 @@
 # and nothing else.
 {
   pkgs,
-  # The outputs of examples/env, for the checks.
-  example,
+  # The outputs of each flake in examples/, for the checks.
+  examples,
 }:
 
 let
@@ -237,7 +237,7 @@ let
 
   packages = linux // removeAttrs cheri [ "cheri-program" ] // jarvis // sail;
   checks = lib.filterAttrs (_: lib.isDerivation) (callPackage ./checks.nix {
-    inherit rust example;
+    inherit rust examples;
     inherit (linux) linux-images;
     inherit (cheri) cheri-images;
     inherit (jarvis) jarvis-run jarvis-static jarvis-terminal jarvis-wasm jarvis-jitcheck jarvis-cosim guest-programs;

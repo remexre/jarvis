@@ -1,6 +1,5 @@
 #!/bin/js
-// The Game of Life on a canvas of the page around the machine: web/demo.html offers
-// one. The program holds the canvas itself, so a frame costs no system calls.
+// The Game of Life on a canvas of the page around the machine, index.html. The program holds the canvas itself, so a frame costs no system calls.
 // life.js [GENERATIONS]
 const generations = Number(sys.argv[1] ?? Infinity);
 const canvas = await sys.page.take("canvas");

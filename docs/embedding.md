@@ -137,6 +137,9 @@ when it runs. The program has the terminal's size and hears when that changes, ^
 work, and what happens in one terminal is nothing to the others. When its program ends, the
 terminal keeps what it shows, and may be given to `openTerminal()` again.
 
+[`examples/terminals`](../examples/terminals/index.html) is a page that opens and closes them:
+`nix run .#terminals`.
+
 | Option | |
 |---|---|
 | `command` | a string for the shell or an array, as for `exec()`. If left out, a login shell, with the environment that the console's has |
@@ -302,9 +305,7 @@ Hello
 ~ $ while read x y; do echo "$x across"; done < /page/clicks
 ```
 
-`web/demo.html` is a page like that. After `scripts/build-cheri.sh`, run
-`node web/serve.js` and open `/demo.html` at the address it prints; with Nix, `nix run`
-and the same.
+[`examples/demo`](../examples/demo/index.html) is a page like that: `nix run .#demo`.
 
 Programs see what the page offers and nothing else of it. **That is not a security
 boundary.** It is a matter of tidiness: a JavaScript process is a worker of the page's
@@ -436,8 +437,8 @@ const canvas = await sys.page.take("canvas");
 ```
 
 A blocking call and the event loop do not mix: while a program is in `call()`, `read()` or
-`sleep()`, no message arrives on a port that it took. `/bin/life.js` draws on the demo's
-canvas.
+`sleep()`, no message arrives on a port that it took. [`life.js`](../examples/demo/life.js)
+draws on the demo's canvas.
 
 ## When things go wrong
 
@@ -492,8 +493,10 @@ sixty times a second, hand over an `object()`.
 ## What was tested
 
 `scripts/check-page.sh firefox` runs `linux/js/pagecheck.sh` in the guest, against a page
-that offers what `web/pagetest.js` does, and then the demo, where it types commands and
-looks at the page after each. Without `firefox`, it runs the first part under Node.
+that offers what `web/pagetest.js` does. Without `firefox`, it does that under Node.
+`scripts/check-demo.sh` types commands into `examples/demo` and looks at the page after each, and
+`web/check-terminals.js` uses `examples/terminals`: shells of their own, sizes, closing one, leaving
+one, all 48, and a machine that stops. Those are the checks `demo-firefox` and `terminals-firefox`.
 
 `web/check-exec.js` does what [Running programs](#running-programs) says with three machines under
 Node, and in Firefox: failures, timeouts, 5 MiB both ways, 100 at once. It does the same for

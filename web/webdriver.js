@@ -13,8 +13,8 @@ export const KEY = {
 };
 
 const kids = [];
-/** Starts a program and waits for a line of its output that matches. */
-function start(cmd, args, want) {
+/** Starts a program, which endAll() stops, and waits for a line of its output that matches. */
+export function start(cmd, args, want) {
   const p = spawn(cmd, args, { stdio: ["ignore", "pipe", "inherit"] });
   kids.push(p);
   return new Promise((done, fail) => {

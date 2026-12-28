@@ -1,7 +1,7 @@
 # The tests, as packages that build if they pass. Each has the transcript in it.
 {
   lib, stdenv, runCommand, nodejs, chromium, chromedriver, dejavu_fonts, makeFontsConf, firefox-unwrapped, geckodriver, rust,
-  jarvis-run, jarvis-static, jarvis-terminal, jarvis-wasm, jarvis-jitcheck, jarvis-cosim, sail-stock, guest-programs, linux-images, cheri-images, example,
+  jarvis-run, jarvis-static, jarvis-terminal, jarvis-wasm, jarvis-jitcheck, jarvis-cosim, sail-stock, guest-programs, linux-images, cheri-images, examples,
 }:
 
 let
@@ -50,6 +50,8 @@ let
 
   fonts = makeFontsConf { fontDirectories = [ dejavu_fonts ]; };
   web = script: [ script ../../web ];
+  # The program that serves an example.
+  site = name: lib.getExe examples.${name}.packages.${stdenv.hostPlatform.system}.default;
   files = web ../../scripts/check-files.sh;
   boot = [
     ../../scripts/check-linux.sh
@@ -142,9 +144,13 @@ in
   js = check "js" { files = web ../../scripts/check-js.sh; native = false; images = cheri-images; } "bash scripts/check-js.sh";
   js-firefox = firefox "js-firefox" (web ../../scripts/check-js.sh) "bash scripts/check-js.sh firefox";
 
-  # Files and commands of the page, and in Firefox the demo.
+  # Files and commands of the page.
   page = check "page" { files = web ../../scripts/check-page.sh; native = false; images = cheri-images; } "bash scripts/check-page.sh";
-  page-firefox = firefox "page-firefox" ([ ../../linux/js/demo.txt ] ++ web ../../scripts/check-page.sh) "bash scripts/check-page.sh firefox";
+  page-firefox = firefox "page-firefox" (web ../../scripts/check-page.sh) "bash scripts/check-page.sh firefox";
+  # examples/demo and examples/terminals, projects of their own that are pages.
+  demo-firefox = firefoxWith null "demo-firefox" ([ ../../examples/demo/check.txt ] ++ web ../../scripts/check-demo.sh)
+    "bash scripts/check-demo.sh ${site "demo"}";
+  terminals-firefox = firefoxWith null "terminals-firefox" [ ../../web ] "node web/check-terminals.js ${site "terminals"} --shots $out";
 
   # Programs that are run from outside the guest.
   exec = check "exec" { files = [ ../../web ]; native = false; images = cheri-images; } "node web/check-exec.js";
@@ -156,9 +162,9 @@ in
   # The page from servers that know nothing of it.
   static-firefox = firefox "static-firefox" (web ../../scripts/check-static.sh) "SITE=${jarvis-static} bash scripts/check-static.sh";
 } // lib.optionalAttrs stdenv.hostPlatform.isx86_64 {
-  # A project of its own that uses jarvis, under Node and in Firefox.
-  example = example.checks.x86_64-linux.node;
-  example-firefox = firefoxWith null "example-firefox" [ ../../web ] "node web/check-example.js ${example.packages.x86_64-linux.default}";
+  # examples/env, a project of its own that uses jarvis, under Node and in Firefox.
+  example = examples.env.checks.x86_64-linux.node;
+  example-firefox = firefoxWith null "example-firefox" [ ../../web ] "node web/check-example.js ${examples.env.packages.x86_64-linux.default}";
 } // lib.optionalAttrs (sail-stock != null) {
   # Random programs in lockstep with the unmodified Sail model.
   sail = check "sail" { native = false; wasm = false; inputs = [ jarvis-cosim ]; } ''

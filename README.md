@@ -48,6 +48,8 @@ browser or under Node, JavaScript programs run as processes.
 | `web/jarvis/` | the library around it, for pages and Node, with types |
 | `web/` | the page, its server, Node runners, and tests of all that |
 | `examples/env` | another project that uses the library and the packages: an environment with tasks |
+| `examples/demo` | another: a page that shell commands read and change. `nix run .#demo` |
+| `examples/terminals` | another: a page with as many terminals as you like on one machine. `nix run .#terminals` |
 | `crates/cosim` | lockstep comparison with the Sail model |
 | `crates/jitcheck` | comparison of compiled code with the interpreter, in wasm |
 | `guest/` | bare-metal test programs |
@@ -144,7 +146,7 @@ node web/run-js.js               # the same under Node, in the terminal
 scripts/check-js.sh               # the tests, under Node
 scripts/check-js.sh firefox       # and in Firefox; needs geckodriver
 scripts/check-page.sh             # the same for what the page offers its programs
-scripts/check-page.sh firefox     # and for the demo
+scripts/check-page.sh firefox
 node web/check-exec.js            # running programs and terminals from outside; --page in Firefox
 tsc -p web/jarvis                 # the library's types, into target/types
 scripts/check-terminal.sh         # the page's terminal, in Firefox
@@ -153,7 +155,6 @@ scripts/check-static.sh           # that, from servers that know nothing of it
 ```
 
 In the guest, try `hello.js`, or write a file that starts with `#!/bin/js`.
-`/demo.html` at the same address is a page that shell commands read and change.
 
 Against the Sail model (the first build takes about ten minutes):
 
@@ -185,10 +186,12 @@ nix build .#all                   # every piece; result/ has a link to each
 nix flake check -L                # all the tests
 nix build -L .#checks.x86_64-linux.js    # one of them
 nix run                           # serves the page, with CHERI Linux: .#jarvis-web
+nix run .#demo                    # or a page that shell commands read and change
+nix run .#terminals               # or one with many terminals
 nix run .#jarvis-run -- linux --dir "$(nix build .#cheri-images --no-link --print-out-paths)"
 ```
 
-The page is on port 8000. For another, `nix run . -- --port 8001`; the `.` is needed
+Each page is on port 8000. For another, `nix run . -- --port 8001`; the `.` is needed
 before `--`. To keep files, `nix run . -- --mount ~/jarvis-home`, and they are on
 `/mnt`.
 
@@ -217,7 +220,8 @@ A flake sees only what git tracks, so `git add` a new file first.
 The checks are `rust` (`cargo test`), `guest`, `jit` (`scripts/check-jit.mjs`), `linux`
 and `cheri` (each kernel booted natively and in wasm, by `scripts/check-linux.sh`), `js`
 and `js-firefox` (`scripts/check-js.sh`), `page` and `page-firefox`
-(`scripts/check-page.sh`), `exec` and `exec-firefox` (`web/check-exec.js`), `example` and
+(`scripts/check-page.sh`), `demo-firefox` and `terminals-firefox` (`examples/demo`,
+`examples/terminals`), `exec` and `exec-firefox` (`web/check-exec.js`), `example` and
 `example-firefox` (`examples/env`), `files` and `files-firefox`, `store`, `home-firefox` and
 `folder-chromium` (`scripts/check-files.sh`), `terminal-firefox`
 (`scripts/check-terminal.sh`), `static-firefox` (`scripts/check-static.sh`), `gdb` and
