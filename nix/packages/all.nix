@@ -9,7 +9,7 @@
 let
   inherit (stdenv.hostPlatform) system;
   pages = [
-    { name = "terminal"; title = "Terminal"; description = "Bash, vim, git, tmux, gdb and a C compiler. Your browser keeps what is in /home."; }
+    { name = "terminal"; title = "Terminal"; description = "Bash, vim, git, tmux, gdb and a C compiler. Your files stay in your browser."; }
   ] ++ lib.mapAttrsToList (name: { packages, description, ... }: {
     inherit name description;
     site = packages.${system}.site or packages.${system}.default;

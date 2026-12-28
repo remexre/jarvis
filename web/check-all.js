@@ -100,9 +100,9 @@ try {
   for (const name of names.filter((n) => pages[n])) {
     tabs[name] = await b.tab();
     await b.open(site);
-    await b.click(`document.querySelector('a[href="${name}.html"]')`);
-    // The terminals keep what they show only if asked to.
-    if (name === "terminals") await b.open(`${site}terminals.html?log`);
+    // Terminals keep what they show only if asked to.
+    await b.js("for (const a of document.links) a.search = '?log'");
+    await b.click(`[...document.links].find((a) => a.pathname === "/${name}.html")`);
     await pages[name](["running", ""]);
     const all = requests();
     ok(true, true, `${name} works, for ${(all.slice(seen).reduce((n, r) => n + r.bytes, 0) / 1e6).toFixed(1)} MB more`);
@@ -120,7 +120,8 @@ try {
   await b.click("document.querySelector('a[href=\"terminal.html\"]')");
   await pages.terminal(["running", "from before"]);
 
-  const all = requests().filter((r) => r.path !== "/favicon.ico");
+  // 499 is nginx's for an answer that the browser no longer wanted, as when a page goes.
+  const all = requests().filter((r) => r.path !== "/favicon.ico" && r.status !== "499");
   ok(all.filter((r) => Number(r.status) >= 400), [], "nothing was missing");
   const times = Map.groupBy(all.filter((r) => r.status === "200"), (r) => r.path);
   ok([...times].filter(([, r]) => r.length > 1).map(([path]) => path), [], "and nothing was downloaded twice");
