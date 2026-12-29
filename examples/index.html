@@ -18,6 +18,9 @@
   a:focus-visible { outline: none; }
   a:focus-visible::after { outline: 2px solid var(--strong); border-radius: 4px; }
   #problem { color: var(--fault); }
+  footer { margin-top: 1rem; padding-top: .9rem; border-top: 1px solid var(--line); font-size: .9rem; }
+  footer a { display: inline; font: inherit; text-decoration: underline; }
+  footer a::after { content: none; }
 </style>
 <h1>jarvis</h1>
 <p>Linux on a RISC-V machine with memory-safe pointers, all of it in your browser. The first page you open downloads about 10 MB, and most others need little more.</p>
@@ -25,6 +28,7 @@
 <ul>
   <!-- the pages -->
 </ul>
+<footer>Source code, with the patches and build scripts for the programs in the machine: <a href="https://github.com/remexre/jarvis">github.com/remexre/jarvis</a></footer>
 <script type="module">
   // Each page would say so too, but only once somebody is there.
   if (!crossOriginIsolated)
